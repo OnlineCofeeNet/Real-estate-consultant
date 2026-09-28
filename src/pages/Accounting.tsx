@@ -2,15 +2,17 @@ import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
-import { ChartOfAccount, JournalEntry, ChequeRecord, ExpenseRecord } from '../types';
+import { ChartOfAccount, JournalEntry, ChequeRecord, ExpenseRecord, GuaranteeDocument } from '../types';
 import { ensureDefaultAccounts, createBalancedVoucher } from '../utils/accountingService';
 import GeneralLedgerView from '../components/GeneralLedgerView';
+import { GuaranteeModal } from '../components/GuaranteeModal';
+import { toPersianDigits, formatCurrency } from '../utils/format';
 import { 
   Calculator, CreditCard, DollarSign, FileSpreadsheet, Plus, 
   TrendingUp, TrendingDown, ArrowUpRight, ArrowDownLeft, 
   AlertTriangle, CheckCircle2, ShieldCheck, PieChart, Landmark, 
   Clock, Search, Printer, Calendar, Users, UserCheck, Percent, BarChart3, ChevronLeft,
-  BookOpen
+  BookOpen, Edit, Trash2, Check, Eye
 } from 'lucide-react';
 import { 
   ResponsiveContainer, AreaChart, Area, BarChart, Bar, 
@@ -21,13 +23,26 @@ import toast from 'react-hot-toast';
 
 export default function Accounting() {
   const [searchParams] = useSearchParams();
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'ledger' | 'agents' | 'cheques' | 'vouchers' | 'accounts' | 'expenses' | 'calculator'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'reports' | 'ledger' | 'agents' | 'cheques' | 'guarantees' | 'vouchers' | 'accounts' | 'expenses' | 'calculator'>('dashboard');
+
+  // Guarantee Documents State
+  const guarantees = useLiveQuery(() => db.guarantees.toArray()) || [];
+  const [isGuaranteeModalOpen, setIsGuaranteeModalOpen] = useState(false);
+  const [editingGuarantee, setEditingGuarantee] = useState<GuaranteeDocument | null>(null);
+  const [guaranteeSearch, setGuaranteeSearch] = useState('');
+  const [guaranteeTypeFilter, setGuaranteeTypeFilter] = useState<'all' | 'cheque' | 'promissory_note'>('all');
+  const [guaranteePurposeFilter, setGuaranteePurposeFilter] = useState<'all' | 'eviction' | 'rent_payment' | 'both'>('all');
+  const [guaranteeStatusFilter, setGuaranteeStatusFilter] = useState<string>('all');
 
   // Switch to ledger tab if requested via URL
   useEffect(() => {
     const tabParam = searchParams.get('tab');
     if (tabParam === 'ledger') {
       setActiveTab('ledger');
+    } else if (tabParam === 'guarantees') {
+      setActiveTab('guarantees');
+    } else if (tabParam === 'agents') {
+      setActiveTab('agents');
     }
   }, [searchParams]);
 
@@ -189,14 +204,20 @@ export default function Accounting() {
     const agent = hasRealMonthlyData ? data.agentShare : Math.round(comm * 0.28);
     const agency = Math.max(0, comm - agent);
     const exp = hasRealMonthlyData ? data.expense : Math.round(comm * 0.2);
+    const net = Math.max(0, comm - exp);
+    const margin = comm > 0 ? Math.round((net / comm) * 100) : 0;
 
     return {
       month: m.name,
       monthIndex: m.index,
       commission: comm,
+      revenue: comm,
       agentShare: agent,
       agencyNet: agency,
       expense: exp,
+      expenses: exp,
+      netProfit: net,
+      profitMargin: margin,
       dealsCount: data.count
     };
   });
@@ -465,6 +486,15 @@ export default function Accounting() {
           داشبورد مالی و روند درآمد
         </button>
         <button
+          onClick={() => setActiveTab('reports')}
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl transition-all ${
+            activeTab === 'reports' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <BarChart3 size={15} />
+          گزارش‌گیری مالی (درآمد و سود ماهانه)
+        </button>
+        <button
           onClick={() => setActiveTab('ledger')}
           className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl transition-all ${
             activeTab === 'ledger' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
@@ -490,6 +520,15 @@ export default function Accounting() {
         >
           <CreditCard size={15} />
           مدیریت چک‌های صیادی ({cheques.length})
+        </button>
+        <button
+          onClick={() => setActiveTab('guarantees')}
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl transition-all ${
+            activeTab === 'guarantees' ? 'bg-amber-700 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <ShieldCheck size={15} />
+          اسناد ضمانت اجاره و تخلیه ({guarantees.length})
         </button>
         <button
           onClick={() => setActiveTab('vouchers')}
@@ -775,7 +814,326 @@ export default function Accounting() {
         </div>
       )}
 
-      {/* TAB: GENERAL & SUBSIDIARY & DETAIL LEDGER */}
+      {/* TAB: FINANCIAL REPORTS (RECHARTS BAR CHART OF MONTHLY REVENUES & NET PROFIT) */}
+      {activeTab === 'reports' && (
+        <div className="space-y-6 animate-in fade-in">
+          {/* Header Description */}
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                <BarChart3 size={22} className="text-emerald-600" />
+                <span>گزارش‌گیری مالی: درآمد ماهانه و سود خالص</span>
+              </h2>
+              <p className="text-xs text-slate-500 mt-1">
+                تحلیل جامع درآمدهای کمیسیون، هزینه‌های جاری و سود خالص در تفکیک ۱۲ ماه سال شمسی با نمودار میله‌ای Recharts
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs bg-emerald-50 text-emerald-700 font-bold px-3 py-1.5 rounded-xl border border-emerald-200">
+                سال مالی جاری ۱۴۰۴
+              </span>
+            </div>
+          </div>
+
+          {/* KPI Summary Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* کل درآمد سالانه */}
+            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex items-center justify-between">
+              <div>
+                <span className="text-[11px] text-slate-400 font-bold block">مجموع درآمدهای سالانه</span>
+                <span className="text-lg font-black text-emerald-600 font-mono">
+                  {monthlyCommissionChartData.reduce((s, m) => s + m.revenue, 0).toLocaleString('fa-IR')} <span className="text-xs font-normal">تومان</span>
+                </span>
+                <div className="text-[10px] text-slate-500 mt-1">
+                  میانگین ماهانه: {Math.round(monthlyCommissionChartData.reduce((s, m) => s + m.revenue, 0) / 12).toLocaleString('fa-IR')} تومان
+                </div>
+              </div>
+              <div className="w-11 h-11 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center">
+                <TrendingUp size={22} />
+              </div>
+            </div>
+
+            {/* سود خالص سالانه */}
+            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex items-center justify-between">
+              <div>
+                <span className="text-[11px] text-slate-400 font-bold block">مجموع سود خالص سالانه</span>
+                <span className="text-lg font-black text-blue-600 font-mono">
+                  {monthlyCommissionChartData.reduce((s, m) => s + m.netProfit, 0).toLocaleString('fa-IR')} <span className="text-xs font-normal">تومان</span>
+                </span>
+                <div className="text-[10px] text-blue-700 mt-1 font-bold">
+                  پس از کسر کلیه هزینه‌های جاری دفتر
+                </div>
+              </div>
+              <div className="w-11 h-11 bg-blue-50 text-blue-600 rounded-xl flex items-center justify-center">
+                <DollarSign size={22} />
+              </div>
+            </div>
+
+            {/* کل هزینه‌های جاری سالانه */}
+            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex items-center justify-between">
+              <div>
+                <span className="text-[11px] text-slate-400 font-bold block">کل هزینه‌های جاری دفتر</span>
+                <span className="text-lg font-black text-rose-600 font-mono">
+                  {monthlyCommissionChartData.reduce((s, m) => s + m.expenses, 0).toLocaleString('fa-IR')} <span className="text-xs font-normal">تومان</span>
+                </span>
+                <div className="text-[10px] text-slate-500 mt-1">
+                  اجاره، حقوق، قبوض و تبلیغات
+                </div>
+              </div>
+              <div className="w-11 h-11 bg-rose-50 text-rose-600 rounded-xl flex items-center justify-center">
+                <TrendingDown size={22} />
+              </div>
+            </div>
+
+            {/* میانگین حاشیه سود خالص */}
+            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex items-center justify-between">
+              <div>
+                <span className="text-[11px] text-slate-400 font-bold block">میانگین حاشیه سود خالص</span>
+                <span className="text-lg font-black text-purple-600 font-mono">
+                  {(() => {
+                    const totalRev = monthlyCommissionChartData.reduce((s, m) => s + m.revenue, 0);
+                    const totalNet = monthlyCommissionChartData.reduce((s, m) => s + m.netProfit, 0);
+                    return totalRev > 0 ? Math.round((totalNet / totalRev) * 100) : 0;
+                  })()}٪
+                </span>
+                <div className="text-[10px] text-purple-700 mt-1 font-bold">
+                  نسبت سود خالص به کل درآمد
+                </div>
+              </div>
+              <div className="w-11 h-11 bg-purple-50 text-purple-600 rounded-xl flex items-center justify-center">
+                <Percent size={22} />
+              </div>
+            </div>
+          </div>
+
+          {/* MAIN BAR CHART: REVENUES & NET PROFIT */}
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="font-bold text-sm text-slate-800 flex items-center gap-2">
+                  <BarChart3 size={18} className="text-emerald-600" />
+                  <span>نمودار میله‌ای مقایسه‌ای درآمدهای ماهانه و سود خالص (Recharts BarChart)</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  مقایسه میله‌ای مجموع درآمدهای کمیسیون (سبز)، سود خالص (آبی) و هزینه‌های ماهانه (قرمز) در ۱۲ ماه سال
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <div className="flex items-center gap-1.5 font-bold">
+                  <span className="w-3.5 h-3.5 rounded-sm bg-emerald-500 inline-block shadow-2xs"></span>
+                  <span className="text-slate-700">مجموع درآمد ماهانه</span>
+                </div>
+                <div className="flex items-center gap-1.5 font-bold">
+                  <span className="w-3.5 h-3.5 rounded-sm bg-blue-500 inline-block shadow-2xs"></span>
+                  <span className="text-slate-700">سود خالص ماهانه</span>
+                </div>
+                <div className="flex items-center gap-1.5 font-bold">
+                  <span className="w-3.5 h-3.5 rounded-sm bg-rose-500 inline-block shadow-2xs"></span>
+                  <span className="text-slate-700">هزینه‌های جاری</span>
+                </div>
+                <span className="text-[11px] text-slate-400 font-mono bg-slate-100 px-2 py-0.5 rounded">واحد: تومان</span>
+              </div>
+            </div>
+
+            {/* Recharts BarChart */}
+            <div className="h-96 w-full pt-4">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={monthlyCommissionChartData}
+                  margin={{ top: 15, right: 10, left: 10, bottom: 25 }}
+                  barGap={4}
+                >
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                  <XAxis 
+                    dataKey="month" 
+                    tick={{ fontSize: 11, fill: '#334155', fontWeight: 600 }} 
+                    axisLine={{ stroke: '#cbd5e1' }}
+                    interval={0}
+                  />
+                  <YAxis 
+                    tick={{ fontSize: 10, fill: '#64748b' }} 
+                    tickFormatter={(v) => `${(v / 1000000).toLocaleString('fa-IR')} م`} 
+                    axisLine={{ stroke: '#cbd5e1' }}
+                  />
+                  <Tooltip 
+                    content={({ active, payload, label }) => {
+                      if (active && payload && payload.length) {
+                        const item = payload[0].payload;
+                        return (
+                          <div className="bg-slate-900 text-white p-3.5 rounded-2xl shadow-2xl text-xs space-y-2 border border-slate-700 min-w-[230px]" dir="rtl">
+                            <p className="font-bold border-b border-slate-700 pb-1.5 text-emerald-400 text-sm flex items-center justify-between">
+                              <span>ماه {label}</span>
+                              <span className="text-[11px] font-normal text-slate-400 font-mono">
+                                {item.dealsCount ? `${item.dealsCount} قرارداد` : 'پیش‌بینی'}
+                              </span>
+                            </p>
+                            <div className="flex justify-between items-center text-slate-300">
+                              <span className="flex items-center gap-1.5">
+                                <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                                مجموع درآمد:
+                              </span>
+                              <span className="font-mono font-bold text-white text-sm">
+                                {Number(item.revenue).toLocaleString('fa-IR')} تومان
+                              </span>
+                            </div>
+                            <div className="flex justify-between items-center text-blue-300">
+                              <span className="flex items-center gap-1.5">
+                                <span className="w-2 h-2 rounded-full bg-blue-500"></span>
+                                سود خالص املاک:
+                              </span>
+                              <span className="font-mono font-bold text-sm">
+                                {Number(item.netProfit).toLocaleString('fa-IR')} تومان
+                              </span>
+                            </div>
+                            <div className="flex justify-between items-center text-rose-300">
+                              <span className="flex items-center gap-1.5">
+                                <span className="w-2 h-2 rounded-full bg-rose-500"></span>
+                                هزینه‌های ماهانه:
+                              </span>
+                              <span className="font-mono font-bold">
+                                {Number(item.expenses).toLocaleString('fa-IR')} تومان
+                              </span>
+                            </div>
+                            <div className="flex justify-between items-center text-amber-300 pt-1.5 border-t border-slate-800">
+                              <span>حاشیه سود خالص:</span>
+                              <span className="font-mono font-bold text-amber-400">{item.profitMargin}٪</span>
+                            </div>
+                          </div>
+                        );
+                      }
+                      return null;
+                    }}
+                  />
+                  <Legend 
+                    verticalAlign="top" 
+                    height={40} 
+                    formatter={(val) => <span className="text-xs font-bold text-slate-700 mx-1.5">{val}</span>} 
+                  />
+                  <Bar 
+                    dataKey="revenue" 
+                    name="مجموع درآمد ماهانه" 
+                    fill="#10b981" 
+                    radius={[6, 6, 0, 0]} 
+                    maxBarSize={30}
+                  />
+                  <Bar 
+                    dataKey="netProfit" 
+                    name="سود خالص املاک" 
+                    fill="#3b82f6" 
+                    radius={[6, 6, 0, 0]} 
+                    maxBarSize={30}
+                  />
+                  <Bar 
+                    dataKey="expenses" 
+                    name="هزینه‌های جاری" 
+                    fill="#f43f5e" 
+                    radius={[6, 6, 0, 0]} 
+                    maxBarSize={30}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          {/* Monthly Breakdown Table */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-sm text-slate-800">جدول بیلان مالی ۱۲ ماهه (درآمد، هزینه و سود خالص)</h3>
+                <p className="text-xs text-slate-500 mt-0.5">تفکیک ارقام مالی به همراه درصد سودآوری هر ماه</p>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-slate-100/70 border-b border-slate-200 text-slate-700 font-bold">
+                  <tr>
+                    <th className="p-3">ماه</th>
+                    <th className="p-3 text-center">تعداد قرارداد</th>
+                    <th className="p-3 text-emerald-700">مجموع درآمد کمیسیون (تومان)</th>
+                    <th className="p-3 text-rose-700">هزینه‌های جاری (تومان)</th>
+                    <th className="p-3 text-blue-700">سود خالص (تومان)</th>
+                    <th className="p-3 text-center">حاشیه سود</th>
+                    <th className="p-3 text-center">وضعیت سوددهی</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {monthlyCommissionChartData.map((item) => {
+                    const isHighProfit = item.profitMargin >= 65;
+                    const isMediumProfit = item.profitMargin >= 40 && item.profitMargin < 65;
+
+                    return (
+                      <tr key={item.month} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="p-3 font-bold text-slate-800">
+                          {item.month}
+                        </td>
+                        <td className="p-3 text-center font-mono font-bold text-slate-600">
+                          {item.dealsCount > 0 ? item.dealsCount.toLocaleString('fa-IR') : '—'}
+                        </td>
+                        <td className="p-3 font-mono font-bold text-emerald-600">
+                          {Number(item.revenue).toLocaleString('fa-IR')}
+                        </td>
+                        <td className="p-3 font-mono text-rose-600">
+                          {Number(item.expenses).toLocaleString('fa-IR')}
+                        </td>
+                        <td className="p-3 font-mono font-bold text-blue-600">
+                          {Number(item.netProfit).toLocaleString('fa-IR')}
+                        </td>
+                        <td className="p-3 text-center font-mono font-bold text-slate-700">
+                          {item.profitMargin}٪
+                        </td>
+                        <td className="p-3 text-center">
+                          {isHighProfit ? (
+                            <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 font-bold text-[10px] border border-emerald-200">
+                              عالی
+                            </span>
+                          ) : isMediumProfit ? (
+                            <span className="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 font-bold text-[10px] border border-blue-200">
+                              مطلوب
+                            </span>
+                          ) : (
+                            <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 font-bold text-[10px] border border-amber-200">
+                              نیاز به بهبود
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot className="bg-slate-50 font-bold text-xs border-t-2 border-slate-200">
+                  <tr>
+                    <td className="p-3 text-slate-800">مجموع کل سال:</td>
+                    <td className="p-3 text-center font-mono font-bold text-slate-700">
+                      {monthlyCommissionChartData.reduce((s, m) => s + m.dealsCount, 0).toLocaleString('fa-IR')}
+                    </td>
+                    <td className="p-3 font-mono font-bold text-emerald-700">
+                      {monthlyCommissionChartData.reduce((s, m) => s + m.revenue, 0).toLocaleString('fa-IR')} تومان
+                    </td>
+                    <td className="p-3 font-mono font-bold text-rose-700">
+                      {monthlyCommissionChartData.reduce((s, m) => s + m.expenses, 0).toLocaleString('fa-IR')} تومان
+                    </td>
+                    <td className="p-3 font-mono font-bold text-blue-700">
+                      {monthlyCommissionChartData.reduce((s, m) => s + m.netProfit, 0).toLocaleString('fa-IR')} تومان
+                    </td>
+                    <td className="p-3 text-center font-mono font-bold text-purple-700">
+                      {(() => {
+                        const totalRev = monthlyCommissionChartData.reduce((s, m) => s + m.revenue, 0);
+                        const totalNet = monthlyCommissionChartData.reduce((s, m) => s + m.netProfit, 0);
+                        return totalRev > 0 ? Math.round((totalNet / totalRev) * 100) : 0;
+                      })()}٪
+                    </td>
+                    <td className="p-3 text-center text-emerald-700 font-bold">
+                      سودآور
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
       {activeTab === 'ledger' && (
         <GeneralLedgerView
           accounts={accounts}
@@ -1322,6 +1680,288 @@ export default function Accounting() {
         </div>
       )}
 
+      {/* TAB: GUARANTEE DOCUMENTS (CHEQUES & PROMISSORY NOTES FOR RENT & EVICTION) */}
+      {activeTab === 'guarantees' && (
+        <div className="space-y-6">
+          {/* Top KPI Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs flex items-center justify-between">
+              <div>
+                <span className="text-xs text-slate-500 font-bold block mb-1">کل اسناد ضمانت ثبت‌شده</span>
+                <span className="text-2xl font-black text-slate-900 font-mono">{toPersianDigits(guarantees.length)}</span>
+                <span className="text-[11px] text-slate-400 block mt-1 font-mono">
+                  ارزش: {formatCurrency(guarantees.reduce((s, g) => s + (Number(g.amount) || 0), 0))}
+                </span>
+              </div>
+              <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center">
+                <ShieldCheck size={24} />
+              </div>
+            </div>
+
+            <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs flex items-center justify-between">
+              <div>
+                <span className="text-xs text-slate-500 font-bold block mb-1">تضمین تخلیه واحد</span>
+                <span className="text-2xl font-black text-amber-700 font-mono">
+                  {toPersianDigits(guarantees.filter(g => g.purpose === 'eviction' || g.purpose === 'both').length)}
+                </span>
+                <span className="text-[11px] text-amber-600 block mt-1 font-bold">تعهد تخلیه ملک در موعد</span>
+              </div>
+              <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center">
+                <CheckCircle2 size={24} />
+              </div>
+            </div>
+
+            <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs flex items-center justify-between">
+              <div>
+                <span className="text-xs text-slate-500 font-bold block mb-1">ضمانت پرداخت اجاره‌بها</span>
+                <span className="text-2xl font-black text-blue-700 font-mono">
+                  {toPersianDigits(guarantees.filter(g => g.purpose === 'rent_payment' || g.purpose === 'both').length)}
+                </span>
+                <span className="text-[11px] text-blue-600 block mt-1 font-bold">پشتوانه اقساط اجاره</span>
+              </div>
+              <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center">
+                <CreditCard size={24} />
+              </div>
+            </div>
+
+            <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs flex items-center justify-between">
+              <div>
+                <span className="text-xs text-slate-500 font-bold block mb-1">امانت نزد آژانس املاک</span>
+                <span className="text-2xl font-black text-emerald-700 font-mono">
+                  {toPersianDigits(guarantees.filter(g => g.status === 'with_agency').length)}
+                </span>
+                <span className="text-[11px] text-emerald-600 block mt-1 font-bold">موجود در گاوصندوق دفتر</span>
+              </div>
+              <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                <Landmark size={24} />
+              </div>
+            </div>
+          </div>
+
+          {/* Search & Actions Toolbar */}
+          <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[280px]">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search size={15} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={guaranteeSearch}
+                  onChange={(e) => setGuaranteeSearch(e.target.value)}
+                  placeholder="جستجو بر اساس سریال، صیادی، مستأجر، مالک، ضامن، شماره قرارداد..."
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-9 pl-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+                />
+              </div>
+
+              {/* Document Type Filter */}
+              <select
+                value={guaranteeTypeFilter}
+                onChange={(e) => setGuaranteeTypeFilter(e.target.value as any)}
+                className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs text-slate-700 font-bold focus:outline-none"
+              >
+                <option value="all">همه انواع سند</option>
+                <option value="cheque">فقط چک‌های صیادی</option>
+                <option value="promissory_note">فقط سفته‌های بانکی</option>
+              </select>
+
+              {/* Purpose Filter */}
+              <select
+                value={guaranteePurposeFilter}
+                onChange={(e) => setGuaranteePurposeFilter(e.target.value as any)}
+                className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs text-slate-700 font-bold focus:outline-none"
+              >
+                <option value="all">همه اهداف ضمانت</option>
+                <option value="eviction">تضمین تخلیه واحد</option>
+                <option value="rent_payment">ضمانت پرداخت اجاره</option>
+                <option value="both">توأمان تخلیه و اجاره</option>
+              </select>
+
+              {/* Status Filter */}
+              <select
+                value={guaranteeStatusFilter}
+                onChange={(e) => setGuaranteeStatusFilter(e.target.value)}
+                className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs text-slate-700 font-bold focus:outline-none"
+              >
+                <option value="all">همه وضعیت‌ها</option>
+                <option value="with_agency">امانت نزد املاک</option>
+                <option value="delivered_to_landlord">تحویل مالک شده</option>
+                <option value="returned_to_tenant">عودت به مستأجر</option>
+                <option value="executed">به اجرا گذاشته شده</option>
+                <option value="cancelled">باطل شده</option>
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setEditingGuarantee(null);
+                setIsGuaranteeModalOpen(true);
+              }}
+              className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold flex items-center gap-1.5 shadow-md shadow-amber-200 transition-all cursor-pointer"
+            >
+              <Plus size={16} />
+              <span>ثبت چک یا سفته ضمانت جدید</span>
+            </button>
+          </div>
+
+          {/* Table of Guarantees */}
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
+                  <tr>
+                    <th className="p-3.5">نوع سند</th>
+                    <th className="p-3.5">موضوع تعهد / ضمانت</th>
+                    <th className="p-3.5">شماره سریال / صیادی</th>
+                    <th className="p-3.5">مبلغ ضمانت (تومان)</th>
+                    <th className="p-3.5">تاریخ سررسید</th>
+                    <th className="p-3.5">تحویل‌دهنده (مستأجر)</th>
+                    <th className="p-3.5">تحویل‌گیرنده (موجر)</th>
+                    <th className="p-3.5">امضاکننده / پشت‌نویس</th>
+                    <th className="p-3.5">شماره قرارداد</th>
+                    <th className="p-3.5">وضعیت فیزیکی</th>
+                    <th className="p-3.5 text-center">عملیات</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-slate-700">
+                  {guarantees
+                    .filter(g => {
+                      if (guaranteeTypeFilter !== 'all' && g.documentType !== guaranteeTypeFilter) return false;
+                      if (guaranteePurposeFilter !== 'all' && g.purpose !== guaranteePurposeFilter) return false;
+                      if (guaranteeStatusFilter !== 'all' && g.status !== guaranteeStatusFilter) return false;
+                      if (guaranteeSearch.trim()) {
+                        const q = guaranteeSearch.toLowerCase().trim();
+                        const matches = 
+                          (g.serialNumber && g.serialNumber.toLowerCase().includes(q)) ||
+                          (g.delivererName && g.delivererName.toLowerCase().includes(q)) ||
+                          (g.receiverName && g.receiverName.toLowerCase().includes(q)) ||
+                          (g.signers && g.signers.toLowerCase().includes(q)) ||
+                          (g.contractNumber && g.contractNumber.toLowerCase().includes(q)) ||
+                          (g.bankName && g.bankName.toLowerCase().includes(q));
+                        if (!matches) return false;
+                      }
+                      return true;
+                    })
+                    .map((g) => {
+                      const statusBadge = 
+                        g.status === 'with_agency' ? { text: 'نزد املاک', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' } :
+                        g.status === 'delivered_to_landlord' ? { text: 'تحویل موجر', cls: 'bg-blue-50 text-blue-800 border-blue-200' } :
+                        g.status === 'returned_to_tenant' ? { text: 'عودت به مستأجر', cls: 'bg-slate-100 text-slate-700 border-slate-300' } :
+                        g.status === 'executed' ? { text: 'به اجرا گذاشته شده', cls: 'bg-rose-100 text-rose-800 border-rose-300 animate-pulse' } :
+                        { text: 'باطل شده', cls: 'bg-slate-200 text-slate-600 border-slate-300' };
+
+                      return (
+                        <tr key={g.id} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="p-3.5 font-bold">
+                            <span className={`px-2 py-0.5 rounded-lg border text-[11px] font-bold ${
+                              g.documentType === 'cheque' ? 'bg-amber-50 text-amber-900 border-amber-300' : 'bg-indigo-50 text-indigo-900 border-indigo-300'
+                            }`}>
+                              {g.documentType === 'cheque' ? 'چک صیادی' : 'سفته بانکی'}
+                            </span>
+                          </td>
+                          <td className="p-3.5 font-medium">
+                            {g.purpose === 'eviction' ? 'تضمین تخلیه واحد' : g.purpose === 'rent_payment' ? 'ضمانت پرداخت اجاره' : g.purpose === 'both' ? 'تخلیه و اجاره‌بها' : 'سایر تعهدات'}
+                          </td>
+                          <td className="p-3.5 font-mono font-bold text-slate-900">
+                            {toPersianDigits(g.serialNumber)}
+                            {g.bankName && <span className="block text-[10px] text-slate-400 font-sans">{g.bankName}</span>}
+                          </td>
+                          <td className="p-3.5 font-mono font-bold text-amber-800 text-sm">
+                            {toPersianDigits(g.amount.toLocaleString())}
+                            <span className="text-[10px] text-slate-500 font-sans mr-1">تومان</span>
+                          </td>
+                          <td className="p-3.5 font-mono text-slate-600">
+                            {toPersianDigits(g.dueDate) || '-'}
+                          </td>
+                          <td className="p-3.5">
+                            <strong className="text-slate-800">{g.delivererName}</strong>
+                            {g.delivererPhone && <span className="block text-[10px] text-slate-400 font-mono">{toPersianDigits(g.delivererPhone)}</span>}
+                          </td>
+                          <td className="p-3.5">
+                            <strong className="text-slate-800">{g.receiverName}</strong>
+                            {g.receiverPhone && <span className="block text-[10px] text-slate-400 font-mono">{toPersianDigits(g.receiverPhone)}</span>}
+                          </td>
+                          <td className="p-3.5 text-slate-800 font-medium">
+                            {g.signers || '-'}
+                          </td>
+                          <td className="p-3.5 font-mono text-blue-600 font-bold">
+                            {g.contractNumber ? toPersianDigits(g.contractNumber) : '-'}
+                          </td>
+                          <td className="p-3.5">
+                            <span className={`inline-block px-2 py-0.5 rounded-full border text-[10px] font-bold ${statusBadge.cls}`}>
+                              {statusBadge.text}
+                            </span>
+                          </td>
+                          <td className="p-3.5">
+                            <div className="flex items-center justify-center gap-1.5">
+                              {/* Quick status change */}
+                              <select
+                                value={g.status}
+                                onChange={async (e) => {
+                                  if (g.id) {
+                                    await db.guarantees.update(g.id, { status: e.target.value as any, updatedAt: Date.now() });
+                                    toast.success('وضعیت سند تغییر یافت');
+                                  }
+                                }}
+                                className="bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg text-[10px] p-1 font-bold focus:outline-none"
+                                title="تغییر وضعیت فیزیکی سند"
+                              >
+                                <option value="with_agency">نزد املاک</option>
+                                <option value="delivered_to_landlord">تحویل موجر</option>
+                                <option value="returned_to_tenant">عودت مستأجر</option>
+                                <option value="executed">به اجرا</option>
+                                <option value="cancelled">ابطال</option>
+                              </select>
+
+                              {/* Edit */}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingGuarantee(g);
+                                  setIsGuaranteeModalOpen(true);
+                                }}
+                                className="w-7 h-7 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-amber-600 flex items-center justify-center transition-colors"
+                                title="ویرایش اطلاعات سند"
+                              >
+                                <Edit size={14} />
+                              </button>
+
+                              {/* Delete */}
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (g.id && confirm('آیا از حذف این سند ضمانت اطمینان دارید؟')) {
+                                    await db.guarantees.delete(g.id);
+                                    toast.success('سند ضمانت حذف شد');
+                                  }
+                                }}
+                                className="w-7 h-7 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600 flex items-center justify-center transition-colors"
+                                title="حذف"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  {guarantees.length === 0 && (
+                    <tr>
+                      <td colSpan={11} className="p-8 text-center text-slate-400">
+                        <ShieldCheck size={36} className="mx-auto text-slate-300 mb-2" />
+                        <p className="font-bold">هیچ چک یا سفته ضمانتی ثبت نشده است.</p>
+                        <p className="text-[11px] text-slate-400 mt-1">
+                          جهت ثبت تضمین پرداخت اجاره‌بها یا تضمین تخلیه واحد، از دکمه «ثبت چک یا سفته ضمانت جدید» استفاده نمایید.
+                        </p>
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* MODAL: REGISTER CHEQUE */}
       {showChequeModal && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
@@ -1511,6 +2151,16 @@ export default function Accounting() {
           </div>
         </div>
       )}
+
+      {/* MODAL: GUARANTEE CHEQUE / PROMISSORY NOTE */}
+      <GuaranteeModal
+        isOpen={isGuaranteeModalOpen}
+        onClose={() => {
+          setIsGuaranteeModalOpen(false);
+          setEditingGuarantee(null);
+        }}
+        editingGuarantee={editingGuarantee}
+      />
     </div>
   );
 }

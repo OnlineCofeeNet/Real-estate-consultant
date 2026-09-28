@@ -23,7 +23,8 @@ import {
   Send,
   MessageSquare
 } from 'lucide-react';
-import type { AgentProfile } from '../types';
+import type { AgentProfile, NoteItem } from '../types';
+import { NotesModal } from '../components/NotesModal';
 import { toPersianDigits, toEnglishDigits, formatCurrency } from '../utils/format';
 
 export default function Agents() {
@@ -34,6 +35,10 @@ export default function Agents() {
   const [searchQuery, setSearchQuery] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [editingAgent, setEditingAgent] = useState<AgentProfile | null>(null);
+
+  // Notes state
+  const [isNotesModalOpen, setIsNotesModalOpen] = useState(false);
+  const [notesTargetAgent, setNotesTargetAgent] = useState<AgentProfile | null>(null);
 
   // Form state
   const [formData, setFormData] = useState({
@@ -472,14 +477,36 @@ export default function Agents() {
                 </div>
 
                 {/* Footer Action */}
-                <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
-                  <button
-                    onClick={() => navigate(`/accounting?tab=ledger&person=${encodeURIComponent(agent.fullName)}`)}
-                    className="text-amber-700 hover:text-amber-800 font-bold flex items-center gap-1 text-[11px]"
-                  >
-                    <BookOpen size={13} />
-                    <span>گردش حساب در دفتر معین</span>
-                  </button>
+                <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5 text-xs">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNotesTargetAgent(agent);
+                        setIsNotesModalOpen(true);
+                      }}
+                      className="relative text-purple-700 hover:text-purple-800 font-bold flex items-center gap-1 text-[11px] bg-purple-50 hover:bg-purple-100 px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
+                      title="یادداشت‌های پیگیری و اختصاصی مباشر"
+                    >
+                      <MessageSquare size={13} />
+                      <span>یادداشت‌ها</span>
+                      {agent.notes && agent.notes.length > 0 && (
+                        <span className="bg-purple-600 text-white text-[9px] w-4 h-4 rounded-full flex items-center justify-center font-bold font-mono">
+                          {toPersianDigits(agent.notes.length)}
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      onClick={() => navigate(`/accounting?tab=ledger&person=${encodeURIComponent(agent.fullName)}`)}
+                      className="text-amber-700 hover:text-amber-800 font-bold flex items-center gap-1 text-[11px] bg-amber-50 hover:bg-amber-100 px-2 py-1 rounded-lg transition-colors"
+                      title="مشاهده دفتر معین و سرفصل بدهکاری/بستانکاری"
+                    >
+                      <BookOpen size={13} />
+                      <span>دفتر معین</span>
+                    </button>
+                  </div>
+
                   <button
                     onClick={() => navigate(`/contracts`)}
                     className="text-slate-400 hover:text-slate-600 flex items-center gap-1 text-[11px]"
@@ -692,6 +719,24 @@ export default function Agents() {
           </div>
         </div>
       )}
+
+      {/* Notes Modal */}
+      <NotesModal
+        isOpen={isNotesModalOpen}
+        onClose={() => {
+          setIsNotesModalOpen(false);
+          setNotesTargetAgent(null);
+        }}
+        targetType="agent"
+        targetId={notesTargetAgent?.id || notesTargetAgent?.fullName || ''}
+        targetName={notesTargetAgent?.fullName || ''}
+        notes={notesTargetAgent?.notes || []}
+        onNotesUpdated={(updatedNotes) => {
+          if (notesTargetAgent) {
+            setNotesTargetAgent({ ...notesTargetAgent, notes: updatedNotes });
+          }
+        }}
+      />
     </div>
   );
 }

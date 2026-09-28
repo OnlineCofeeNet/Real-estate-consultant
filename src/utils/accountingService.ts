@@ -25,6 +25,30 @@ export async function ensureDefaultAccounts(): Promise<void> {
         isSystem: true
       } as any);
     }
+
+    // Ensure separate debtor/creditor accounts for customers and agents
+    const extraAccounts = [
+      { code: '10302', title: 'حساب‌های دریافتنی از مشتریان (بدهکاری مشتریان)', nature: 'debtor', level: 'subsidiary', parentCode: '103' },
+      { code: '10303', title: 'حساب‌های دریافتنی از مشاوران و مباشرین (مساعده و بدهکاری مشاور)', nature: 'debtor', level: 'subsidiary', parentCode: '103' },
+      { code: '20102', title: 'حساب‌های پرداختنی به مشتریان (بستانکاری مشتریان)', nature: 'creditor', level: 'subsidiary', parentCode: '201' },
+      { code: '20103', title: 'حساب‌های پرداختنی به مشاوران (بستانکاری و پورسانت مباشر)', nature: 'creditor', level: 'subsidiary', parentCode: '201' },
+      { code: '901', title: 'اسناد انتظامی ضمانتی (چک و سفته ضمانت اجاره و تخلیه)', nature: 'debtor', level: 'general', parentCode: '9' },
+      { code: '902', title: 'طرف حساب اسناد انتظامی ضمانتی (تعهدات ضمانت)', nature: 'creditor', level: 'general', parentCode: '9' }
+    ];
+
+    for (const acc of extraAccounts) {
+      const exists = await db.accounts.where('code').equals(acc.code).first();
+      if (!exists) {
+        await db.accounts.add({
+          code: acc.code,
+          title: acc.title,
+          nature: acc.nature,
+          level: acc.level,
+          createdAt: Date.now(),
+          isSystem: true
+        } as any);
+      }
+    }
   }
 }
 

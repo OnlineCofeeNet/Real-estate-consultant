@@ -1,3 +1,10 @@
+export interface NoteItem {
+  id: string;
+  text: string;
+  createdAt: number;
+  authorName?: string;
+}
+
 export interface Customer {
   id?: number;
   fullName: string;
@@ -24,6 +31,9 @@ export interface Customer {
   updatedAt?: number; // Timestamp-based sync support
   syncStatus?: 'synced' | 'pending' | 'conflict';
   createdAt: number;
+  isStarred?: boolean; // مشتری ستاره‌دار / برگزیده
+  tags?: string[]; // برچسب‌های مشتری (مانند: خریدار نقد، سرمایه‌گذار، ...)
+  notes?: NoteItem[]; // یادداشت‌های مشتری
 }
 
 export interface Contract {
@@ -67,7 +77,25 @@ export interface Contract {
   agentShareAmount?: number; // مبلغ سهم مباشر به تومان
   showAgentOnInvoice?: boolean; // نمایش مشخصات و امضای مباشر در فاکتور نهایی
 
+  // اطلاعات ملک در قرارداد
+  propertyAddress?: string;
+  propertyType?: string;
+  propertyArea?: number;
+  propertyRooms?: number;
+  propertyCode?: string;
+  description?: string;
+
   status: 'draft' | 'party1_paid' | 'completed' | 'cancelled' | 'renewed';
+  createdAt: number;
+}
+
+export interface CustomFont {
+  id: string;
+  name: string;
+  fileName?: string;
+  url?: string;
+  base64?: string;
+  format?: 'woff' | 'woff2' | 'truetype' | 'opentype' | string;
   createdAt: number;
 }
 
@@ -82,7 +110,8 @@ export interface Settings {
   fax: string;
   email: string;
   address: string;
-  currency: 'ریال' | 'تومان';
+  licenseCode?: string;
+  currency: 'ریال' | 'تومان' | 'میلیون تومان' | string;
   commissionRate: number;
   taxRate: number;
   rentDepositConversionRate?: number;
@@ -113,7 +142,21 @@ export interface Settings {
   // Customization
   theme: string;
   themeEffect?: string;
+  pageTransitionEffect?: 'fade' | 'slide' | 'slide-up' | 'zoom' | 'flip' | 'blur' | 'none';
+  menuPosition?: 'right' | 'left' | 'top' | 'bottom';
+  mobileNavPosition?: 'bottom' | 'top';
+  seasonTheme?: 'auto' | 'spring' | 'summer' | 'autumn' | 'winter' | 'none';
+  customShortcuts?: Record<string, string>;
   font?: string;
+  fontSize?: 'small' | 'normal' | 'large';
+  customFonts?: CustomFont[];
+  menuVisibility?: Record<string, boolean>;
+  backupSettings?: {
+    enabled?: boolean;
+    intervalMinutes?: number;
+    backupOnExit?: boolean;
+    retentionCount?: number;
+  };
   darkMode: boolean;
   invoiceLayout?: 'standard' | 'modern' | 'compact';
   paperSize?: '57mm' | '80mm' | 'a4' | 'a5';
@@ -149,6 +192,17 @@ export interface Settings {
   adminBaleId?: string;
   adminRubikaId?: string;
   agents?: AgentProfile[]; // فهرست مباشرین املاک (تنظیم شده در تنظیمات)
+
+  // AI Configuration (API Keys & Manager-First Approval)
+  aiProvider?: 'gemini' | 'openai' | 'claude' | 'custom';
+  geminiApiKey?: string;
+  openaiApiKey?: string;
+  openaiModel?: string;
+  claudeApiKey?: string;
+  customAiEndpoint?: string;
+  customAiToken?: string;
+  aiManagerApprovalOnly?: boolean;
+
   defaultMessages?: {
     welcome?: string;
     birthday: string;
@@ -164,13 +218,15 @@ export interface MessageLog {
   agencyId?: string; // Multi-tenancy support
   updatedAt?: number;
   syncStatus?: 'synced' | 'pending' | 'conflict';
-  date: number;
+  date: number | string;
   customerName: string;
   phone: string;
-  messenger: string;
+  messenger?: string;
+  platform?: string;
   message: string;
   status: 'sent' | 'failed' | 'pending';
   chatId?: string;
+  createdAt?: number;
 }
 
 export interface AgentProfile {
@@ -187,6 +243,7 @@ export interface AgentProfile {
   baleId?: string; // Chat ID بله (اختیاری)
   rubikaId?: string; // شناسه روبیکا (اختیاری)
   status?: 'active' | 'inactive'; // وضعیت فعالیت
+  notes?: NoteItem[]; // یادداشت‌های مباشر
   createdAt: number;
   updatedAt?: number;
 }
@@ -198,30 +255,55 @@ export type PropertyFeature = string;
 export type RequestStatus = 'open' | 'matched' | 'closed' | 'archived';
 export type ListingSource = 'agency' | 'website' | 'bot' | 'user';
 
+export interface PropertyMedia {
+  id?: number;
+  propertyId?: number;
+  type: 'image' | 'video';
+  url: string;
+  thumbnailUrl?: string | null;
+  originalName?: string | null;
+  mimeType?: string;
+  sizeBytes?: number;
+  isPrimary?: boolean;
+  orderIndex?: number;
+  createdAt?: number;
+}
+
 export interface Property {
   id?: number;
   code?: string;
   title: string;
-  propertyType: PropertyType;
-  transactionType: TransactionType;
-  status: PropertyStatus;
+  dealType?: 'sale' | 'rent' | 'presale' | string;
+  propertyType: PropertyType | string;
+  transactionType: TransactionType | string;
+  status: PropertyStatus | string;
   price?: number;
   deposit?: number;
   rent?: number;
+  monthlyRent?: number;
   area?: number;
+  rooms?: number;
   bedrooms?: number;
   bathrooms?: number;
   floor?: number;
   totalFloors?: number;
   yearBuilt?: number;
   parkingSpaces?: number;
+  neighborhood?: string;
+  documentType?: string;
   address?: string;
-  features?: PropertyFeature[];
+  features?: PropertyFeature[] | string[];
   description?: string;
   notes?: string;
   ownerId?: number;
+  ownerName?: string;
+  ownerPhone?: string;
+  residentName?: string;
+  residentPhone?: string;
+  areaId?: string;
   source?: ListingSource | string;
   listedAt?: number;
+  generatedDescription?: string;
   createdAt: number;
   updatedAt?: number;
   agencyId?: string;
@@ -230,18 +312,32 @@ export interface Property {
 export interface PropertyListing {
   id?: number;
   agencyId?: string;
-  title: string;
-  dealType: 'sale' | 'rent' | 'presale';
-  propertyType: 'apartment' | 'villa' | 'office' | 'commercial' | 'land';
-  area: number; // متراژ متر مربع
-  rooms: number;
+  code?: string;
+  title?: string;
+  dealType?: 'sale' | 'rent' | 'presale' | string;
+  transactionType?: TransactionType | string;
+  propertyType?: 'apartment' | 'villa' | 'office' | 'commercial' | 'land' | string;
+  status?: PropertyStatus | string;
+  area?: number; // متراژ متر مربع
+  rooms?: number;
+  bedrooms?: number;
+  bathrooms?: number;
   floor?: number;
   totalFloors?: number;
-  neighborhood: string;
+  yearBuilt?: number;
+  parkingSpaces?: number;
+  documentType?: string;
+  neighborhood?: string;
+  address?: string;
   price?: number; // قیمت کل به تومان
   deposit?: number; // ودیعه (رهن)
+  rent?: number;
   monthlyRent?: number; // اجاره ماهانه
-  features: string[]; // ['پارکینگ', 'آسانسور', 'انباری', 'بالکن', ...]
+  features?: string[]; // ['پارکینگ', 'آسانسور', 'انباری', 'بالکن', ...]
+  description?: string;
+  notes?: string;
+  ownerId?: number;
+  areaId?: string;
   
   // اطلاعات خصوصی تماس - فقط برای مشاور املاک قابل نمایش است و به مشتریان ارسال نمی‌شود
   ownerName?: string; // نام صاحب ملک
@@ -271,6 +367,8 @@ export interface PropertyRequest {
   maxDeposit?: number;
   minRent?: number;
   maxRent?: number;
+  minMonthlyRent?: number;
+  maxMonthlyRent?: number;
   minArea?: number;
   maxArea?: number;
   minBedrooms?: number;
@@ -382,6 +480,34 @@ export interface ChequeRecord {
   updatedAt?: number;
 }
 
+// اسناد و چک/سفته‌های ضمانت اجاره و تضمین تخلیه
+export type GuaranteeDocType = 'cheque' | 'promissory_note'; // چک یا سفته
+export type GuaranteePurpose = 'rent_payment' | 'eviction' | 'both' | 'other'; // ضمانت پرداخت اجاره بها یا تضمین تخلیه واحد
+export type GuaranteeStatus = 'with_agency' | 'delivered_to_landlord' | 'returned_to_tenant' | 'executed' | 'cancelled';
+
+export interface GuaranteeDocument {
+  id?: number;
+  agencyId?: string;
+  contractId?: number;
+  contractNumber?: string;
+  documentType: GuaranteeDocType; // 'cheque' | 'promissory_note'
+  purpose: GuaranteePurpose; // 'rent_payment' | 'eviction' | 'both' | 'other'
+  serialNumber: string; // سریال چک یا سفته (شناسه صیادی یا شماره سفته)
+  amount: number; // مبلغ به تومان
+  dueDate?: string; // تاریخ سررسید یا صدور شمسی
+  delivererName: string; // تحویل‌دهنده (مستأجر یا ضامن)
+  delivererPhone?: string;
+  receiverName: string; // تحویل‌گیرنده (موجر یا مالک)
+  receiverPhone?: string;
+  signers: string; // شخصی که چک یا پشت سفته را امضا نموده است (ظهرنویس / ضامن)
+  status: GuaranteeStatus;
+  bankName?: string;
+  description?: string;
+  receiptDate?: string; // تاریخ تحویل به املاک یا مالک
+  createdAt: number;
+  updatedAt?: number;
+}
+
 export interface ExpenseRecord {
   id?: number;
   agencyId?: string;
@@ -449,4 +575,106 @@ export interface Payment {
   notes?: string;
   agencyId?: string;
 }
+
+// =======================
+// RECYCLE BIN & TRASH
+// =======================
+
+export interface DeletedItemRecord {
+  id?: number;
+  itemType: 'contract' | 'customer' | 'property' | 'request' | 'cheque' | 'expense' | 'other';
+  itemTitle: string;
+  itemId?: string | number;
+  deletedAt: number;
+  data: any;
+}
+
+// =======================
+// CORRESPONDENCE & LETTERS (مکاتبات و نامه‌نگاری رسمی)
+// =======================
+
+export type LetterCategory = 'outgoing' | 'incoming' | 'circular';
+export type LetterPaperSize = 'A4' | 'A5' | 'Letter';
+export type LetterStatus = 'draft' | 'signed' | 'sent' | 'archived';
+export type LetterType = 
+  | 'official'               // نامه اداری رسمی
+  | 'absence_certificate'    // گواهی عدم حضور در دفترخانه / املاک
+  | 'eviction_notice'        // اخطاریه رسمی تخلیه ملک
+  | 'clearance'              // اقرارنامه و تسویه حساب
+  | 'deposit_receipt'        // تأییدیه پرداخت بیعانه
+  | 'inquiry'                // استعلام شهرداری / ثبت / دارایی
+  | 'circular'               // بخشنامه و دستورالعمل داخلی
+  | 'notice'                 // اخطار و تذکر قراردادی
+  | 'custom';                // سایر نامه‌ها
+
+export interface CorrespondenceItem {
+  id?: number;
+  agencyId?: string;
+  letterNumber: string;        // شماره اندیکاتور / شماره نامه رسمی
+  letterDate: string;          // تاریخ شمسی (مثلاً ۱۴۰۴/۰۷/۰۸)
+  subject: string;             // موضوع نامه
+  category: LetterCategory;    // صادره / وارده / بخشنامه
+  letterType: LetterType;      // نوع نامه
+  sender: string;              // فرستنده نامه
+  senderPhone?: string;
+  recipient: string;           // گیرنده نامه (شخص، مستأجر، موجر، اتحادیه، و ...)
+  recipientPhone?: string;
+  recipientEmail?: string;
+  content: string;             // متن کامل نامه
+  paperSize: LetterPaperSize;  // A4 یا A5
+  hasLetterhead: boolean;      // آیا سربرگ رسمی با لوگو و مشخصات املاک دارد
+  hasStamp: boolean;           // مهر املاک
+  hasSignature: boolean;       // امضای مدیر / کارشناس
+  signatureName?: string;      // نام امضاکننده
+  copyTo?: string;             // رونوشت
+  attachmentsSummary?: string; // پیوست‌ها (مثلاً: تصویر چک، سند مالکیت)
+  scannedImageBase64?: string; // تصویر اسکن شده یا فایل نامه دریافتی
+  tags: string[];              // برچسب‌های نامه
+  aiExtractedText?: string;    // متن استخراج شده هوشمند (OCR)
+  aiSuggestedReply?: string;   // پاسخ پیشنهادی پیش‌نویس آماده توسط هوش مصنوعی
+  aiDraftReplies?: {           // ۳ پیشنهاد پاسخ پیش‌نویس هوش مصنوعی
+    formal: string;            // رسمی و حقوقی
+    friendly: string;          // محترمانه و دوستانه
+    short: string;             // خلاصه و پیامکی
+  };
+  status: LetterStatus;        // وضعیت نامه
+  sentVia?: string[];          // پلتفرم‌های ارسال (telegram, bale, rubika, email, sms)
+  createdAt: number;
+  updatedAt?: number;
+}
+
+// =======================
+// SUPPORT TICKETS & BOT INQUIRIES WITH MANAGER AI REVIEW
+// =======================
+
+export type TicketStatus = 'pending_ai' | 'pending_manager' | 'approved_sent' | 'rejected' | 'closed';
+
+export interface SupportTicket {
+  id?: number;
+  agencyId?: string;
+  ticketNumber: string;
+  senderName: string;
+  senderPhone?: string;
+  senderPlatform: 'web' | 'telegram' | 'bale' | 'rubika' | 'email';
+  senderChatId?: string;
+  subject?: string;
+  message: string;
+  category?: 'contract' | 'property' | 'payment' | 'general' | 'technical';
+  aiAnalysis?: string;
+  aiSuggestedReply?: string;
+  aiDraftOptions?: {
+    formal: string;
+    friendly: string;
+    short: string;
+  };
+  aiModelUsed?: string;
+  managerApprovedReply?: string;
+  status: TicketStatus;
+  sentVia?: string;
+  createdAt: number;
+  resolvedAt?: number;
+}
+
+
+
 

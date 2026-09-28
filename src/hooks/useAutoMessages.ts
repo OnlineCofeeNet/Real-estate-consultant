@@ -38,9 +38,10 @@ export const useAutoMessages = () => {
             .where('customerName').equals(customer.fullName)
             .toArray();
             
-          const alreadySentToday = existingLogs.some(log => 
-            log.message === text && log.date >= todayMs
-          );
+          const alreadySentToday = existingLogs.some(log => {
+            const logTime = typeof log.date === 'number' ? log.date : (log.createdAt || 0);
+            return log.message === text && logTime >= todayMs;
+          });
 
           if (alreadySentToday) return;
 

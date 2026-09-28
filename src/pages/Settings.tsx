@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
 import toast from 'react-hot-toast';
@@ -31,10 +31,37 @@ import {
   Printer,
   MessageCircle,
   Link2,
-  UserCheck
+  UserCheck,
+  Database,
+  HardDrive,
+  Download,
+  Upload,
+  Cloud,
+  CloudUpload,
+  CloudDownload,
+  Clock,
+  Sliders,
+  Eye,
+  EyeOff,
+  Type,
+  Check,
+  Layers,
+  Infinity as InfinityIcon,
+  LayoutDashboard,
+  FileText,
+  Landmark,
+  Info,
+  HelpCircle,
+  BarChart3,
+  Settings as SettingsIcon
 } from 'lucide-react';
 import type { Settings as SettingsType, AgentProfile } from '../types';
-import { IRANIAN_BANKS, getAgencySignature, toPersianDigits, toEnglishDigits, formatTemplateMessage } from '../utils/format';
+import { restoreFromTrash, permanentlyDeleteFromTrash, emptyAllTrash } from '../utils/trashService';
+import { IRANIAN_BANKS, getAgencySignature, toPersianDigits, toEnglishDigits, formatTemplateMessage, setActiveCurrency } from '../utils/format';
+import { SYSTEM_FONTS, PREVIEW_TEXTS, applyAppFont } from '../utils/fontManager';
+import { ALL_MENU_ITEMS, DEFAULT_MENU_VISIBILITY, isMenuVisible } from '../utils/menuConfig';
+import { FontManagerModal } from '../components/FontManagerModal';
+import { MenuVisibilityModal } from '../components/MenuVisibilityModal';
 
 const defaultSettings: SettingsType = {
   agencyName: 'مشاورین املاک من',
@@ -90,6 +117,7 @@ const defaultSettings: SettingsType = {
 };
 
 const Settings = () => {
+  const [searchParams] = useSearchParams();
   const settingsData = useLiveQuery(() => db.settings.get(1));
   const [formData, setFormData] = useState<SettingsType>(defaultSettings);
   const [initialData, setInitialData] = useState<SettingsType | null>(null);
@@ -100,11 +128,51 @@ const Settings = () => {
     branding: false,
     pos: false,
     appearance: false,
+    menus: false,
     invoiceMessages: false,
     messengers: false,
     agents: false,
     defaultTexts: false,
+    backup: false,
   });
+
+  // Modal dialog states
+  const [isFontModalOpen, setIsFontModalOpen] = useState(false);
+  const [isMenuModalOpen, setIsMenuModalOpen] = useState(false);
+
+  // Live Database Statistics for Backup overview
+  const contractsCount = useLiveQuery(() => db.contracts.count()) ?? 0;
+  const customersCount = useLiveQuery(() => db.customers.count()) ?? 0;
+  const propertiesCount = useLiveQuery(() => db.properties.count()) ?? 0;
+  const chequesCount = useLiveQuery(() => db.cheques.count()) ?? 0;
+  const expensesCount = useLiveQuery(() => db.expenses.count()) ?? 0;
+  const deletedItems = useLiveQuery(() => db.deletedItems.orderBy('deletedAt').reverse().toArray()) || [];
+  const backupFileRef = React.useRef<HTMLInputElement>(null);
+  const [serverBackupBusy, setServerBackupBusy] = useState(false);
+
+  // Automatically activate and scroll to section based on URL tab query param
+  useEffect(() => {
+    const tab = searchParams.get('tab');
+    if (tab === 'backup') {
+      setOpenSections(prev => ({ ...prev, backup: true, agency: false }));
+      setTimeout(() => {
+        const el = document.getElementById('section-backup');
+        if (el) el.scrollIntoView({ behavior: 'smooth' });
+      }, 150);
+    } else if (tab === 'menus') {
+      setOpenSections(prev => ({ ...prev, menus: true, agency: false }));
+      setTimeout(() => {
+        const el = document.getElementById('section-menus');
+        if (el) el.scrollIntoView({ behavior: 'smooth' });
+      }, 150);
+    } else if (tab === 'appearance' || tab === 'fonts') {
+      setOpenSections(prev => ({ ...prev, appearance: true, agency: false }));
+      setTimeout(() => {
+        const el = document.getElementById('section-appearance');
+        if (el) el.scrollIntoView({ behavior: 'smooth' });
+      }, 150);
+    }
+  }, [searchParams]);
 
   // وضعیت و کنترل اختصاصی ربات تلگرام، بله و روبیکا
   const [isClearingWebhook, setIsClearingWebhook] = useState(false);
@@ -466,6 +534,79 @@ const Settings = () => {
           </button>
         </div>
       </div>
+
+      {/* Quick Section Navigation Pills */}
+      <div className="flex flex-wrap gap-1.5 p-2 bg-white rounded-xl border border-slate-200 shadow-2xs text-xs">
+        <button
+          type="button"
+          onClick={() => setOpenSections(prev => ({ ...prev, agency: true }))}
+          className={`px-3 py-1.5 rounded-lg flex items-center gap-1 font-bold transition-colors ${openSections.agency ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-50 hover:bg-slate-100 text-slate-600'}`}
+        >
+          <Building2 size={13} /> مشخصات املاک
+        </button>
+        <button
+          type="button"
+          onClick={() => setOpenSections(prev => ({ ...prev, branding: true }))}
+          className={`px-3 py-1.5 rounded-lg flex items-center gap-1 font-bold transition-colors ${openSections.branding ? 'bg-blue-100 text-blue-800' : 'bg-slate-50 hover:bg-slate-100 text-slate-600'}`}
+        >
+          <Palette size={13} /> برندینگ و لوگو
+        </button>
+        <button
+          type="button"
+          onClick={() => setOpenSections(prev => ({ ...prev, pos: true }))}
+          className={`px-3 py-1.5 rounded-lg flex items-center gap-1 font-bold transition-colors ${openSections.pos ? 'bg-amber-100 text-amber-800' : 'bg-slate-50 hover:bg-slate-100 text-slate-600'}`}
+        >
+          <CreditCard size={13} /> دستگاه POS
+        </button>
+        <button
+          type="button"
+          onClick={() => setOpenSections(prev => ({ ...prev, appearance: true }))}
+          className={`px-3 py-1.5 rounded-lg flex items-center gap-1 font-bold transition-colors ${openSections.appearance ? 'bg-purple-100 text-purple-800' : 'bg-slate-50 hover:bg-slate-100 text-slate-600'}`}
+        >
+          <Type size={13} /> تم و فونت‌ها
+        </button>
+        <button
+          type="button"
+          onClick={() => setOpenSections(prev => ({ ...prev, menus: true }))}
+          className={`px-3 py-1.5 rounded-lg flex items-center gap-1 font-bold transition-colors ${openSections.menus ? 'bg-indigo-600 text-white' : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'}`}
+        >
+          <Sliders size={13} /> مدیریت منوها
+        </button>
+        <button
+          type="button"
+          onClick={() => setOpenSections(prev => ({ ...prev, messengers: true }))}
+          className={`px-3 py-1.5 rounded-lg flex items-center gap-1 font-bold transition-colors ${openSections.messengers ? 'bg-cyan-100 text-cyan-800' : 'bg-slate-50 hover:bg-slate-100 text-slate-600'}`}
+        >
+          <Bot size={13} /> ربات‌ها و پیام‌رسان‌ها
+        </button>
+        <button
+          type="button"
+          onClick={() => setOpenSections(prev => ({ ...prev, agents: true }))}
+          className={`px-3 py-1.5 rounded-lg flex items-center gap-1 font-bold transition-colors ${openSections.agents ? 'bg-orange-100 text-orange-800' : 'bg-slate-50 hover:bg-slate-100 text-slate-600'}`}
+        >
+          <UserCheck size={13} /> مباشران
+        </button>
+        <button
+          type="button"
+          onClick={() => setOpenSections(prev => ({ ...prev, defaultTexts: true }))}
+          className={`px-3 py-1.5 rounded-lg flex items-center gap-1 font-bold transition-colors ${openSections.defaultTexts ? 'bg-slate-200 text-slate-800' : 'bg-slate-50 hover:bg-slate-100 text-slate-600'}`}
+        >
+          <MessageCircle size={13} /> پیام‌های خودکار
+        </button>
+        <button
+          type="button"
+          onClick={() => setOpenSections(prev => ({ ...prev, backup: true }))}
+          className={`px-3 py-1.5 rounded-lg flex items-center gap-1 font-bold transition-colors ${openSections.backup ? 'bg-blue-600 text-white' : 'bg-blue-50 text-blue-700 hover:bg-blue-100'}`}
+        >
+          <Database size={13} /> پشتیبان‌گیری و بازیابی
+        </button>
+        <Link
+          to="/settings/hardware"
+          className="px-3 py-1.5 rounded-lg flex items-center gap-1 font-bold bg-amber-500 hover:bg-amber-600 text-white shadow-xs transition-colors"
+        >
+          <CreditCard size={13} /> پیکربندی چاپگر حرارتی و پوز (POS)
+        </Link>
+      </div>
       
       <form onSubmit={handleSave} className="space-y-4">
         
@@ -765,10 +906,21 @@ const Settings = () => {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">واحد پول سامانه</label>
-                  <select className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-amber-500 outline-none transition-all text-sm" value={formData.currency || 'تومان'} onChange={e => setFormData({...formData, currency: e.target.value as any})}>
+                  <select 
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-amber-500 outline-none transition-all text-sm font-bold text-amber-900" 
+                    value={formData.currency || 'تومان'} 
+                    onChange={e => {
+                      const newCurr = e.target.value;
+                      setFormData({...formData, currency: newCurr as any});
+                      setActiveCurrency(newCurr);
+                      toast.success(`واحد پولی سامانه به «${newCurr}» تغییر یافت و مبالغ در تمام منوها و بخش‌ها به‌روزرسانی شدند.`);
+                    }}
+                  >
                     <option value="تومان">تومان</option>
                     <option value="ریال">ریال</option>
+                    <option value="میلیون تومان">میلیون تومان</option>
                   </select>
+                  <span className="text-[10px] text-slate-400 mt-1 block">تغییر زنده مبالغ در تمامی منوها و صفحات</span>
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">درصد کمیسیون پیش‌فرض (%)</label>
@@ -802,8 +954,8 @@ const Settings = () => {
           )}
         </div>
 
-        {/* ۴. ظاهر، تم و قالب فاکتور (کشویی) */}
-        <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden transition-all">
+        {/* ۴. ظاهر، تم و فونت‌های نرم‌افزار (کشویی) */}
+        <div id="section-appearance" className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden transition-all">
           <button
             type="button"
             onClick={() => toggleSection('appearance')}
@@ -811,11 +963,11 @@ const Settings = () => {
           >
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center font-bold">
-                <Palette size={22} />
+                <Type size={22} />
               </div>
               <div>
-                <h3 className="font-bold text-slate-800 text-base">تنظیمات ظاهر، تم و قالب فاکتور</h3>
-                <p className="text-xs text-slate-500 mt-0.5">رنگ‌بندی، حالت شب، فونت، ساختار چیدمان و قطع چاپ فاکتور</p>
+                <h3 className="font-bold text-slate-800 text-base">تنظیمات ظاهر، تم و فونت‌های نرم‌افزار</h3>
+                <p className="text-xs text-slate-500 mt-0.5">انتخاب از بین ۱۴ فونت استاندارد فارسی، آپلود فونت دلخواه، اندازه قلم، حالت شب و رنگ‌بندی</p>
               </div>
             </div>
             <div className="text-slate-400 p-1">
@@ -824,7 +976,7 @@ const Settings = () => {
           </button>
 
           {openSections.appearance && (
-            <div className="p-6 space-y-5 animate-in slide-in-from-top-2 duration-200">
+            <div className="p-6 space-y-6 animate-in slide-in-from-top-2 duration-200">
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">تم رنگی نرم‌افزار</label>
@@ -843,22 +995,200 @@ const Settings = () => {
                     <option value="gradient">گرادیانت</option>
                   </select>
                 </div>
+
+                {/* Requirement 6: جلوه انتقال بین صفحات */}
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">فونت نرم‌افزار</label>
-                  <select className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-purple-500 outline-none transition-all text-sm" value={formData.font || 'vazirmatn'} onChange={e => setFormData({...formData, font: e.target.value})}>
-                    <option value="vazirmatn">وزیرمتن (استاندارد)</option>
-                    <option value="iransans">ایران سنس</option>
-                    <option value="yekanbakh">یکان بخ</option>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">جلوه انیمیشن انتقال بین صفحات</label>
+                  <select 
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-purple-500 outline-none transition-all text-sm font-semibold text-purple-900" 
+                    value={formData.pageTransitionEffect || 'fade'} 
+                    onChange={e => setFormData({...formData, pageTransitionEffect: e.target.value as any})}
+                  >
+                    <option value="fade">محو و پدیدار شدن نرم (Fade)</option>
+                    <option value="slide">لغزش از راست به چپ (Slide Right)</option>
+                    <option value="slide-up">لغزش از پایین به بالا (Slide Up)</option>
+                    <option value="zoom">بزرگ‌نمایی نرم (Zoom In)</option>
+                    <option value="flip">چرخش سه‌بعدی کارت (3D Flip)</option>
+                    <option value="blur">شفاف‌سازی تدریجی (Blur In)</option>
+                    <option value="none">بدون افکت (تغییر آنی)</option>
                   </select>
                 </div>
-                <div className="flex items-center gap-3 pt-6">
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input type="checkbox" className="sr-only peer" checked={Boolean(formData.darkMode)} onChange={e => setFormData({...formData, darkMode: e.target.checked})} />
-                    <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
-                    <span className="mr-3 text-sm font-bold text-slate-600">حالت تاریک (Dark)</span>
-                  </label>
+
+                {/* Requirement: تغییر مکان منوی اصلی (راست به چپ / چپ به راست) */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">مکان قرارگیری نوار منو (دسکتاپ)</label>
+                  <select 
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-purple-500 outline-none transition-all text-sm font-semibold" 
+                    value={formData.menuPosition || 'right'} 
+                    onChange={e => setFormData({...formData, menuPosition: e.target.value as any})}
+                  >
+                    <option value="right">نوار کناری سمت راست (استاندارد راست به چپ)</option>
+                    <option value="left">نوار کناری سمت چپ (چپ به راست)</option>
+                  </select>
+                </div>
+
+                {/* Requirement: تغییر مکان منوی ناوبری موبایل (پایین به بالا / بالا به پایین) */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">مکان منوی ناوبری موبایل (پایین / بالا)</label>
+                  <select 
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-purple-500 outline-none transition-all text-sm font-semibold" 
+                    value={formData.mobileNavPosition || 'bottom'} 
+                    onChange={e => setFormData({...formData, mobileNavPosition: e.target.value as any})}
+                  >
+                    <option value="bottom">نوار ناوبری پایین صفحه (پایین به بالا)</option>
+                    <option value="top">نوار ناوبری بالای صفحه (زیر هدر)</option>
+                  </select>
+                </div>
+
+                {/* Requirement 7: سرویس‌های فصلی و برگریزان */}
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">تم و افکت‌های فصلی (سرویس‌های هر فصل)</label>
+                  <select 
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-purple-500 outline-none transition-all text-sm font-semibold text-amber-900" 
+                    value={formData.seasonTheme || 'auto'} 
+                    onChange={e => setFormData({...formData, seasonTheme: e.target.value as any})}
+                  >
+                    <option value="auto">خودکار هوشمند (تغییر خودکار بر اساس ماه جاری تقویم شمسی)</option>
+                    <option value="autumn">فصل پاییز (افکت برگ‌های پاییزی و برگریزان 🍂)</option>
+                    <option value="spring">فصل بهار (شکوفه‌های لطیف بهاری 🌸)</option>
+                    <option value="winter">فصل زمستان (بارش ملایم دانه‌های برف ❄️)</option>
+                    <option value="summer">فصل تابستان (درخشش آفتابی ✨)</option>
+                    <option value="none">غیرفعال‌سازی افکت‌های فصلی</option>
+                  </select>
+                </div>
+
+                {/* فونت‌های گسترده سامانه */}
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider">فونت سامانه ({SYSTEM_FONTS.length + (formData.customFonts?.length || 0)} قلم)</label>
+                    <button
+                      type="button"
+                      onClick={() => setIsFontModalOpen(true)}
+                      className="text-[11px] text-purple-700 hover:text-purple-900 font-bold flex items-center gap-0.5"
+                    >
+                      <Plus size={11} />
+                      افزودن فونت
+                    </button>
+                  </div>
+                  <select 
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-purple-500 outline-none transition-all text-sm font-semibold" 
+                    value={formData.font || 'vazirmatn'} 
+                    onChange={e => {
+                      const newFont = e.target.value;
+                      setFormData({...formData, font: newFont});
+                      applyAppFont(newFont, formData.customFonts || [], formData.fontSize || 'normal');
+                    }}
+                  >
+                    <optgroup label="فونت‌های استاندارد و تجاری">
+                      <option value="vazirmatn">وزیرمتن (Vazirmatn) - پیش‌فرض</option>
+                      <option value="iransans">ایران سنس (IRANSans)</option>
+                      <option value="yekanbakh">یکان بخ (Yekan Bakh)</option>
+                      <option value="byekan">بی یکان (B Yekan)</option>
+                    </optgroup>
+                    <optgroup label="فونت‌های مدرن و خوانا">
+                      <option value="shabnam">شبنم (Shabnam)</option>
+                      <option value="samim">صمیم (Samim)</option>
+                      <option value="tanha">تنها (Tanha)</option>
+                      <option value="btraffic">بی ترافیک (B Traffic)</option>
+                    </optgroup>
+                    <optgroup label="فونت‌های رسمی، حقوقی و اداری">
+                      <option value="sahel">ساحل (Sahel) - متون حقوقی و رسمی</option>
+                      <option value="bnazanin">بی نازنین (B Nazanin) - اداری</option>
+                      <option value="parastoo">پرستو (Parastoo) - کلاسیک</option>
+                    </optgroup>
+                    <optgroup label="فونت‌های تیتری و نمایش دقیق اعداد">
+                      <option value="vazircode">وزیر کد (Vazir Code) - تراز ارقام و اعداد</option>
+                      <option value="lalezar">لاله‌زار (Lalezar) - درشت و تیتری</option>
+                      <option value="btitr">بی تیتر (B Titr) - سربرگ و عنوان</option>
+                    </optgroup>
+                    {formData.customFonts && formData.customFonts.length > 0 && (
+                      <optgroup label="فونت‌های سفارشی نصب‌شده توسط شما">
+                        {formData.customFonts.map(cf => (
+                          <option key={cf.id} value={cf.id}>
+                            ★ {cf.name} (شخصی)
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </div>
+
+                {/* مقیاس اندازه قلم */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">اندازه قلم نرم‌افزار</label>
+                  <select 
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-purple-500 outline-none transition-all text-sm" 
+                    value={formData.fontSize || 'normal'} 
+                    onChange={e => {
+                      const newSize = e.target.value as any;
+                      setFormData({...formData, fontSize: newSize});
+                      applyAppFont(formData.font || 'vazirmatn', formData.customFonts || [], newSize);
+                    }}
+                  >
+                    <option value="small">ریز (صرفه‌جویی در فضا - ۱۳ پیکسل)</option>
+                    <option value="normal">استاندارد (پیش‌فرض پیشنهادی - ۱۴ پیکسل)</option>
+                    <option value="large">درشت (خوانایی حداکثری - ۱۶ پیکسل)</option>
+                  </select>
                 </div>
               </div>
+
+              {/* دکمه اختصاصی افزودن انواع فونت و پیش‌نمایش زنده */}
+              <div className="bg-purple-50/70 border border-purple-200 rounded-2xl p-4 flex flex-col md:flex-row items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="p-3 bg-purple-600 text-white rounded-xl shadow-xs">
+                    <Type size={20} />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold text-purple-950 flex items-center gap-2">
+                      مرکز تخصصی مدیریت و نصب انواع فونت‌ها
+                      <span className="text-[10px] bg-purple-200 text-purple-900 px-2 py-0.5 rounded-full font-bold">
+                        پشتیبانی از woff, woff2, ttf, otf
+                      </span>
+                    </h4>
+                    <p className="text-xs text-purple-800/80 mt-0.5">
+                      شما می‌توانید فونت‌های برند آژانس املاک خود را از کامپیوتر آپلود کنید یا آدرس وب‌فونت وارد نمایید تا فوراً روی کل سامانه اعمال شود.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setIsFontModalOpen(true)}
+                  className="px-4 py-2.5 bg-purple-700 hover:bg-purple-800 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-2 shrink-0 cursor-pointer"
+                >
+                  <Sparkles size={15} />
+                  <span>آپلود و مدیریت پیشرفته فونت‌ها</span>
+                </button>
+              </div>
+
+              {/* پیش‌نمایش زنده تایپ و ارقام با فونت انتخابی */}
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
+                <div className="flex items-center justify-between text-xs text-slate-600">
+                  <span className="font-bold flex items-center gap-1.5 text-slate-800">
+                    <CheckCircle2 size={15} className="text-emerald-600" />
+                    نمونه متن با فونت انتخابی فعلی:
+                  </span>
+                  <span className="font-mono text-[11px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded">
+                    کد قلم: {formData.font || 'vazirmatn'}
+                  </span>
+                </div>
+                <div className="p-3 bg-white border border-slate-200 rounded-xl text-slate-800 text-sm leading-relaxed shadow-inner">
+                  {PREVIEW_TEXTS.sample1}
+                  <div className="mt-1.5 font-bold text-emerald-700">
+                    {PREVIEW_TEXTS.sample2}
+                  </div>
+                </div>
+              </div>
+
+              {/* کلید حالت تاریک */}
+              <div className="pt-2 flex items-center gap-3">
+                <label className="relative inline-flex items-center cursor-pointer">
+                  <input type="checkbox" className="sr-only peer" checked={Boolean(formData.darkMode)} onChange={e => setFormData({...formData, darkMode: e.target.checked})} />
+                  <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
+                  <span className="mr-3 text-sm font-bold text-slate-700">فعال‌سازی حالت تاریک (Dark Mode)</span>
+                </label>
+              </div>
+
               <div className="pt-4 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">ساختار فاکتور (چیدمان)</label>
@@ -935,6 +1265,159 @@ const Settings = () => {
                     <span className="text-sm font-semibold text-slate-700 select-none">{item.label}</span>
                   </label>
                 ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* مدیریت و پنهان‌سازی منوها (کشویی) */}
+        <div id="section-menus" className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden transition-all">
+          <button
+            type="button"
+            onClick={() => toggleSection('menus')}
+            className="w-full p-5 flex items-center justify-between text-right bg-slate-50/70 hover:bg-slate-100/70 transition-colors cursor-pointer border-b border-slate-100"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold">
+                <Sliders size={22} />
+              </div>
+              <div>
+                <h3 className="font-bold text-slate-800 text-base">مدیریت، چیدمان و پنهان/نمایش منوهای سامانه</h3>
+                <p className="text-xs text-slate-500 mt-0.5">امکان پنهان‌کردن منوهای کم‌کاربرد یا نمایش مجدد آن‌ها در نوار کناری و ناوبری موبایل</p>
+              </div>
+            </div>
+            <div className="text-slate-400 p-1">
+              {openSections.menus ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+            </div>
+          </button>
+
+          {openSections.menus && (
+            <div className="p-6 space-y-5 animate-in slide-in-from-top-2 duration-200">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-indigo-50/70 border border-indigo-200 p-4 rounded-2xl">
+                <div>
+                  <h4 className="font-bold text-sm text-indigo-950 flex items-center gap-2">
+                    <Sliders size={17} className="text-indigo-700" />
+                    شخصی‌سازی سریع نوار ابزار و ناوبری
+                  </h4>
+                  <p className="text-xs text-indigo-900/80 mt-1">
+                    شما می‌توانید هر منویی را که مایل بودید فعال یا پنهان کنید. منوی «تنظیمات» به دلیل جلوگیری از خروج از دسترسی، همیشه فعال می‌ماند.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allVisible: Record<string, boolean> = {};
+                      ALL_MENU_ITEMS.forEach(m => allVisible[m.id] = true);
+                      setFormData({ ...formData, menuVisibility: allVisible });
+                      toast.success('تمامی منوها جهت نمایش فعال شدند');
+                    }}
+                    className="px-3 py-1.5 bg-white border border-indigo-200 hover:bg-indigo-100 text-indigo-800 rounded-xl text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5"
+                  >
+                    <Eye size={13} className="text-emerald-600" />
+                    نمایش همه منوها
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormData({ ...formData, menuVisibility: DEFAULT_MENU_VISIBILITY });
+                      toast.success('چیدمان منوها به حالت استاندارد بازنشانی شد');
+                    }}
+                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5"
+                  >
+                    <RotateCcw size={13} />
+                    حالت پیش‌فرض
+                  </button>
+                </div>
+              </div>
+
+              {/* لیست منوها و کلیدهای پنهان/نمایش */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {ALL_MENU_ITEMS.map((item) => {
+                  const isVisible = item.id === 'settings' 
+                    ? true 
+                    : (formData.menuVisibility?.[item.id] !== undefined ? formData.menuVisibility[item.id] : item.defaultVisible);
+
+                  return (
+                    <div
+                      key={item.id}
+                      className={`p-3.5 rounded-2xl border transition-all flex items-center justify-between gap-3 ${
+                        isVisible
+                          ? 'bg-slate-50 border-slate-200 hover:border-indigo-300'
+                          : 'bg-slate-100/60 border-dashed border-slate-300 opacity-60'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-white border border-slate-200 flex items-center justify-center shrink-0 shadow-2xs">
+                          {item.id === 'dashboard' && <LayoutDashboard size={18} className="text-emerald-600" />}
+                          {item.id === 'properties' && <Building2 size={18} className="text-sky-600" />}
+                          {item.id === 'contracts' && <FileText size={18} className="text-blue-600" />}
+                          {item.id === 'agents' && <UserCheck size={18} className="text-amber-600" />}
+                          {item.id === 'customers' && <Users size={18} className="text-indigo-600" />}
+                          {item.id === 'accounting' && <Landmark size={18} className="text-emerald-600" />}
+                          {item.id === 'smartMatching' && <Sparkles size={18} className="text-purple-600" />}
+                          {item.id === 'reports' && <BarChart3 size={18} className="text-rose-500" />}
+                          {item.id === 'backup' && <Database size={18} className="text-blue-500" />}
+                          {item.id === 'about' && <Info size={18} className="text-teal-600" />}
+                          {item.id === 'settings' && <SettingsIcon size={18} className="text-slate-600" />}
+                          {item.id === 'help' && <HelpCircle size={18} className="text-rose-500" />}
+                        </div>
+                        <div className="truncate">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-xs sm:text-sm text-slate-800">{item.label}</span>
+                            {item.id === 'settings' && (
+                              <span className="text-[10px] bg-slate-200 text-slate-700 px-1.5 py-0.5 rounded font-bold">
+                                محافظت‌شده
+                              </span>
+                            )}
+                            {item.id === 'backup' && (
+                              <span className="text-[10px] bg-blue-100 text-blue-800 px-1.5 py-0.5 rounded font-bold">
+                                در تنظیمات
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500 truncate mt-0.5">{item.description}</p>
+                        </div>
+                      </div>
+
+                      <div className="shrink-0">
+                        {item.canHide ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const updated = {
+                                ...(formData.menuVisibility || DEFAULT_MENU_VISIBILITY),
+                                [item.id]: !isVisible
+                              };
+                              setFormData({ ...formData, menuVisibility: updated });
+                            }}
+                            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                              isVisible
+                                ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                                : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                            }`}
+                          >
+                            {isVisible ? (
+                              <>
+                                <Eye size={13} className="text-emerald-700" />
+                                <span>نمایش</span>
+                              </>
+                            ) : (
+                              <>
+                                <EyeOff size={13} className="text-slate-500" />
+                                <span>پنهان</span>
+                              </>
+                            )}
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-slate-400 font-bold px-2 py-1 bg-slate-200 rounded-lg">
+                            همیشه روشن
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1423,6 +1906,224 @@ const Settings = () => {
           )}
         </div>
 
+        {/* تنظیمات موتورهای هوش مصنوعی و کلیدهای API (کشویی) */}
+        <div id="section-ai" className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden transition-all">
+          <button
+            type="button"
+            onClick={() => toggleSection('ai')}
+            className="w-full p-5 flex items-center justify-between text-right bg-slate-50/70 hover:bg-slate-100/70 transition-colors cursor-pointer border-b border-slate-100"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 to-purple-600 text-white flex items-center justify-center font-bold shadow-md shadow-indigo-200">
+                <Sparkles size={22} />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="font-bold text-slate-800 text-base">تنظیمات هوش مصنوعی، توکن‌ها و کلیدهای API</h3>
+                  <span className="text-[10px] bg-purple-100 text-purple-800 px-2 py-0.5 rounded-full font-bold">
+                    تحلیل تیکت و پیام‌های بات
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  پیکربندی Google Gemini، OpenAI ChatGPT، Anthropic Claude و تنظیم ارسال پاسخ‌ها به مدیر املاک
+                </p>
+              </div>
+            </div>
+            <div className="text-slate-400 p-1">
+              {openSections.ai ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+            </div>
+          </button>
+
+          {openSections.ai && (
+            <div className="p-6 space-y-6 animate-in slide-in-from-top-2 duration-200">
+              
+              {/* کارت راهنما و مکانیزم امنیتی مدیر املاک */}
+              <div className="bg-indigo-50/80 border border-indigo-200 p-4 rounded-2xl flex items-start gap-3">
+                <div className="p-2 bg-indigo-600 text-white rounded-xl shrink-0 mt-0.5">
+                  <ShieldCheck size={20} />
+                </div>
+                <div className="text-xs space-y-1">
+                  <h4 className="font-bold text-indigo-950 text-sm">
+                    مکانیزم امنیتی تایید الزامی مدیر املاک (Manager-First AI Approval)
+                  </h4>
+                  <p className="text-indigo-900/80 leading-relaxed">
+                    هنگامی که کاربری در قسمت تیکت پشتیبانی یا ربات‌های پیام‌رسان (بله، تلگرام، روبیکا) پیامی ارسال می‌کند، هوش مصنوعی ابتدا با دسترسی به دانش نرم‌افزار و اطلاعات فایلینگ، پیام را موشکافی کرده و ۳ پاسخ پیش‌نویس (رسمی، دوستانه، کوتاه) آماده می‌سازد. <strong>پاسخ‌های هوش مصنوعی مستقیماً به کاربران ارسال نمی‌شود</strong> و منحصراً در کارتابل مدیر قرار می‌گیرد تا پس از تایید و امضای مدیر از طریق بات‌ها یا ایمیل به کاربر ارسال شود.
+                  </p>
+                </div>
+              </div>
+
+              {/* Provider Selector */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                    سرویس‌دهنده پیش‌فرض هوش مصنوعی
+                  </label>
+                  <select
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-sm font-bold text-slate-800"
+                    value={formData.aiProvider || 'gemini'}
+                    onChange={e => setFormData({ ...formData, aiProvider: e.target.value as any })}
+                  >
+                    <option value="gemini">Google Gemini (پیش‌فرض هوشمند و پرسرعت)</option>
+                    <option value="openai">OpenAI (ChatGPT / GPT-4o)</option>
+                    <option value="claude">Anthropic Claude (کلود ۳.۵ سونات)</option>
+                    <option value="custom">سرور اختصاصی / مدل سفارشی (Custom API Endpoint)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                    کلید API گوگل جیمینای (Google Gemini API Key)
+                  </label>
+                  <input
+                    type="password"
+                    placeholder="AIzaSy..."
+                    dir="ltr"
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
+                    value={formData.geminiApiKey || ''}
+                    onChange={e => setFormData({ ...formData, geminiApiKey: e.target.value })}
+                  />
+                  <span className="text-[10px] text-slate-400 mt-1 block">در صورت خالی بودن، از کلید پیش‌فرض سرور استفاده می‌شود.</span>
+                </div>
+              </div>
+
+              {/* OpenAI & Claude Configuration */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4 border-t border-slate-100">
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                    کلید API اوپن‌ای‌آی (OpenAI API Key)
+                  </label>
+                  <input
+                    type="password"
+                    placeholder="sk-proj-..."
+                    dir="ltr"
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
+                    value={formData.openaiApiKey || ''}
+                    onChange={e => setFormData({ ...formData, openaiApiKey: e.target.value })}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                    مدل منتخب OpenAI
+                  </label>
+                  <select
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-xs font-mono"
+                    value={formData.openaiModel || 'gpt-4o'}
+                    onChange={e => setFormData({ ...formData, openaiModel: e.target.value })}
+                  >
+                    <option value="gpt-4o">gpt-4o (بهترین کیفیت فارسی و استدلال حقوقی)</option>
+                    <option value="gpt-4o-mini">gpt-4o-mini (اقتصادی و سریع)</option>
+                    <option value="gpt-3.5-turbo">gpt-3.5-turbo (کلاسیک)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                    کلید API کلود (Claude API Key)
+                  </label>
+                  <input
+                    type="password"
+                    placeholder="sk-ant-..."
+                    dir="ltr"
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
+                    value={formData.claudeApiKey || ''}
+                    onChange={e => setFormData({ ...formData, claudeApiKey: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              {/* Custom Endpoint Option */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-100">
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                    آدرس سرور سفارشی (Custom AI Endpoint URL)
+                  </label>
+                  <input
+                    type="url"
+                    placeholder="https://my-ai-proxy.com/v1/chat/completions"
+                    dir="ltr"
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
+                    value={formData.customAiEndpoint || ''}
+                    onChange={e => setFormData({ ...formData, customAiEndpoint: e.target.value })}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                    توکن احراز هویت سفارشی (Bearer Token)
+                  </label>
+                  <input
+                    type="password"
+                    placeholder="Bearer eyJhbGciOi..."
+                    dir="ltr"
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
+                    value={formData.customAiToken || ''}
+                    onChange={e => setFormData({ ...formData, customAiToken: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              {/* Enforced Security Toggles */}
+              <div className="pt-4 border-t border-slate-100 space-y-3">
+                <label className="flex items-center gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-2xl cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formData.aiManagerApprovalOnly !== false}
+                    onChange={e => setFormData({ ...formData, aiManagerApprovalOnly: e.target.checked })}
+                    className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <div className="text-xs">
+                    <span className="font-bold text-slate-800 block">
+                      عدم ارسال مستقیم به کاربران؛ ارسال کلیه پاسخ‌های هوش مصنوعی منحصراً به مدیر املاک
+                    </span>
+                    <span className="text-slate-500 text-[11px] block mt-0.5">
+                      پاسخ‌های تحلیلی ابتدا در کارتابل مدیر املاک ظاهر می‌شوند و پس از تایید نهایی مدیر از طریق بات‌ها و ایمیل ارسال خواهند شد.
+                    </span>
+                  </div>
+                </label>
+              </div>
+
+              {/* Test AI Connection Button */}
+              <div className="pt-2 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const toastId = toast.loading('در حال تست اتصال به سرویس هوش مصنوعی...');
+                    try {
+                      const res = await axios.post('/api/ai/analyze-ticket', {
+                        ticketNumber: 'TEST-001',
+                        senderName: 'کاربر آزمایشی',
+                        category: 'general',
+                        message: 'سلام، این یک پیام آزمایشی جهت اعتبارسنجی اتصال به مدل هوش مصنوعی است.'
+                      });
+                      if (res.data?.success) {
+                        toast.success(`اتصال به مدل هوش مصنوعی (${res.data?.model || 'Gemini'}) با موفقیت برقرار است!`, { id: toastId });
+                      } else {
+                        toast.error(res.data?.error || 'خطا در برقراری ارتباط با مدل هوش مصنوعی', { id: toastId });
+                      }
+                    } catch (err: any) {
+                      toast.error(`خطا در ارتباط: ${err.message}`, { id: toastId });
+                    }
+                  }}
+                  className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-2 cursor-pointer"
+                >
+                  <Sparkles size={15} />
+                  <span>تست اتصال به هوش مصنوعی</span>
+                </button>
+
+                <Link
+                  to="/help"
+                  className="text-xs font-bold text-indigo-600 hover:underline flex items-center gap-1"
+                >
+                  <span>مشاهده کارتابل تایید مدیر</span>
+                  <ExternalLink size={13} />
+                </Link>
+              </div>
+
+            </div>
+          )}
+        </div>
+
         {/* ۷. مدیریت مشاورین و مباشرین املاک (کشویی) */}
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden transition-all">
           <button
@@ -1737,6 +2438,425 @@ const Settings = () => {
           )}
         </div>
 
+        {/* ۹. پشتیبان‌گیری، بازیابی اطلاعات و سطل زباله */}
+        <div id="section-backup" className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden transition-all">
+          <button
+            type="button"
+            onClick={() => toggleSection('backup')}
+            className="w-full p-5 flex items-center justify-between text-right bg-slate-50/70 hover:bg-slate-100/70 transition-colors cursor-pointer border-b border-slate-100"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center font-bold">
+                <Database size={22} />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="font-bold text-slate-800 text-base">پشتیبان‌گیری، بازیابی اطلاعات و سطل زباله</h3>
+                  <span className="text-[11px] bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full font-bold">
+                    منوی اصلی در تنظیمات
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">دانلود فایل پشتیبان (JSON)، بازیابی از فایل، پشتیبان سرور، زمان‌بندی خودکار و بازگردانی اقلام حذف شده</p>
+              </div>
+            </div>
+            <div className="text-slate-400 p-1">
+              {openSections.backup ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+            </div>
+          </button>
+
+          {openSections.backup && (
+            <div className="p-6 space-y-6 animate-in slide-in-from-top-2 duration-200">
+              
+              {/* Database Live Statistics Banner */}
+              <div className="bg-blue-50/70 border border-blue-200/80 rounded-2xl p-4.5 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="p-2 bg-blue-600 text-white rounded-xl shadow-xs">
+                      <Database size={18} />
+                    </span>
+                    <div>
+                      <h4 className="font-bold text-sm text-blue-950 flex items-center gap-2">
+                        آمار لحظه‌ای داده‌های ثبت‌شده در سامانه
+                        <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold">
+                          ظرفیت نامحدود (∞)
+                        </span>
+                      </h4>
+                      <p className="text-xs text-blue-800/80 mt-0.5">
+                        تمام اطلاعات روی مرورگر شما ذخیره شده و با گرفتن فایل پشتیبان، همیشه در امان خواهند بود.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-2">
+                  <div className="bg-white p-3 rounded-xl border border-blue-200 text-center shadow-2xs">
+                    <span className="text-[11px] text-slate-500 block">املاک و واحدها</span>
+                    <span className="text-lg font-black text-sky-600 font-mono mt-0.5 block">{toPersianDigits(propertiesCount)}</span>
+                  </div>
+                  <div className="bg-white p-3 rounded-xl border border-blue-200 text-center shadow-2xs">
+                    <span className="text-[11px] text-slate-500 block">قراردادها و اسناد</span>
+                    <span className="text-lg font-black text-blue-600 font-mono mt-0.5 block">{toPersianDigits(contractsCount)}</span>
+                  </div>
+                  <div className="bg-white p-3 rounded-xl border border-blue-200 text-center shadow-2xs">
+                    <span className="text-[11px] text-slate-500 block">مشتریان و متقاضیان</span>
+                    <span className="text-lg font-black text-indigo-600 font-mono mt-0.5 block">{toPersianDigits(customersCount)}</span>
+                  </div>
+                  <div className="bg-white p-3 rounded-xl border border-blue-200 text-center shadow-2xs">
+                    <span className="text-[11px] text-slate-500 block">چک‌های صیادی</span>
+                    <span className="text-lg font-black text-emerald-600 font-mono mt-0.5 block">{toPersianDigits(chequesCount)}</span>
+                  </div>
+                  <div className="bg-white p-3 rounded-xl border border-blue-200 text-center shadow-2xs">
+                    <span className="text-[11px] text-slate-500 block">ردیف‌های هزینه</span>
+                    <span className="text-lg font-black text-amber-600 font-mono mt-0.5 block">{toPersianDigits(expensesCount)}</span>
+                  </div>
+                  <div className="bg-white p-3 rounded-xl border border-blue-200 text-center shadow-2xs">
+                    <span className="text-[11px] text-slate-500 block">سطل زباله</span>
+                    <span className="text-lg font-black text-rose-600 font-mono mt-0.5 block">{toPersianDigits(deletedItems.length)}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Actions Grid */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Local JSON Backup */}
+                <div className="bg-slate-50 p-4.5 rounded-2xl border border-slate-200 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <span className="p-2 rounded-xl bg-blue-100 text-blue-700">
+                      <HardDrive size={18} />
+                    </span>
+                    <div>
+                      <h4 className="font-bold text-sm text-slate-800">نسخه پشتیبان محلی (فایل آفلاین JSON)</h4>
+                      <p className="text-[11px] text-slate-500">ذخیره تمام املاک، قراردادها، مشتریان و تنظیمات در قالب فایل فشرده</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const data: Record<string, unknown> = {};
+                          for (const table of db.tables) {
+                            data[table.name] = await table.toArray();
+                          }
+                          const payload = {
+                            format: 'real-estate-consultant-backup',
+                            version: 3,
+                            createdAt: Date.now(),
+                            metadata: {
+                              contractsCount,
+                              customersCount,
+                              propertiesCount,
+                              chequesCount,
+                              expensesCount
+                            },
+                            data
+                          };
+                          const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `amlak-backup-${new Date().toLocaleDateString('fa-IR').replace(/\//g, '-')}-${Date.now().toString().slice(-4)}.json`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                          toast.success('فایل پشتیبان با موفقیت دانلود شد');
+                        } catch (err: any) {
+                          toast.error('خطا در ایجاد فایل پشتیبان: ' + err.message);
+                        }
+                      }}
+                      className="flex-1 py-2 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+                    >
+                      <Download size={14} />
+                      دانلود فایل پشتیبان
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => backupFileRef.current?.click()}
+                      className="py-2 px-3 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Upload size={14} />
+                      بازیابی از فایل
+                    </button>
+                    <input
+                      ref={backupFileRef}
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        if (!window.confirm('آیا مطمئن هستید که می‌خواهید اطلاعات را از این فایل بازیابی کنید؟ داده‌های فعلی جایگزین خواهند شد.')) {
+                          if (backupFileRef.current) backupFileRef.current.value = '';
+                          return;
+                        }
+                        try {
+                          const payload: any = JSON.parse(await file.text());
+                          if (!payload?.data) throw new Error('فرمت فایل پشتیبان نامعتبر است');
+                          for (const table of db.tables) {
+                            const rows = payload.data[table.name];
+                            if (!Array.isArray(rows)) continue;
+                            await table.clear();
+                            if (rows.length > 0) await table.bulkAdd(rows);
+                          }
+                          toast.success('اطلاعات با موفقیت بازیابی شد');
+                          window.setTimeout(() => window.location.reload(), 1000);
+                        } catch (err: any) {
+                          toast.error('خطا در بازیابی اطلاعات: ' + err.message);
+                        } finally {
+                          if (backupFileRef.current) backupFileRef.current.value = '';
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Cloud Server Backup */}
+                <div className="bg-slate-50 p-4.5 rounded-2xl border border-slate-200 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <span className="p-2 rounded-xl bg-emerald-100 text-emerald-700">
+                      <Cloud size={18} />
+                    </span>
+                    <div>
+                      <h4 className="font-bold text-sm text-slate-800">نسخه پشتیبان ابری و سرور</h4>
+                      <p className="text-[11px] text-slate-500">ذخیره نسخه امن روی سرور نرم‌افزار جهت بازیابی در صورت تعویض سیستم یا مرورگر</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={serverBackupBusy}
+                      onClick={async () => {
+                        setServerBackupBusy(true);
+                        try {
+                          const data: Record<string, unknown> = {};
+                          for (const table of db.tables) {
+                            data[table.name] = await table.toArray();
+                          }
+                          const payload = {
+                            format: 'real-estate-server-backup',
+                            version: 3,
+                            createdAt: Date.now(),
+                            metadata: {
+                              contractsCount,
+                              customersCount,
+                              propertiesCount
+                            },
+                            data
+                          };
+                          const res = await axios.post('/api/backup', payload);
+                          if (res.data?.success) {
+                            toast.success('نسخه پشتیبان با موفقیت روی سرور ذخیره شد');
+                          } else {
+                            throw new Error(res.data?.error || 'خطای سرور');
+                          }
+                        } catch (err: any) {
+                          toast.error('پشتیبان‌گیری روی سرور ناموفق بود: ' + err.message);
+                        } finally {
+                          setServerBackupBusy(false);
+                        }
+                      }}
+                      className="flex-1 py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shadow-xs disabled:opacity-50 cursor-pointer"
+                    >
+                      <CloudUpload size={14} />
+                      ذخیره روی سرور
+                    </button>
+                    <button
+                      type="button"
+                      disabled={serverBackupBusy}
+                      onClick={async () => {
+                        if (!window.confirm('آیا از بازیابی اطلاعات از سرور اطمینان دارید؟ داده‌های فعلی با نسخه سرور جایگزین می‌شوند.')) return;
+                        setServerBackupBusy(true);
+                        try {
+                          const res = await axios.get('/api/backup');
+                          const payload = res.data;
+                          if (!payload?.data) throw new Error('هیچ نسخه پشتیبانی روی سرور یافت نشد');
+                          for (const table of db.tables) {
+                            const rows = payload.data[table.name];
+                            if (!Array.isArray(rows)) continue;
+                            await table.clear();
+                            if (rows.length > 0) await table.bulkAdd(rows);
+                          }
+                          toast.success('اطلاعات با موفقیت از سرور بازیابی شد');
+                          window.setTimeout(() => window.location.reload(), 1000);
+                        } catch (err: any) {
+                          toast.error('خطا در بازیابی از سرور: ' + err.message);
+                        } finally {
+                          setServerBackupBusy(false);
+                        }
+                      }}
+                      className="py-2 px-3 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      <CloudDownload size={14} />
+                      بازیابی از سرور
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* تنظیمات زمان‌بندی پشتیبان‌گیری خودکار */}
+              <div className="bg-slate-50 p-4.5 rounded-2xl border border-slate-200 space-y-3">
+                <div className="flex items-center gap-2">
+                  <span className="p-2 rounded-xl bg-purple-100 text-purple-700">
+                    <Clock size={18} />
+                  </span>
+                  <div>
+                    <h4 className="font-bold text-sm text-slate-800">تنظیمات پشتیبان‌گیری خودکار (Auto-Backup)</h4>
+                    <p className="text-[11px] text-slate-500">گرفتن خودکار فایل پشتیبان در فواصل زمانی مشخص و هنگام بستن مرورگر</p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
+                  <label className="relative inline-flex items-center cursor-pointer p-2.5 bg-white rounded-xl border border-slate-200">
+                    <input 
+                      type="checkbox" 
+                      className="sr-only peer" 
+                      checked={formData.backupSettings?.enabled !== false} 
+                      onChange={e => setFormData({
+                        ...formData, 
+                        backupSettings: { 
+                          ...(formData.backupSettings || {}), 
+                          enabled: e.target.checked 
+                        }
+                      })} 
+                    />
+                    <div className="w-10 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[4px] after:left-[4px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-purple-600"></div>
+                    <span className="mr-3 text-xs font-bold text-slate-700">پشتیبان‌گیری خودکار فعال</span>
+                  </label>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">فاصله زمانی خودکار</label>
+                    <select
+                      value={formData.backupSettings?.intervalMinutes || 30}
+                      onChange={e => setFormData({
+                        ...formData,
+                        backupSettings: {
+                          ...(formData.backupSettings || {}),
+                          intervalMinutes: Number(e.target.value)
+                        }
+                      })}
+                      className="w-full text-xs p-2.5 bg-white border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-purple-500"
+                    >
+                      <option value={15}>هر ۱۵ دقیقه</option>
+                      <option value={30}>هر ۳۰ دقیقه (پیش‌فرض)</option>
+                      <option value={60}>هر ۱ ساعت</option>
+                      <option value={120}>هر ۲ ساعت</option>
+                      <option value={1440}>روزی یک‌بار (۲۴ ساعت)</option>
+                    </select>
+                  </div>
+
+                  <label className="relative inline-flex items-center cursor-pointer p-2.5 bg-white rounded-xl border border-slate-200">
+                    <input 
+                      type="checkbox" 
+                      className="sr-only peer" 
+                      checked={formData.backupSettings?.backupOnExit !== false} 
+                      onChange={e => setFormData({
+                        ...formData, 
+                        backupSettings: { 
+                          ...(formData.backupSettings || {}), 
+                          backupOnExit: e.target.checked 
+                        }
+                      })} 
+                    />
+                    <div className="w-10 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[4px] after:left-[4px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-purple-600"></div>
+                    <span className="mr-3 text-xs font-bold text-slate-700">پشتیبان‌گیری هنگام بستن مرورگر</span>
+                  </label>
+                </div>
+              </div>
+
+              {/* Recycle Bin inside Settings */}
+              <div className="border-t border-slate-200 pt-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="p-1.5 rounded-lg bg-amber-100 text-amber-700">
+                      <Trash2 size={16} />
+                    </span>
+                    <div>
+                      <h4 className="font-bold text-xs text-slate-800">
+                        سطل بازیافت و بازیابی اقلام حذف شده ({deletedItems.length} مورد)
+                      </h4>
+                      <p className="text-[11px] text-slate-500">هر زمان قراردادی یا مشتری‌ای حذف شود، برای جلوگیری از اشتباه به اینجا منتقل می‌گردد.</p>
+                    </div>
+                  </div>
+                  {deletedItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (window.confirm('آیا از تخلیه کامل سطل زباله مطمئن هستید؟')) {
+                          await emptyAllTrash();
+                        }
+                      }}
+                      className="text-xs text-rose-600 hover:text-rose-700 font-bold flex items-center gap-1"
+                    >
+                      <Trash2 size={13} />
+                      تخلیه کامل سطل زباله
+                    </button>
+                  )}
+                </div>
+
+                {deletedItems.length === 0 ? (
+                  <div className="p-4 text-center bg-slate-50 rounded-xl border border-dashed border-slate-200 text-slate-400 text-xs">
+                    سطل بازیافت خالی است. در صورت حذف هر قرارداد یا مشتری، امکان بازیابی سریع آن در اینجا فراهم است.
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                    {deletedItems.map((item) => (
+                      <div
+                        key={item.id}
+                        className="p-2.5 bg-slate-50 hover:bg-slate-100 rounded-xl border border-slate-200 flex items-center justify-between gap-3 text-xs"
+                      >
+                        <div>
+                          <span className="font-bold text-slate-800">{item.itemTitle}</span>
+                          <span className="text-[10px] text-slate-400 mr-2">
+                            ({item.itemType === 'contract' ? 'قرارداد' : item.itemType === 'customer' ? 'مشتری' : item.itemType === 'property' ? 'ملک' : 'سند'})
+                          </span>
+                          <span className="text-[10px] text-slate-400 block mt-0.5">
+                            زمان حذف: {new Date(item.deletedAt).toLocaleString('fa-IR')}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => restoreFromTrash(item.id!)}
+                            className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold shadow-2xs flex items-center gap-1"
+                          >
+                            <RotateCcw size={12} />
+                            بازیابی
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (window.confirm(`حذف همیشگی «${item.itemTitle}»؟`)) {
+                                permanentlyDeleteFromTrash(item.id!);
+                              }
+                            }}
+                            className="p-1 text-slate-400 hover:text-rose-600 rounded-md"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Informative Note for Menu Placement */}
+              <div className="bg-blue-50 border border-blue-200 rounded-xl p-3.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-blue-900">
+                <span className="font-medium">
+                  منوی پشتیبان‌گیری در تنظیمات مستقر است. اگر تمایل دارید این منو مستقیماً در نوار کناری اصلی نیز نمایش یابد، می‌توانید از بخش «مدیریت منوها» کلید آن را روشن کنید.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsMenuModalOpen(true)}
+                  className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-xs transition-colors shrink-0 flex items-center gap-1.5"
+                >
+                  <Sliders size={13} />
+                  <span>تنظیم نمایش منوها</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* دکمه شناور ذخیره تنظیمات - تنها در صورت ایجاد تغییرات نمایش داده می‌شود */}
         {hasChanges && (
           <div className="fixed bottom-20 md:bottom-8 left-4 md:left-8 z-30 animate-in slide-in-from-bottom-5 duration-200">
@@ -1769,6 +2889,21 @@ const Settings = () => {
           </div>
         )}
       </form>
+
+      {/* Modals for Customization */}
+      <FontManagerModal
+        isOpen={isFontModalOpen}
+        onClose={() => setIsFontModalOpen(false)}
+        currentFont={formData.font}
+        currentFontSize={formData.fontSize}
+        customFonts={formData.customFonts}
+      />
+
+      <MenuVisibilityModal
+        isOpen={isMenuModalOpen}
+        onClose={() => setIsMenuModalOpen(false)}
+        currentVisibility={formData.menuVisibility}
+      />
     </div>
   );
 };

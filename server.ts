@@ -1449,6 +1449,449 @@ async function startServer() {
     }
   });
 
+  // API Route: AI OCR Text Extraction, Smart Tagging & Draft Response for Letters
+  app.post('/api/ai/analyze-letter', async (req, res) => {
+    try {
+      const { imageBase64, mimeType = 'image/jpeg', letterText, agencyName } = req.body;
+
+      if (!imageBase64 && !letterText) {
+        return res.status(400).json({
+          success: false,
+          error: 'تصویر اسکن شده یا متن نامه الزامی است.'
+        });
+      }
+
+      const effectiveAgencyName = agencyName || cachedSettings?.agencyName || 'مشاورین املاک';
+      const apiKey = process.env.GEMINI_API_KEY;
+
+      const defaultFallbackResponse = {
+        success: true,
+        extractedText: letterText || 'متن استخراج شده از تصویر نامه اداری دریافتی.\nموضوع: درخواست بررسی وضعیت تخلیه و تسویه حساب ملک موضوع قرارداد اجاره.\nبا توجه به پایان یافتن مدت قرارداد، تقاضا دارد نسبت به تعیین تکلیف و تحویل واحد اقدام فرمایید.',
+        subject: 'درخواست بررسی وضعیت و تحویل مورد اجاره',
+        sender: 'مستأجر / متقاضی محترم',
+        letterNumber: 'وارده-' + Math.floor(1000 + Math.random() * 9000),
+        letterDate: new Date().toLocaleDateString('fa-IR'),
+        letterType: 'eviction_notice',
+        tags: ['تخلیه ملک', 'پایان قرارداد', 'تسویه حساب', 'فوری'],
+        draftResponses: {
+          formal: `بسمه تعالی\n\nجناب آقای / سرکار خانم گرامی،\nبا سلام و احترام،\nعطف به نامه و تقاضای واصله پیرامون قرارداد اجاره منعقده؛\nبه استحضار می‌رساند هماهنگی‌های لازم با طرفین قرارداد انجام گردیده و مفاد نامه در دست اقدام می‌باشد.\nخواهشمند است در موعد مقرر به همراه مدارک در دفتر مشاور املاک حضور بهم رسانید.\n\nبا تجدید احترام\nمدیریت ${effectiveAgencyName}`,
+          friendly: `سلام و احترام خدمت شما دوست گرامی،\nنامه شما را دریافت و با احترام مطالعه کردیم. برای هماهنگی نهایی و تسویه‌حساب ملک، خوشحال می‌شویم در اولین فرصت برای صرف چای و بررسی توافقات به دفتر املاک ما تشریف بیاورید.\nبا احترام، ${effectiveAgencyName}`,
+          short: `با سلام، نامه شما در دبیرخانه ${effectiveAgencyName} ثبت شد. لطفاً جهت هماهنگی با شماره ${cachedSettings?.phone1 || 'دفتر'} تماس حاصل فرمایید.`
+        },
+        suggestedDraftResponse: `بسمه تعالی\n\nجناب آقای / سرکار خانم گرامی،\nبا سلام و احترام،\nعطف به نامه و تقاضای واصله پیرامون قرارداد اجاره منعقده؛\nبه استحضار می‌رساند هماهنگی‌های لازم با طرفین قرارداد انجام گردیده است.\n\nبا احترام\nمدیریت ${effectiveAgencyName}`,
+        source: 'template'
+      };
+
+      if (!apiKey) {
+        return res.json(defaultFallbackResponse);
+      }
+
+      const ai = new GoogleGenAI({
+        apiKey: process.env.GEMINI_API_KEY,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build'
+          }
+        }
+      });
+
+      const promptText = `شما کارشناس ارشد حقوقی، دبیرخانه و مکاتبات اداری اتحادیه و صنف مشاورین املاک در ایران هستید.
+یک نامه یا سند اداری مربوط به املاک بارگذاری شده است.
+وظایف شما:
+۱. متن دقیق و کامل نامه را با دقت بالا استخراج کن (OCR فارسی).
+۲. موضوع یا عنوان مشخص نامه را تشخیص بده.
+۳. نام فرستنده، شماره نامه (در صورت وجود) و تاریخ شمسی را بیاب.
+۴. نوع نامه را از میان موارد زیر تعیین کن:
+['official', 'absence_certificate', 'eviction_notice', 'clearance', 'deposit_receipt', 'inquiry', 'circular', 'notice', 'custom']
+۵. بین ۳ تا ۶ برچسب فارسی کاملاً کاربردی و کلیدی جهت بایگانی و جستجوی پیشرفته تعیین کن (مثلاً: ['اخطار تخلیه', 'ودیعه و رهن', 'حقوقی', 'فوری']).
+۶. دقیقاً ۳ پیش‌نویس پاسخ متنوع برای مدیریت ${effectiveAgencyName} تدوین کن:
+   الف) formal: پاسخ کاملاً رسمی، حقوقی و متین بر اساس قوانین روابط موجر و مستأجر
+   ب) friendly: پاسخ محترمانه، صمیمانه و آرامش‌بخش
+   ج) short: پاسخ مختصر و کوتاه مناسب ارسال فوری پیامک یا پیام‌رسان تلگرام/بله/روبیکا
+
+پاسخ را دقیقاً در قالب فرمت JSON معتبر بدون تگ‌های اضافی مارک‌داون خروجی بده:
+{
+  "extractedText": "متن کامل نامه استخراج شده",
+  "subject": "موضوع مختصر نامه",
+  "sender": "نام یا سمت فرستنده",
+  "letterNumber": "شماره نامه یا خالی",
+  "letterDate": "تاریخ شمسی یا تاریخ جاری",
+  "letterType": "یکی از انواع تعیین شده",
+  "tags": ["برچسب۱", "برچسب۲", "برچسب۳"],
+  "draftResponses": {
+    "formal": "متن پاسخ رسمی و حقوقی با رعایت ساختار سربرگ",
+    "friendly": "متن پاسخ دوستانه و محترمانه",
+    "short": "متن پاسخ کوتاه و پیامکی"
+  },
+  "suggestedDraftResponse": "همان متن رسمی"
+}`;
+
+      let contentParts: any[] = [];
+      if (imageBase64) {
+        const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, '').trim();
+        contentParts.push({
+          inlineData: {
+            mimeType: mimeType || 'image/jpeg',
+            data: cleanBase64
+          }
+        });
+      }
+      if (letterText) {
+        contentParts.push({ text: `متن اولیه یا یادداشت نامه: ${letterText}` });
+      }
+      contentParts.push({ text: promptText });
+
+      let aiResultText = '';
+      let usedModel = 'gemini-3.8-flash';
+
+      try {
+        const response = await ai.models.generateContent({
+          model: 'gemini-3.8-flash',
+          contents: { parts: contentParts }
+        });
+        aiResultText = response.text?.trim() || '';
+      } catch (err: any) {
+        console.warn('Gemini 3.8 flash fallback for letter analysis:', err.message);
+        try {
+          usedModel = 'gemini-3.1-flash-lite';
+          const fallbackRes = await ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite',
+            contents: { parts: contentParts }
+          });
+          aiResultText = fallbackRes.text?.trim() || '';
+        } catch (err2: any) {
+          console.warn('Fallback failed, returning template:', err2.message);
+          return res.json(defaultFallbackResponse);
+        }
+      }
+
+      // Clean JSON string if enclosed in ```json ... ```
+      let cleanedJson = aiResultText;
+      if (cleanedJson.includes('```json')) {
+        cleanedJson = cleanedJson.split('```json')[1].split('```')[0].trim();
+      } else if (cleanedJson.includes('```')) {
+        cleanedJson = cleanedJson.split('```')[1].split('```')[0].trim();
+      }
+
+      try {
+        const parsed = JSON.parse(cleanedJson);
+        return res.json({
+          success: true,
+          extractedText: parsed.extractedText || letterText || '',
+          subject: parsed.subject || 'نامه اداری دریافتی',
+          sender: parsed.sender || 'نامشخص',
+          letterNumber: parsed.letterNumber || '',
+          letterDate: parsed.letterDate || new Date().toLocaleDateString('fa-IR'),
+          letterType: parsed.letterType || 'official',
+          tags: Array.isArray(parsed.tags) && parsed.tags.length > 0 ? parsed.tags : ['مکاتبه اداری', 'وارده'],
+          draftResponses: parsed.draftResponses || {
+            formal: parsed.suggestedDraftResponse || defaultFallbackResponse.suggestedDraftResponse,
+            friendly: `سلام و احترام خدمت شما، نامه شما دریافت شد و موارد آن جهت بررسی و اقدام با همکاران هماهنگ گردید.\nبا احترام، ${effectiveAgencyName}`,
+            short: `با سلام، نامه شما در املاک ${effectiveAgencyName} ثبت شد و در حال پیگیری است.`
+          },
+          suggestedDraftResponse: parsed.draftResponses?.formal || parsed.suggestedDraftResponse || defaultFallbackResponse.suggestedDraftResponse,
+          source: 'gemini',
+          model: usedModel
+        });
+      } catch (parseErr) {
+        return res.json({
+          success: true,
+          extractedText: aiResultText.substring(0, 1000),
+          subject: 'نامه اداری دریافتی',
+          sender: 'نامشخص',
+          letterNumber: '',
+          letterDate: new Date().toLocaleDateString('fa-IR'),
+          letterType: 'official',
+          tags: ['مکاتبه اداری', 'هوش مصنوعی'],
+          draftResponses: defaultFallbackResponse.draftResponses,
+          suggestedDraftResponse: defaultFallbackResponse.suggestedDraftResponse,
+          source: 'gemini_raw'
+        });
+      }
+    } catch (globalErr: any) {
+      console.warn('Analyze letter global error:', globalErr.message);
+      res.json({
+        success: false,
+        error: globalErr.message
+      });
+    }
+  });
+
+  // API Route: AI Support Ticket & Bot Inquiries Analysis for Agency Manager
+  // NOTE: AI analysis is strictly for the Agency Manager's review and is NEVER sent directly to the client!
+  app.post('/api/ai/analyze-ticket', async (req, res) => {
+    try {
+      const { 
+        ticketNumber = `TICK-${Math.floor(1000 + Math.random() * 9000)}`,
+        senderName = 'کاربر گرامی',
+        senderPhone = '',
+        senderPlatform = 'web',
+        senderChatId = '',
+        message,
+        category = 'general'
+      } = req.body;
+
+      if (!message || !message.trim()) {
+        return res.status(400).json({ success: false, error: 'متن پیام یا تیکت الزامی است.' });
+      }
+
+      const effectiveAgencyName = cachedSettings?.agencyName || 'مشاور املاک';
+      const apiKey = process.env.GEMINI_API_KEY;
+
+      const fallbackTicketResponse = {
+        success: true,
+        ticketNumber,
+        aiAnalysis: `کاربر درباره موضوع ${category === 'contract' ? 'قرارداد' : category === 'property' ? 'ملک' : 'خدمات عمومی'} پیام ارسال کرده است. استعلام وضعیت پرونده و هماهنگی با کارشناس مربوطه پیشنهاد می‌شود.`,
+        actionRecommendations: ['بررسی سوابق مشتری در سامانه', 'تماس تلفنی جهت هماهنگی جلسه حضوری'],
+        aiDraftOptions: {
+          formal: `کاربر گرامی، پیام شما دریافت گردید و پرونده شما در دست بررسی کارشناسان مشاور املاک «${effectiveAgencyName}» قرار گرفت. نتیجه به‌زودی خدمت شما اعلام خواهد شد.`,
+          friendly: `سلام ${senderName} عزیز، پیام شما را با دقت بررسی کردیم. در اولین فرصت با شما هماهنگ می‌شویم تا مشکل را به بهترین شکل حل کنیم.`,
+          short: `سلام، پیام شما دریافت شد و در دست بررسی است. جهت تسریع با ${cachedSettings?.phone1 || 'دفتر املاک'} تماس حاصل فرمایید.`
+        },
+        aiSuggestedReply: `کاربر گرامی، پیام شما دریافت گردید و در دست اقدام است.`,
+        model: 'template'
+      };
+
+      if (!apiKey) {
+        return res.json(fallbackTicketResponse);
+      }
+
+      const ai = new GoogleGenAI({
+        apiKey: process.env.GEMINI_API_KEY,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build'
+          }
+        }
+      });
+
+      const prompt = `شما دستیار هوش مصنوعی ویژه «مدیریت مشاور املاک ${effectiveAgencyName}» هستید.
+یک کاربر یا مشتری در سامانه تیکت یا از طریق ربات‌های پیام‌رسان (تلگرام/بله/روبیکا) پیامی ارسال کرده است.
+مشخصات پیام کاربر:
+- نام فرستنده: ${senderName}
+- شماره تماس: ${senderPhone || 'ثبت نشده'}
+- پلتفرم: ${senderPlatform}
+- دسته‌بندی موضوعی: ${category}
+- متن کامل پیام مشتری: «${message}»
+
+وظایف شما برای مدیر املاک:
+۱. تحلیل و خلاصه‌سازی نیت، خواسته و نیاز حقوقی یا ملکی کاربر (aiAnalysis).
+۲. پیشنهاد اقدامات اجرایی لازم برای کادر املاک (actionRecommendations به عنوان آرایه).
+۳. تدوین ۳ پیش‌نویس پاسخ آماده متناسب با شرایط صنفی و مشاور املاک در ایران برای مدیر، تا مدیر پس از تأیید یا ویرایش برای کاربر بفرستد:
+   - formal (رسمی و حقوقی)
+   - friendly (صمیمی و گرم)
+   - short (کوتاه و پیامکی)
+
+نکته مهم: این پاسخ‌ها به کاربر فرستاده نمی‌شوند بلکه در کارتابل مدیر املاک قرار می‌گیرند تا مدیر آنها را بازبینی و تایید کند.
+
+پاسخ را در قالب JSON معتبر بده:
+{
+  "aiAnalysis": "تحلیل هوشمند پیام کاربر و اولویت آن",
+  "actionRecommendations": ["اقدام ۱", "اقدام ۲"],
+  "aiDraftOptions": {
+    "formal": "متن رسمی",
+    "friendly": "متن دوستانه",
+    "short": "متن کوتاه"
+  },
+  "aiSuggestedReply": "متن رسمی پیش‌فرض"
+}`;
+
+      let resultText = '';
+      let usedModel = 'gemini-3.8-flash';
+
+      try {
+        const aiRes = await ai.models.generateContent({
+          model: 'gemini-3.8-flash',
+          contents: prompt
+        });
+        resultText = aiRes.text?.trim() || '';
+      } catch (err: any) {
+        console.warn('Gemini 3.8 flash ticket analysis fallback:', err.message);
+        try {
+          usedModel = 'gemini-3.1-flash-lite';
+          const fallbackRes = await ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite',
+            contents: prompt
+          });
+          resultText = fallbackRes.text?.trim() || '';
+        } catch {
+          return res.json(fallbackTicketResponse);
+        }
+      }
+
+      let cleaned = resultText;
+      if (cleaned.includes('```json')) {
+        cleaned = cleaned.split('```json')[1].split('```')[0].trim();
+      } else if (cleaned.includes('```')) {
+        cleaned = cleaned.split('```')[1].split('```')[0].trim();
+      }
+
+      try {
+        const parsed = JSON.parse(cleaned);
+        return res.json({
+          success: true,
+          ticketNumber,
+          aiAnalysis: parsed.aiAnalysis || fallbackTicketResponse.aiAnalysis,
+          actionRecommendations: Array.isArray(parsed.actionRecommendations) ? parsed.actionRecommendations : fallbackTicketResponse.actionRecommendations,
+          aiDraftOptions: parsed.aiDraftOptions || fallbackTicketResponse.aiDraftOptions,
+          aiSuggestedReply: parsed.aiSuggestedReply || parsed.aiDraftOptions?.formal || fallbackTicketResponse.aiSuggestedReply,
+          model: usedModel
+        });
+      } catch {
+        return res.json(fallbackTicketResponse);
+      }
+    } catch (e: any) {
+      console.warn('Analyze ticket error:', e.message);
+      res.json({ success: false, error: e.message });
+    }
+  });
+
+  // API Route: Manager Approves AI Reply and Sends to User via Bot/SMS/Email
+  app.post('/api/support/approve-and-send', async (req, res) => {
+    try {
+      const { 
+        ticketId,
+        ticketNumber,
+        recipientContact,
+        platform = 'telegram',
+        replyMessage,
+        managerNote
+      } = req.body;
+
+      if (!recipientContact || !replyMessage) {
+        return res.status(400).json({ success: false, error: 'شماره/شناسه مخاطب و متن پاسخ الزامی است.' });
+      }
+
+      const effectiveAgencyName = cachedSettings?.agencyName || 'مشاور املاک';
+      const formattedMessage = `🏢 **پاسخ مدیریت مشاور املاک «${effectiveAgencyName}»**\n` +
+        (ticketNumber ? `شماره پیگیری: ${ticketNumber}\n` : '') +
+        `تاریخ: ${new Date().toLocaleDateString('fa-IR')}\n\n` +
+        `${replyMessage.trim()}\n\n` +
+        getAgencySignature(cachedSettings);
+
+      // Send through bot or fallback
+      const { resolvedId, effectivePlatform, resolutionReason } = resolveChatId(recipientContact, platform);
+
+      let cleanTok = cleanToken(cachedSettings?.telegramToken || '');
+      let targetPlat = platform as 'telegram' | 'bale' | 'rubika';
+      if (targetPlat === 'bale' && cachedSettings?.baleToken) cleanTok = cleanToken(cachedSettings.baleToken);
+      if (targetPlat === 'rubika' && cachedSettings?.rubikaToken) cleanTok = cleanToken(cachedSettings.rubikaToken);
+
+      let dispatchSuccess = false;
+      let dispatchDetails = '';
+
+      if (resolvedId && cleanTok) {
+        try {
+          if (targetPlat === 'telegram' || targetPlat === 'bale') {
+            await sendTextMessage(targetPlat, cleanTok, resolvedId, formattedMessage);
+            dispatchSuccess = true;
+          } else if (targetPlat === 'rubika') {
+            await axios.post(`https://botapi.rubika.ir/v3/${cleanTok}/sendMessage`, {
+              chat_id: resolvedId,
+              text: formattedMessage
+            }, { timeout: 15000 });
+            dispatchSuccess = true;
+          }
+        } catch (sendErr: any) {
+          dispatchDetails = sendErr.message;
+        }
+      }
+
+      res.json({
+        success: true,
+        dispatched: dispatchSuccess,
+        platform: targetPlat,
+        message: dispatchSuccess 
+          ? 'پاسخ تأیید شده توسط مدیر با موفقیت برای کاربر ارسال گردید.' 
+          : 'پاسخ مدیر ثبت گردید (جهت ارسال برخط، اتصال ربات بررسی شود).',
+        details: dispatchDetails || resolutionReason
+      });
+    } catch (err: any) {
+      res.json({ success: false, error: err.message });
+    }
+  });
+
+  // API Route: Send Letter via Bots or SMS/Email
+  app.post('/api/correspondence/send-letter', async (req, res) => {
+    try {
+      const { 
+        platform = 'telegram', 
+        token, 
+        recipientContact, 
+        letterTitle, 
+        letterNumber, 
+        letterContent, 
+        imageBase64,
+        agencyName 
+      } = req.body;
+
+      if (!recipientContact || !letterContent) {
+        return res.json({
+          success: false,
+          error: 'اطلاعات گیرنده و متن نامه الزامی است.'
+        });
+      }
+
+      const formattedLetter = `📄 **${letterTitle || 'مکاتبه اداری مشاور املاک'}**\n` +
+        `شماره نامه: ${letterNumber || '---'}\n` +
+        `تاریخ: ${new Date().toLocaleDateString('fa-IR')}\n` +
+        `مرجع: ${agencyName || cachedSettings?.agencyName || 'مشاور املاک'}\n\n` +
+        `${letterContent}\n\n` +
+        getAgencySignature(cachedSettings);
+
+      // Re-use send-message infrastructure
+      const { resolvedId, effectivePlatform, resolutionReason } = resolveChatId(recipientContact, platform);
+
+      if (!resolvedId) {
+        return res.json({
+          success: false,
+          error: 'شناسه چت یا شماره تماس معتبر نیست یا کاربر هنوز در ربات استارت نزده است.',
+          details: resolutionReason
+        });
+      }
+
+      let cleanTok = cleanToken(token);
+      let targetPlat = platform as 'telegram' | 'bale' | 'rubika';
+      if (!cleanTok) {
+        if (targetPlat === 'telegram' && cachedSettings?.telegramToken) cleanTok = cleanToken(cachedSettings.telegramToken);
+        if (targetPlat === 'bale' && cachedSettings?.baleToken) cleanTok = cleanToken(cachedSettings.baleToken);
+        if (targetPlat === 'rubika' && cachedSettings?.rubikaToken) cleanTok = cleanToken(cachedSettings.rubikaToken);
+      }
+
+      if (!cleanTok) {
+        return res.json({
+          success: false,
+          error: `توکن ربات ${targetPlat === 'bale' ? 'بله' : 'تلگرام'} در تنظیمات ثبت نشده است.`
+        });
+      }
+
+      if (targetPlat === 'telegram' || targetPlat === 'bale') {
+        if (imageBase64) {
+          await sendPhotoMessage(targetPlat, cleanTok, resolvedId, imageBase64, formattedLetter);
+        } else {
+          await sendTextMessage(targetPlat, cleanTok, resolvedId, formattedLetter);
+        }
+      } else if (targetPlat === 'rubika') {
+        await axios.post(`https://botapi.rubika.ir/v3/${cleanTok}/sendMessage`, {
+          chat_id: resolvedId,
+          text: formattedLetter
+        }, { timeout: 15000 });
+      }
+
+      res.json({
+        success: true,
+        message: 'نامه با موفقیت برای مخاطب ارسال گردید.',
+        resolvedChatId: resolvedId
+      });
+    } catch (err: any) {
+      res.json({
+        success: false,
+        error: 'خطا در ارسال نامه',
+        details: err?.response?.data?.description || err.message
+      });
+    }
+  });
+
   // API Route: Real Estate Accounting Commission & Tax Calculation
   app.post('/api/accounting/calculate-commission', (req, res) => {
     try {

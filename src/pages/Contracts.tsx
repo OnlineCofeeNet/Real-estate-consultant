@@ -14,16 +14,21 @@ import {
 } from '../utils/format';
 import type { Customer, Contract } from '../types';
 import { createContractJournalEntry } from '../utils/accountingService';
+import { moveToTrash } from '../utils/trashService';
+import { RecycleBinModal } from '../components/RecycleBinModal';
 import { 
   Printer, Save, Calculator, CheckCircle2, Eye, Calendar, 
   CalendarCheck, Clock, Plus, Trash2, ArrowRight, FileText, 
   Search, Filter, Building2, User, Check, CreditCard, Banknote,
   Send, RotateCw, RefreshCw, X, AlertCircle, Share2, CalendarPlus, Download,
-  UserCheck, Percent, HelpCircle, ChevronDown, ChevronUp
+  UserCheck, Percent, HelpCircle, ChevronDown, ChevronUp, RotateCcw
 } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
 import axios from 'axios';
+import { InvoicePrintPreviewModal } from '../components/InvoicePrintPreviewModal';
+import { RealEstateCalculatorWidget } from '../components/RealEstateCalculatorWidget';
+import { PersianDatePicker } from '../components/PersianDatePicker';
 
 import DatePicker from 'react-multi-date-picker';
 import persian from 'react-date-object/calendars/persian';
@@ -87,6 +92,12 @@ const Contracts = () => {
   const [isReprintMode, setIsReprintMode] = useState(false);
   const [printTarget, setPrintTarget] = useState<'party1' | 'party2' | 'both'>('both');
 
+  // Guarantees & Print Preview
+  const guarantees = useLiveQuery(() => db.guarantees.toArray()) || [];
+  const [showPrintPreviewModal, setShowPrintPreviewModal] = useState(false);
+  const [previewContract, setPreviewContract] = useState<Contract | null>(null);
+  const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
+
   // Resend Invoice Modal
   const [resendModalOpen, setResendModalOpen] = useState(false);
   const [resendContract, setResendContract] = useState<Contract | null>(null);
@@ -111,6 +122,7 @@ const Contracts = () => {
   const [listDateTo, setListDateTo] = useState('');
   const [listAgent, setListAgent] = useState('');
   const [isListAdvancedOpen, setIsListAdvancedOpen] = useState(false);
+  const [showRecycleBin, setShowRecycleBin] = useState(false);
 
   // Available unique agents for filtering
   const availableAgents = React.useMemo(() => {
@@ -508,13 +520,13 @@ const Contracts = () => {
   
   const handleBulkDeleteContracts = async () => {
     if (selectedContracts.size === 0) return;
-    if (window.confirm(`آیا از حذف ${selectedContracts.size} قرارداد اطمینان دارید؟ این عمل غیرقابل بازگشت است.`)) {
-      await db.transaction('rw', db.contracts, async () => {
-        for (const id of selectedContracts) {
-          await db.contracts.delete(id);
+    if (window.confirm(`آیا از انتقال ${selectedContracts.size} قرارداد به سطل بازیافت اطمینان دارید؟`)) {
+      for (const id of selectedContracts) {
+        const item = await db.contracts.get(id);
+        if (item) {
+          await moveToTrash('contract', id, `قرارداد شماره ${item.contractNumber || id}`, item);
         }
-      });
-      toast.success('قراردادهای انتخاب شده با موفقیت حذف شدند');
+      }
       setSelectedContracts(new Set());
     }
   };
@@ -539,9 +551,11 @@ const Contracts = () => {
   };
 
   const handleDeleteContract = async (id: number) => {
-    if (window.confirm('آیا از حذف این قرارداد و فاکتور اطمینان دارید؟')) {
-      await db.contracts.delete(id);
-      toast.success('قرارداد با موفقیت حذف شد');
+    if (window.confirm('آیا از حذف این قرارداد و انتقال به سطل بازیافت اطمینان دارید؟')) {
+      const item = await db.contracts.get(id);
+      if (item) {
+        await moveToTrash('contract', id, `قرارداد شماره ${item.contractNumber || id}`, item);
+      }
       if (contractData.id === id) {
         setShowInvoice(false);
       }
@@ -664,6 +678,24 @@ const Contracts = () => {
             <span className="font-mono text-xs bg-slate-200 text-slate-700 px-2 py-0.5 rounded-full">
               {toPersianDigits(contracts?.length || 0)}
             </span>
+          </button>
+
+          <button
+            onClick={() => setShowRecycleBin(true)}
+            className="px-3 py-2 rounded-lg transition-all flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs"
+            title="مشاهده و بازیابی قراردادهای حذف شده"
+          >
+            <RotateCcw size={15} className="text-amber-600" />
+            <span>سطل بازیافت</span>
+          </button>
+
+          <button
+            onClick={() => setIsCalculatorOpen(true)}
+            className="px-3 py-2 rounded-lg transition-all flex items-center gap-1.5 bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs shadow-2xs cursor-pointer"
+            title="ماشین‌حساب تخصصی کمیسیون، مالیات ارزش افزوده و سود خالص"
+          >
+            <Calculator size={15} />
+            <span>ماشین‌حساب املاک</span>
           </button>
         </div>
       </div>
@@ -974,6 +1006,17 @@ const Contracts = () => {
                               >
                                 <Eye size={14} />
                                 <span>فاکتور</span>
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setPreviewContract(c);
+                                  setShowPrintPreviewModal(true);
+                                }}
+                                className="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition-colors border border-indigo-200 shadow-xs"
+                                title="پیش‌نمایش چاپ استاندارد فاکتور و ویرایش جزئیات قبل از چاپ"
+                              >
+                                <Printer size={14} />
+                                <span>پیش‌نمایش چاپ</span>
                               </button>
                               <button
                                 onClick={() => handleOpenResendModal(c)}
@@ -1486,14 +1529,25 @@ const Contracts = () => {
 
                     {/* ابزار محاسبه‌گر کمیسیون قانونی و مالیات بر ارزش افزوده */}
                     <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2 text-slate-800 font-bold text-sm">
                           <Calculator size={18} className="text-emerald-600" />
                           <span>ابزار محاسبه‌گر کمیسیون قانونی و مالیات بر ارزش افزوده</span>
                         </div>
-                        <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-bold">
-                          تعرفه قانونی مصوب اتحادیه
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setIsCalculatorOpen(true)}
+                            className="px-3 py-1 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white rounded-lg font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer"
+                            title="باز کردن ماشین‌حساب تخصصی املاک و درج خودکار مقادیر در فاکتور"
+                          >
+                            <Calculator size={14} />
+                            <span>ماشین‌حساب تخصصی املاک</span>
+                          </button>
+                          <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-bold">
+                            تعرفه مصوب اتحادیه
+                          </span>
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -2330,6 +2384,42 @@ const Contracts = () => {
           )}
         </>
       )}
+
+      {/* Print Preview & Live Customization Modal */}
+      <InvoicePrintPreviewModal
+        isOpen={showPrintPreviewModal}
+        onClose={() => {
+          setShowPrintPreviewModal(false);
+          setPreviewContract(null);
+        }}
+        contract={previewContract}
+        settings={settings}
+        guarantees={guarantees}
+      />
+
+      {/* Recycle Bin Modal */}
+      <RecycleBinModal
+        isOpen={showRecycleBin}
+        onClose={() => setShowRecycleBin(false)}
+        defaultFilter="contract"
+      />
+
+      {/* Real Estate Calculator Widget */}
+      <RealEstateCalculatorWidget
+        isOpen={isCalculatorOpen}
+        onClose={() => setIsCalculatorOpen(false)}
+        onApplyToContract={(values) => {
+          setContractData(prev => ({
+            ...prev,
+            commission: values.commission,
+            tax: values.tax,
+            totalPayable: values.totalPayable,
+            ...(values.agentShare !== undefined ? { agentShareAmount: values.agentShare } : {})
+          }));
+          setIsCalculatorOpen(false);
+          toast.success('مقادیر کمیسیون، مالیات ارزش افزوده و سهم سود در قرارداد درج شدند.');
+        }}
+      />
     </div>
   );
 };

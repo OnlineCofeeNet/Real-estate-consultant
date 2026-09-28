@@ -21,8 +21,16 @@ import {
   Smartphone,
   Bot,
   RefreshCw,
+  RotateCcw,
+  Star,
+  Tag,
+  MessageSquare,
+  BookOpen
 } from "lucide-react";
-import type { Customer, Settings, Contract } from "../types";
+import type { Customer, Settings, Contract, NoteItem } from "../types";
+import { moveToTrash } from "../utils/trashService";
+import { RecycleBinModal } from "../components/RecycleBinModal";
+import { NotesModal } from "../components/NotesModal";
 import toast from "react-hot-toast";
 import * as XLSX from "xlsx";
 import DatePicker from "react-multi-date-picker";
@@ -79,10 +87,60 @@ const Customers = () => {
 
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [customerToDelete, setCustomerToDelete] = useState<number | null>(null);
+  const [showRecycleBin, setShowRecycleBin] = useState(false);
+
+  // Starring, Tagging & Notes states
+  const [onlyStarredFilter, setOnlyStarredFilter] = useState(false);
+  const [tagFilter, setTagFilter] = useState('all');
+  const [isNotesModalOpen, setIsNotesModalOpen] = useState(false);
+  const [notesTargetCustomer, setNotesTargetCustomer] = useState<Customer | null>(null);
+  const [tagInputMap, setTagInputMap] = useState<{ [id: number]: string }>({});
 
   const settings = useLiveQuery(() => db.settings.get(1));
   const contracts = useLiveQuery(() => db.contracts.toArray());
   const allCustomers = useLiveQuery(() => db.customers.toArray());
+
+  // Toggle Starred
+  const handleToggleStar = async (customer: Customer, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (!customer.id) return;
+    const newVal = !customer.isStarred;
+    await db.customers.update(customer.id, { isStarred: newVal, updatedAt: Date.now() });
+    toast.success(newVal ? 'مشتری ستاره‌دار شد' : 'ستاره مشتری برداشته شد');
+  };
+
+  // Add Tag
+  const handleAddTag = async (customerId: number, tag: string) => {
+    if (!tag.trim()) return;
+    const cust = allCustomers?.find(c => c.id === customerId);
+    if (!cust) return;
+    const existing = cust.tags || [];
+    if (existing.includes(tag.trim())) {
+      toast.error('این برچسب قبلاً افزوده شده است');
+      return;
+    }
+    const updated = [...existing, tag.trim()];
+    await db.customers.update(customerId, { tags: updated, updatedAt: Date.now() });
+    setTagInputMap(prev => ({ ...prev, [customerId]: '' }));
+    toast.success(`برچسب «${tag}» اضافه شد`);
+  };
+
+  // Remove Tag
+  const handleRemoveTag = async (customerId: number, tagToRemove: string) => {
+    const cust = allCustomers?.find(c => c.id === customerId);
+    if (!cust) return;
+    const updated = (cust.tags || []).filter(t => t !== tagToRemove);
+    await db.customers.update(customerId, { tags: updated, updatedAt: Date.now() });
+  };
+
+  // Unique available tags across all customers
+  const allCustomerTags = useMemo(() => {
+    const set = new Set<string>();
+    (allCustomers || []).forEach(c => {
+      (c.tags || []).forEach(t => { if (t?.trim()) set.add(t.trim()); });
+    });
+    return Array.from(set).sort();
+  }, [allCustomers]);
 
   // Unique available agents for filtering
   const availableAgents = useMemo(() => {
@@ -267,8 +325,16 @@ const Customers = () => {
       });
     }
 
+    if (onlyStarredFilter) {
+      list = list.filter((c) => Boolean(c.isStarred));
+    }
+
+    if (tagFilter !== "all") {
+      list = list.filter((c) => c.tags && c.tags.includes(tagFilter));
+    }
+
     return list;
-  }, [allCustomers, search, statusFilter, contracts, minAmount, maxAmount, fromDate, toDate, agentFilter, dealTypeFilter]);
+  }, [allCustomers, search, statusFilter, contracts, minAmount, maxAmount, fromDate, toDate, agentFilter, dealTypeFilter, onlyStarredFilter, tagFilter]);
 
   const counts = useMemo(() => {
     if (!allCustomers)
@@ -399,8 +465,10 @@ const Customers = () => {
         if (isUsedInContract || isUsedInInvoice) {
           toast.error("این مشتری دارای سابقه مالی یا قرارداد است و قابل حذف فیزیکی نیست. لطفاً وضعیت او را به 'غیرفعال' تغییر دهید.");
         } else {
-          await db.customers.delete(customerToDelete);
-          toast.success("مشتری حذف شد");
+          const cust = await db.customers.get(customerToDelete);
+          if (cust) {
+            await moveToTrash('customer', customerToDelete, cust.fullName, cust);
+          }
         }
       } catch (e) {
         toast.error("خطا در بررسی سوابق مشتری");
@@ -731,14 +799,13 @@ const Customers = () => {
           {selectedCustomers.length > 0 && (
             <button
               onClick={async () => {
-                if (window.confirm(`آیا از حذف ${selectedCustomers.length} مشتری انتخاب شده اطمینان دارید؟
-توجه: این عملیات غیرقابل بازگشت است.`)) {
-                  await db.transaction('rw', db.customers, async () => {
-                    for (const id of selectedCustomers) {
-                      await db.customers.delete(id);
+                if (window.confirm(`آیا از انتقال ${selectedCustomers.length} مشتری انتخاب شده به سطل بازیافت اطمینان دارید؟`)) {
+                  for (const id of selectedCustomers) {
+                    const cust = await db.customers.get(id);
+                    if (cust) {
+                      await moveToTrash('customer', id, cust.fullName, cust);
                     }
-                  });
-                  toast.success('مشتریان انتخاب شده با موفقیت حذف شدند.');
+                  }
                   setSelectedCustomers([]);
                 }
               }}
@@ -757,6 +824,15 @@ const Customers = () => {
               {toPersianDigits(selectedCustomers.length)})
             </button>
           )}
+
+          <button
+            onClick={() => setShowRecycleBin(true)}
+            className="bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 px-3 py-2 rounded-xl flex items-center gap-2 transition-colors shadow-sm text-sm font-bold"
+            title="مشاهده و بازیابی مشتریان حذف شده"
+          >
+            <RotateCcw size={16} className="text-amber-600" />
+            <span>سطل بازیافت</span>
+          </button>
 
           <button
             onClick={syncFromBot}
@@ -1022,6 +1098,35 @@ const Customers = () => {
             <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
             خریداران و موجران ({toPersianDigits(counts.buyer_landlord)})
           </button>
+
+          <button
+            onClick={() => setOnlyStarredFilter(!onlyStarredFilter)}
+            className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition-all ${
+              onlyStarredFilter
+                ? "bg-amber-500 text-white ring-2 ring-amber-300 shadow-xs"
+                : "bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100"
+            }`}
+            title="نمایش فقط مشتریان ستاره‌دار و منتخب"
+          >
+            <Star size={13} className={onlyStarredFilter ? "fill-white text-white" : "fill-amber-400 text-amber-500"} />
+            <span>ستاره‌دارها ({toPersianDigits((allCustomers || []).filter(c => c.isStarred).length)})</span>
+          </button>
+
+          {allCustomerTags.length > 0 && (
+            <div className="flex items-center gap-1 mr-auto">
+              <Tag size={13} className="text-slate-400" />
+              <select
+                value={tagFilter}
+                onChange={(e) => setTagFilter(e.target.value)}
+                className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-1 rounded-lg font-bold border border-slate-200 text-xs focus:outline-none cursor-pointer"
+              >
+                <option value="all">همه برچسب‌ها</option>
+                {allCustomerTags.map(t => (
+                  <option key={t} value={t}>برچسب: {t}</option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1122,20 +1227,67 @@ const Customers = () => {
                         />
                       </td>
                       <td className="p-4 text-slate-800 font-bold text-sm">
-                        <div className="flex items-center gap-1.5">
-                          {customer.fullName}
-                          {st.hasUncollectedCheque && (
-                            <span
-                              className="w-2 h-2 rounded-full bg-red-500"
-                              title="دارای چک وصول‌نشده"
-                            ></span>
-                          )}
-                          {st.hasDebt && !st.hasUncollectedCheque && (
-                            <span
-                              className="w-2 h-2 rounded-full bg-amber-500"
-                              title="دارای بدهی مالی"
-                            ></span>
-                          )}
+                        <div className="flex items-start gap-2">
+                          <button
+                            type="button"
+                            onClick={(e) => handleToggleStar(customer, e)}
+                            className="p-1 rounded-lg hover:bg-slate-100 transition-colors mt-0.5"
+                            title={customer.isStarred ? "حذف از ستاره‌دارها" : "افزودن به مشتریان ستاره‌دار"}
+                          >
+                            <Star
+                              size={17}
+                              className={customer.isStarred ? "fill-amber-400 text-amber-500" : "text-slate-300 hover:text-amber-400"}
+                            />
+                          </button>
+                          <div>
+                            <div className="flex items-center gap-1.5">
+                              {customer.fullName}
+                              {st.hasUncollectedCheque && (
+                                <span
+                                  className="w-2 h-2 rounded-full bg-red-500"
+                                  title="دارای چک وصول‌نشده"
+                                ></span>
+                              )}
+                              {st.hasDebt && !st.hasUncollectedCheque && (
+                                <span
+                                  className="w-2 h-2 rounded-full bg-amber-500"
+                                  title="دارای بدهی مالی"
+                                ></span>
+                              )}
+                            </div>
+                            {/* برچسب‌های مشتری */}
+                            <div className="flex items-center gap-1 flex-wrap mt-1">
+                              {(customer.tags || []).map((t) => (
+                                <span
+                                  key={t}
+                                  className="inline-flex items-center gap-0.5 bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] px-1.5 py-0.2 rounded-md font-medium"
+                                >
+                                  <Tag size={9} />
+                                  {t}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveTag(customer.id as number, t)}
+                                    className="text-indigo-400 hover:text-rose-500 mr-0.5"
+                                  >
+                                    ×
+                                  </button>
+                                </span>
+                              ))}
+                              <input
+                                type="text"
+                                placeholder="+ برچسب..."
+                                value={tagInputMap[customer.id as number] || ''}
+                                onChange={(e) => setTagInputMap(prev => ({ ...prev, [customer.id as number]: e.target.value }))}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleAddTag(customer.id as number, tagInputMap[customer.id as number] || '');
+                                  }
+                                }}
+                                className="text-[10px] bg-slate-50 border border-slate-200 rounded px-1.5 py-0.5 w-16 focus:w-24 transition-all outline-none"
+                              />
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td className="p-4">
@@ -1216,6 +1368,29 @@ const Customers = () => {
                         {toPersianDigits(customer.birthDate) || "-"}
                       </td>
                       <td className="p-4 flex justify-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNotesTargetCustomer(customer);
+                            setIsNotesModalOpen(true);
+                          }}
+                          className="relative text-slate-400 hover:text-purple-600 hover:bg-purple-50 p-2 rounded-lg transition-colors"
+                          title="یادداشت‌های مشتری"
+                        >
+                          <MessageSquare size={18} />
+                          {customer.notes && customer.notes.length > 0 && (
+                            <span className="absolute -top-1 -right-1 bg-purple-600 text-white text-[9px] w-4 h-4 rounded-full flex items-center justify-center font-bold">
+                              {toPersianDigits(customer.notes.length)}
+                            </span>
+                          )}
+                        </button>
+                        <a
+                          href={`/accounting?tab=ledger`}
+                          className="text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 p-2 rounded-lg transition-colors"
+                          title="سرفصل و حسابداری مشتری"
+                        >
+                          <BookOpen size={18} />
+                        </a>
                         <button
                           onClick={() => {
                             setSelectedCustomers([customer.id as number]);
@@ -1976,6 +2151,31 @@ const Customers = () => {
           </div>
         </div>
       )}
+
+      {/* Notes Modal */}
+      <NotesModal
+        isOpen={isNotesModalOpen}
+        onClose={() => {
+          setIsNotesModalOpen(false);
+          setNotesTargetCustomer(null);
+        }}
+        targetType="customer"
+        targetId={notesTargetCustomer?.id || 0}
+        targetName={notesTargetCustomer?.fullName || ''}
+        notes={notesTargetCustomer?.notes || []}
+        onNotesUpdated={(updatedNotes) => {
+          if (notesTargetCustomer?.id) {
+            setNotesTargetCustomer(prev => prev ? { ...prev, notes: updatedNotes } : null);
+          }
+        }}
+      />
+
+      {/* Recycle Bin Modal */}
+      <RecycleBinModal
+        isOpen={showRecycleBin}
+        onClose={() => setShowRecycleBin(false)}
+        defaultFilter="customer"
+      />
     </div>
   );
 };

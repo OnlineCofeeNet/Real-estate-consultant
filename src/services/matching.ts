@@ -193,7 +193,7 @@ export function scorePropertyAgainstRequest(property: Property, request: Propert
   const breakdown: ScoreBreakdown[] = [];
   const reasons: string[] = [];
 
-  const tx = txScore(request.transactionType, property.transactionType);
+  const tx = txScore(request.transactionType, property.transactionType as TransactionType);
   if (tx.hardFail) {
     return {
       property,
@@ -216,10 +216,10 @@ export function scorePropertyAgainstRequest(property: Property, request: Propert
 
   criteria.push({ key: 'transactionType', label: 'نوع معامله', ratio: tx.ratio, active: true, note: tx.note });
 
-  const typ = typeScore(request.propertyType, property.propertyType);
+  const typ = typeScore(request.propertyType, property.propertyType as PropertyType);
   criteria.push({ key: 'propertyType', label: 'نوع ملک', ratio: typ.ratio, active: Boolean(request.propertyType), note: typ.note });
 
-  const st = statusScore(property.status);
+  const st = statusScore(property.status as any);
   criteria.push({ key: 'status', label: 'وضعیت فایل', ratio: st.ratio, active: true, note: st.note });
 
   if (request.transactionType === 'sale') {

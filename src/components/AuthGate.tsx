@@ -43,6 +43,8 @@ export const UserMenu = () => {
     manager: 'مدیر',
     agent: 'مشاور',
     accountant: 'حسابدار',
+    read_only: 'فقط مشاهده',
+    pending: 'در انتظار تایید',
   };
 
   const [showProfile, setShowProfile] = useState(false);

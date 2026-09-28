@@ -26,12 +26,28 @@ export const normalizeSearchQuery = (str: string | undefined | null): string => 
     .replace(/ك/g, 'ک');
 };
 
-export const formatCurrency = (num: number | string | undefined | null, currency: string = 'تومان'): string => {
-  if (num === undefined || num === null || num === '') return `۰ ${currency}`;
+export const getActiveCurrency = (): string => {
+  if (typeof window !== 'undefined') {
+    const saved = localStorage.getItem('app_currency');
+    if (saved) return saved;
+  }
+  return 'تومان';
+};
+
+export const setActiveCurrency = (curr: string) => {
+  if (typeof window !== 'undefined') {
+    localStorage.setItem('app_currency', curr);
+    window.dispatchEvent(new CustomEvent('currency-changed', { detail: curr }));
+  }
+};
+
+export const formatCurrency = (num: number | string | undefined | null, currency?: string): string => {
+  const activeCurrency = currency || getActiveCurrency();
+  if (num === undefined || num === null || num === '') return `۰ ${activeCurrency}`;
   const str = toEnglishDigits(num.toString()).replace(/\D/g, '');
-  if (!str) return `۰ ${currency}`;
+  if (!str) return `۰ ${activeCurrency}`;
   const formatted = Number(str).toLocaleString('en-US');
-  return `${toPersianDigits(formatted)} ${currency}`;
+  return `${toPersianDigits(formatted)} ${activeCurrency}`;
 };
 
 export const IRANIAN_BANKS = [

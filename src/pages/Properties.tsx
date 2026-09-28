@@ -2,17 +2,31 @@ import React, { useMemo, useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import axios from 'axios';
+import * as XLSX from 'xlsx';
 import { PropertyMediaGallery } from '../components/PropertyMediaGallery';
 import {
   Building2, Save, X, MapPin, Home, Banknote, Ruler,
   Car, Hash, FileText, CheckSquare, Plus, Search, Pencil, Trash2, Filter, ImagePlus,
-  Bot, RotateCcw, Check, Sparkles, Send, Users
+  Bot, RotateCcw, Check, Sparkles, Send, Users, FileSpreadsheet, Download, Infinity as InfinityIcon
 } from 'lucide-react';
 import { db, useLiveQuery } from '../db/db';
 import type {
   Property, PropertyType, TransactionType, PropertyStatus, PropertyFeature, Customer
 } from '../types';
 import { SendPropertyToCustomerModal } from '../components/SendPropertyToCustomerModal';
+import { SendPropertyToChannelModal } from '../components/SendPropertyToChannelModal';
+import { ExcelPropertyImportModal } from '../components/ExcelPropertyImportModal';
+
+const DOCUMENT_TYPES = [
+  'تک‌برگ',
+  'شش‌دانگ',
+  'قولنامه‌ای با کد رهگیری',
+  'وکالتی',
+  'اوقافی',
+  'مشاع',
+  'بنچاق',
+  'سایر'
+];
 
 const PROPERTY_TYPES: { value: PropertyType; label: string }[] = [
   { value: 'apartment', label: 'آپارتمان' },
@@ -127,6 +141,55 @@ export default function Properties() {
   const [agentFilter, setAgentFilter] = useState('');
   const [primaryThumbs, setPrimaryThumbs] = useState<Record<number, string>>({});
   const [shareModalProperty, setShareModalProperty] = useState<Property | null>(null);
+  const [channelModalProperty, setChannelModalProperty] = useState<Property | null>(null);
+  const [isExcelModalOpen, setIsExcelModalOpen] = useState(false);
+  const settings = useLiveQuery(() => db.settings.get(1));
+
+  // تمام فیلترهای تکمیلی پارامترهای ملک ثبتی
+  const [minYearBuilt, setMinYearBuilt] = useState('');
+  const [maxYearBuilt, setMaxYearBuilt] = useState('');
+  const [minFloor, setMinFloor] = useState('');
+  const [maxFloor, setMaxFloor] = useState('');
+  const [minParking, setMinParking] = useState('');
+  const [minBathrooms, setMinBathrooms] = useState('');
+  const [neighborhoodFilter, setNeighborhoodFilter] = useState('');
+  const [documentTypeFilter, setDocumentTypeFilter] = useState('');
+  const [ownerFilter, setOwnerFilter] = useState('');
+
+  const handleExportToExcel = () => {
+    if (filtered.length === 0) {
+      toast.error('هیچ ملکی برای خروجی اکسل یافت نشد');
+      return;
+    }
+    const exportData = filtered.map((p) => ({
+      'کد ملک': p.code || '',
+      'عنوان ملک': p.title,
+      'نوع ملک': labelOf(PROPERTY_TYPES, p.propertyType),
+      'نوع معامله': labelOf(TRANSACTION_TYPES, p.transactionType),
+      'وضعیت': labelOf(PROPERTY_STATUSES, p.status),
+      'قیمت فروش (تومان)': p.price || '',
+      'ودیعه / رهن (تومان)': p.deposit || '',
+      'اجاره ماهانه (تومان)': p.rent || p.monthlyRent || '',
+      'متراژ': p.area || '',
+      'تعداد خواب': p.bedrooms || p.rooms || '',
+      'طبقه': p.floor != null ? p.floor : '',
+      'کل طبقات': p.totalFloors || '',
+      'سال ساخت': p.yearBuilt || '',
+      'پارکینگ': p.parkingSpaces || 0,
+      'محله': p.neighborhood || '',
+      'آدرس': p.address || '',
+      'نام مالک': p.ownerName || '',
+      'تلفن مالک': p.ownerPhone || '',
+      'امکانات': Array.isArray(p.features) ? p.features.join('، ') : '',
+      'توضیحات': p.description || '',
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(exportData);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "فهرست املاک");
+    XLSX.writeFile(wb, "فهرست_املاک_سامانه.xlsx");
+    toast.success(`${filtered.length} ملک با موفقیت به فایل اکسل خروجی گرفته شد`);
+  };
 
   useEffect(() => {
     axios.get('/api/propertyMedia')
@@ -180,6 +243,38 @@ export default function Properties() {
           if (!hasAll) return false;
         }
 
+        // Year Built / Age
+        if (minYearBuilt && (p.yearBuilt == null || p.yearBuilt < Number(minYearBuilt))) return false;
+        if (maxYearBuilt && (p.yearBuilt == null || p.yearBuilt > Number(maxYearBuilt))) return false;
+
+        // Floor
+        if (minFloor && (p.floor == null || p.floor < Number(minFloor))) return false;
+        if (maxFloor && (p.floor == null || p.floor > Number(maxFloor))) return false;
+
+        // Parking Spaces
+        if (minParking && ((p.parkingSpaces || 0) < Number(minParking))) return false;
+
+        // Bathrooms
+        if (minBathrooms && ((p.bathrooms || 0) < Number(minBathrooms))) return false;
+
+        // Neighborhood / Area
+        if (neighborhoodFilter) {
+          const nf = neighborhoodFilter.toLowerCase().trim();
+          const nVal = (p.neighborhood || (p as any).areaName || p.address || '').toLowerCase();
+          if (!nVal.includes(nf)) return false;
+        }
+
+        // Document Type
+        if (documentTypeFilter && ((p as any).documentType || '') !== documentTypeFilter) return false;
+
+        // Owner filter (Name or Phone)
+        if (ownerFilter) {
+          const ofLow = ownerFilter.toLowerCase().trim();
+          const oName = (p.ownerName || '').toLowerCase();
+          const oPhone = (p.ownerPhone || '').toLowerCase();
+          if (!oName.includes(ofLow) && !oPhone.includes(ofLow)) return false;
+        }
+
         // Agent filter
         if (agentFilter) {
           const ag = ((p as any).agentName || (p as any).agent || '').toLowerCase();
@@ -187,7 +282,7 @@ export default function Properties() {
         }
 
         if (!query) return true;
-        const hay = [p.code, p.title, p.address, p.description, (p as any).neighborhood, p.ownerName]
+        const hay = [p.code, p.title, p.address, p.description, p.neighborhood, (p as any).documentType, p.ownerName, p.ownerPhone]
           .filter(Boolean)
           .join(' ')
           .toLowerCase();
@@ -197,7 +292,9 @@ export default function Properties() {
   }, [
     properties, q, filterType, filterTx, filterStatus,
     minArea, maxArea, minPrice, maxPrice, minDeposit, maxDeposit, minRent, maxRent,
-    minRooms, selectedFeatures, agentFilter
+    minRooms, selectedFeatures, agentFilter,
+    minYearBuilt, maxYearBuilt, minFloor, maxFloor, minParking, minBathrooms,
+    neighborhoodFilter, documentTypeFilter, ownerFilter
   ]);
 
   const openNew = () => setSearchParams({ mode: 'new' });
@@ -221,7 +318,15 @@ export default function Properties() {
         editId={editId ? Number(editId) : undefined}
         customers={customers}
         onClose={closeForm}
-        onSaved={(id) => setSearchParams({ id: String(id) })}
+        onSaved={async (id, sendToChannel) => {
+          closeForm();
+          if (sendToChannel) {
+            const saved = await db.properties.get(id);
+            if (saved) {
+              setChannelModalProperty(saved);
+            }
+          }
+        }}
       />
     );
   }
@@ -230,21 +335,48 @@ export default function Properties() {
     <div className="space-y-5" dir="rtl">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
-            <Building2 size={22} />
+          <div className="w-12 h-12 rounded-2xl bg-sky-100 text-sky-700 flex items-center justify-center shadow-xs">
+            <Building2 size={24} />
           </div>
           <div>
-            <h1 className="text-xl font-bold text-slate-800">املاک</h1>
-            <p className="text-sm text-slate-500">{filtered.length} ملک</p>
+            <div className="flex items-center gap-2">
+              <h1 className="text-xl font-bold text-slate-800">املاک و فایل‌ها</h1>
+              <span className="text-[11px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold flex items-center gap-1 border border-emerald-200" title="امکان ثبت بی‌نهایت فایل ملکی در پایگاه داده محلی">
+                <InfinityIcon size={13} className="text-emerald-600" />
+                ظرفیت: بی‌نهایت (∞)
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-1">
+              مجموع {properties.length} ملک ثبت شده (نمایش {filtered.length} مورد) · فروش، رهن کامل و اجاره
+            </p>
           </div>
         </div>
-        <button
-          onClick={openNew}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition font-medium"
-        >
-          <Plus size={18} />
-          ثبت ملک جدید
-        </button>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={() => setIsExcelModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-sky-50 text-sky-700 hover:bg-sky-100 border border-sky-200 transition font-bold text-xs shadow-xs active:scale-95"
+          >
+            <FileSpreadsheet size={16} className="text-sky-600" />
+            ورود از اکسل
+          </button>
+
+          <button
+            onClick={handleExportToExcel}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200 transition font-bold text-xs shadow-xs active:scale-95"
+          >
+            <Download size={16} className="text-slate-600" />
+            خروجی اکسل
+          </button>
+
+          <button
+            onClick={openNew}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 transition font-bold text-xs shadow-sm active:scale-95"
+          >
+            <Plus size={16} />
+            ثبت ملک جدید
+          </button>
+        </div>
       </div>
 
       {/* نوار جستجوی پیشرفته املاک ثبت شده */}
@@ -392,6 +524,107 @@ export default function Properties() {
               </div>
             </div>
 
+            {/* Building Age, Floor & Parking */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">حداقل سال ساخت (شمسی):</label>
+                <input
+                  type="number"
+                  placeholder="مثال: 1395"
+                  value={minYearBuilt}
+                  onChange={(e) => setMinYearBuilt(e.target.value)}
+                  className="input text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">حداکثر سال ساخت (شمسی):</label>
+                <input
+                  type="number"
+                  placeholder="مثال: 1403"
+                  value={maxYearBuilt}
+                  onChange={(e) => setMaxYearBuilt(e.target.value)}
+                  className="input text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">طبقه واحد (از / تا):</label>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    placeholder="از"
+                    value={minFloor}
+                    onChange={(e) => setMinFloor(e.target.value)}
+                    className="input text-xs"
+                  />
+                  <span className="text-slate-400 text-xs">تا</span>
+                  <input
+                    type="number"
+                    placeholder="تا"
+                    value={maxFloor}
+                    onChange={(e) => setMaxFloor(e.target.value)}
+                    className="input text-xs"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">حداقل تعداد پارکینگ:</label>
+                <input
+                  type="number"
+                  placeholder="مثال: 1"
+                  value={minParking}
+                  onChange={(e) => setMinParking(e.target.value)}
+                  className="input text-xs"
+                />
+              </div>
+            </div>
+
+            {/* Neighborhood, Document Type & Owner */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">محدوده / محله ملک:</label>
+                <input
+                  type="text"
+                  placeholder="مثال: نیاوران، سجاد، الهیه..."
+                  value={neighborhoodFilter}
+                  onChange={(e) => setNeighborhoodFilter(e.target.value)}
+                  className="input text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">نوع سند ملکی:</label>
+                <select
+                  value={documentTypeFilter}
+                  onChange={(e) => setDocumentTypeFilter(e.target.value)}
+                  className="input text-xs"
+                >
+                  <option value="">همه انواع سند</option>
+                  {DOCUMENT_TYPES.map((dt) => (
+                    <option key={dt} value={dt}>{dt}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">مالک (نام یا تلفن):</label>
+                <input
+                  type="text"
+                  placeholder="جستجو در مشخصات مالک..."
+                  value={ownerFilter}
+                  onChange={(e) => setOwnerFilter(e.target.value)}
+                  className="input text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">حداقل تعداد سرویس بهداشتی:</label>
+                <input
+                  type="number"
+                  placeholder="مثال: 2"
+                  value={minBathrooms}
+                  onChange={(e) => setMinBathrooms(e.target.value)}
+                  className="input text-xs"
+                />
+              </div>
+            </div>
+
             {/* Amenities / Features Multi-Select */}
             <div>
               <label className="block text-xs font-bold text-slate-600 mb-2">فیلتر بر اساس امکانات ملک:</label>
@@ -438,6 +671,15 @@ export default function Properties() {
                   setMinArea('');
                   setMaxArea('');
                   setMinRooms('');
+                  setMinYearBuilt('');
+                  setMaxYearBuilt('');
+                  setMinFloor('');
+                  setMaxFloor('');
+                  setMinParking('');
+                  setMinBathrooms('');
+                  setNeighborhoodFilter('');
+                  setDocumentTypeFilter('');
+                  setOwnerFilter('');
                   setSelectedFeatures([]);
                   setAgentFilter('');
                 }}
@@ -456,8 +698,8 @@ export default function Properties() {
             نمایش <strong className="text-emerald-700 font-bold">{filtered.length}</strong> ملک از مجموع{' '}
             <span className="font-bold text-slate-700">{properties.length}</span> ملک ثبت‌شده
           </span>
-          {(q || filterType || filterTx || filterStatus || minArea || maxArea || minPrice || maxPrice || minDeposit || maxDeposit || minRent || maxRent || minRooms || selectedFeatures.length > 0 || agentFilter) && (
-            <span className="text-xs text-emerald-600 font-medium">فیلترهای جستجو فعال است</span>
+          {(q || filterType || filterTx || filterStatus || minArea || maxArea || minPrice || maxPrice || minDeposit || maxDeposit || minRent || maxRent || minRooms || minYearBuilt || maxYearBuilt || minFloor || maxFloor || minParking || minBathrooms || neighborhoodFilter || documentTypeFilter || ownerFilter || selectedFeatures.length > 0 || agentFilter) && (
+            <span className="text-xs text-emerald-600 font-medium">فیلترهای پیشرفته جستجو فعال است</span>
           )}
         </div>
       </div>
@@ -515,21 +757,30 @@ export default function Properties() {
                   )}
                 </div>
               </div>
-              <div className="px-4 py-3 border-t border-slate-100 flex items-center gap-2 bg-slate-50/50">
+              <div className="px-4 py-3 border-t border-slate-100 flex items-center gap-1.5 bg-slate-50/50">
                 <button
                   type="button"
                   onClick={() => setShareModalProperty(p)}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 shadow-xs transition"
+                  className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 shadow-xs transition"
                   title="ارسال مشخصات این ملک به مشتریان از طریق ربات‌های بله، تلگرام، روبیکا یا پیامک"
                 >
-                  <Bot size={15} />
-                  <span>ارسال به مشتری با بات</span>
+                  <Bot size={13} />
+                  <span>ارسال به مشتری</span>
                 </button>
-                <button onClick={() => openEdit(p.id!)} className="inline-flex items-center justify-center gap-1 py-2 px-3 rounded-lg text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 transition">
-                  <Pencil size={14} /> ویرایش
+                <button
+                  type="button"
+                  onClick={() => setChannelModalProperty(p)}
+                  className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs font-bold text-white bg-sky-600 hover:bg-sky-700 shadow-xs transition"
+                  title="ارسال این ملک به کانال‌ها و گروه‌هایی که بات در آنها عضو است (بله، تلگرام، روبیکا)"
+                >
+                  <Send size={13} />
+                  <span>ارسال به کانال/گروه</span>
                 </button>
-                <button onClick={() => handleDelete(p)} className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg text-xs text-rose-600 hover:bg-rose-50 transition" title="حذف">
-                  <Trash2 size={14} />
+                <button onClick={() => openEdit(p.id!)} className="inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 transition">
+                  <Pencil size={13} /> ویرایش
+                </button>
+                <button onClick={() => handleDelete(p)} className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs text-rose-600 hover:bg-rose-50 transition" title="حذف">
+                  <Trash2 size={13} />
                 </button>
               </div>
             </article>
@@ -542,6 +793,20 @@ export default function Properties() {
         isOpen={Boolean(shareModalProperty)}
         onClose={() => setShareModalProperty(null)}
         property={shareModalProperty}
+      />
+
+      {/* Modal for sending property to channels and groups where bots are members */}
+      <SendPropertyToChannelModal
+        isOpen={Boolean(channelModalProperty)}
+        onClose={() => setChannelModalProperty(null)}
+        property={channelModalProperty}
+        settings={settings}
+      />
+
+      {/* Modal for importing properties from Excel */}
+      <ExcelPropertyImportModal
+        isOpen={isExcelModalOpen}
+        onClose={() => setIsExcelModalOpen(false)}
       />
 
       <style>{`
@@ -578,11 +843,12 @@ function PropertyForm({
   editId?: number;
   customers: Customer[];
   onClose: () => void;
-  onSaved: (id: number) => void;
+  onSaved: (id: number, sendToChannel?: boolean) => void;
 }) {
   const [form, setForm] = useState<Property>({ ...emptyForm, code: generatePropertyCode() });
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(!!editId);
+  const [sendToChannelAfterSave, setSendToChannelAfterSave] = useState(false);
 
   useEffect(() => {
     if (!editId) return;
@@ -649,7 +915,7 @@ function PropertyForm({
         /* مچ اختیاری */
       }
 
-      onSaved(savedId);
+      onSaved(savedId, sendToChannelAfterSave);
     } catch (err: any) {
       console.error(err);
       toast.error(err?.response?.data?.error || err?.response?.data?.message || 'خطا در ذخیره‌سازی ملک');
@@ -676,11 +942,23 @@ function PropertyForm({
             <p className="text-sm text-slate-500">{isEdit ? `کد: ${form.code}` : 'اطلاعات ملک را وارد کنید'}</p>
           </div>
         </div>
-        <div className="flex gap-2">
-          <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 transition flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <label className="flex items-center gap-1.5 text-xs text-slate-700 bg-sky-50 border border-sky-200 px-3 py-2 rounded-lg cursor-pointer hover:bg-sky-100 transition">
+            <input
+              type="checkbox"
+              checked={sendToChannelAfterSave}
+              onChange={(e) => setSendToChannelAfterSave(e.target.checked)}
+              className="rounded text-sky-600 focus:ring-sky-500 cursor-pointer"
+            />
+            <span className="font-bold flex items-center gap-1">
+              <Send size={13} className="text-sky-600" />
+              ارسال به کانال / گروه بات پس از ذخیره
+            </span>
+          </label>
+          <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 transition flex items-center gap-2 text-xs font-bold">
             <X size={16} /> بازگشت به لیست
           </button>
-          <button type="submit" form="property-form" disabled={saving} className="px-5 py-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition flex items-center gap-2 disabled:opacity-60">
+          <button type="submit" form="property-form" disabled={saving} className="px-5 py-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition flex items-center gap-2 text-xs font-bold disabled:opacity-60">
             <Save size={16} />
             {saving ? 'در حال ذخیره...' : isEdit ? 'ذخیره تغییرات' : 'ثبت ملک'}
           </button>
@@ -757,10 +1035,29 @@ function PropertyForm({
                 <input type="number" className="input pr-9" value={form.parkingSpaces ?? 0} onChange={(e) => update('parkingSpaces', Number(e.target.value) || 0)} min={0} />
               </div>
             </Field>
+            <Field label="نوع سند ملکی">
+              <select className="input" value={form.documentType || ''} onChange={(e) => update('documentType', e.target.value)}>
+                <option value="">— انتخاب نوع سند —</option>
+                {DOCUMENT_TYPES.map((dt) => (
+                  <option key={dt} value={dt}>{dt}</option>
+                ))}
+              </select>
+            </Field>
           </div>
         </Section>
 
         <Section title="موقعیت" icon={<MapPin size={18} />}>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-3">
+            <Field label="محله / محدوده / منطقه">
+              <input
+                type="text"
+                className="input"
+                value={form.neighborhood || ''}
+                onChange={(e) => update('neighborhood', e.target.value)}
+                placeholder="مثال: نیاوران، سجاد، الهیه، گلسار..."
+              />
+            </Field>
+          </div>
           <Field label="آدرس کامل">
             <textarea className="input min-h-[80px]" value={form.address || ''} onChange={(e) => update('address', e.target.value)} placeholder="خیابان، کوچه، پلاک، واحد..." />
           </Field>
@@ -800,14 +1097,48 @@ function PropertyForm({
 
         <Section title="مالک و توضیحات" icon={<FileText size={18} />}>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <Field label="مالک (از لیست مشتریان)">
-              <select className="input" value={form.ownerId ?? ''} onChange={(e) => update('ownerId', e.target.value ? Number(e.target.value) : undefined)}>
+            <Field label="انتخاب مالک از لیست مشتریان">
+              <select
+                className="input"
+                value={form.ownerId ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value ? Number(e.target.value) : undefined;
+                  const c = customers.find(item => item.id === val);
+                  setForm(prev => ({
+                    ...prev,
+                    ownerId: val,
+                    ownerName: c ? c.fullName : prev.ownerName,
+                    ownerPhone: c ? (c.phone || '') : prev.ownerPhone,
+                  }));
+                }}
+              >
                 <option value="">— انتخاب کنید —</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>{c.fullName}{c.phone ? ` (${c.phone})` : ''}</option>
                 ))}
               </select>
             </Field>
+            <div className="grid grid-cols-2 gap-2">
+              <Field label="نام مالک">
+                <input
+                  type="text"
+                  className="input"
+                  value={form.ownerName || ''}
+                  onChange={(e) => update('ownerName', e.target.value)}
+                  placeholder="نام مالک..."
+                />
+              </Field>
+              <Field label="شماره تماس مالک">
+                <input
+                  type="text"
+                  className="input font-mono"
+                  dir="ltr"
+                  value={form.ownerPhone || ''}
+                  onChange={(e) => update('ownerPhone', e.target.value)}
+                  placeholder="09..."
+                />
+              </Field>
+            </div>
             <div className="md:col-span-2">
               <Field label="توضیحات">
                 <textarea className="input min-h-[100px]" value={form.description || ''} onChange={(e) => update('description', e.target.value)} />

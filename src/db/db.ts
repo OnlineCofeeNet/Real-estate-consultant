@@ -14,7 +14,11 @@ import type {
   AuthUser,
   Invoice,
   Payment,
-  AuditLog
+  AuditLog,
+  DeletedItemRecord,
+  GuaranteeDocument,
+  CorrespondenceItem,
+  SupportTicket
 } from '../types';
 
 export class AppDatabase extends Dexie {
@@ -32,6 +36,10 @@ export class AppDatabase extends Dexie {
   invoices!: Table<Invoice, number>;
   payments!: Table<Payment, number>;
   auditLogs!: Table<AuditLog, number>;
+  deletedItems!: Table<DeletedItemRecord, number>;
+  guarantees!: Table<GuaranteeDocument, number>;
+  correspondences!: Table<CorrespondenceItem, number>;
+  tickets!: Table<SupportTicket, number>;
 
   constructor() {
     super('RealEstateInvoiceDB');
@@ -115,6 +123,88 @@ export class AppDatabase extends Dexie {
       payments: '++id, invoiceId, paymentMethod, status, paidAt',
       auditLogs: '++id, action, entity, entityId, createdAt'
     });
+
+    // Version 6: Recycle Bin & Data Recovery (Deleted Items)
+    this.version(6).stores({
+      customers: '++id, fullName, nationalId, phone, roles, createdAt, agencyId, updatedAt, syncStatus',
+      contracts: '++id, contractNumber, date, status, createdAt, agencyId, updatedAt, syncStatus',
+      settings: '++id, agencyId, updatedAt',
+      messageLogs: '++id, date, phone, status, agencyId, updatedAt, syncStatus',
+      properties: '++id, title, dealType, propertyType, area, rooms, neighborhood, price, deposit, monthlyRent, agencyId, createdAt',
+      propertyRequests: '++id, customerName, customerPhone, dealType, propertyType, minArea, maxArea, maxPrice, agencyId, createdAt',
+      accounts: '++id, code, title, nature, level, parentId, isTrustAccount, agencyId',
+      journalEntries: '++id, voucherNumber, date, status, referenceType, referenceId, agencyId, createdAt',
+      cheques: '++id, chequeNumber, sayadNumber, type, dueDate, status, customerId, contractId, agencyId',
+      expenses: '++id, title, category, amount, date, paidFromAccountId, agencyId, createdAt',
+      users: '++id, username, role, phone, createdAt',
+      invoices: '++id, invoiceNumber, contractNumber, customerId, issuedAt, status',
+      payments: '++id, invoiceId, paymentMethod, status, paidAt',
+      auditLogs: '++id, action, entity, entityId, createdAt',
+      deletedItems: '++id, itemType, itemId, itemTitle, deletedAt'
+    });
+
+    // Version 7: Guarantees (Cheques & Promissory Notes for Rent and Eviction)
+    this.version(7).stores({
+      customers: '++id, fullName, nationalId, phone, roles, createdAt, agencyId, updatedAt, syncStatus, isStarred',
+      contracts: '++id, contractNumber, date, status, createdAt, agencyId, updatedAt, syncStatus',
+      settings: '++id, agencyId, updatedAt',
+      messageLogs: '++id, date, phone, status, agencyId, updatedAt, syncStatus',
+      properties: '++id, title, dealType, propertyType, area, rooms, neighborhood, price, deposit, monthlyRent, agencyId, createdAt',
+      propertyRequests: '++id, customerName, customerPhone, dealType, propertyType, minArea, maxArea, maxPrice, agencyId, createdAt',
+      accounts: '++id, code, title, nature, level, parentId, isTrustAccount, agencyId',
+      journalEntries: '++id, voucherNumber, date, status, referenceType, referenceId, agencyId, createdAt',
+      cheques: '++id, chequeNumber, sayadNumber, type, dueDate, status, customerId, contractId, agencyId',
+      expenses: '++id, title, category, amount, date, paidFromAccountId, agencyId, createdAt',
+      users: '++id, username, role, phone, createdAt',
+      invoices: '++id, invoiceNumber, contractNumber, customerId, issuedAt, status',
+      payments: '++id, invoiceId, paymentMethod, status, paidAt',
+      auditLogs: '++id, action, entity, entityId, createdAt',
+      deletedItems: '++id, itemType, itemId, itemTitle, deletedAt',
+      guarantees: '++id, contractId, contractNumber, documentType, purpose, serialNumber, delivererName, receiverName, status, createdAt'
+    });
+
+    // Version 8: Formal Correspondence & Letters Management
+    this.version(8).stores({
+      customers: '++id, fullName, nationalId, phone, roles, createdAt, agencyId, updatedAt, syncStatus, isStarred',
+      contracts: '++id, contractNumber, date, status, createdAt, agencyId, updatedAt, syncStatus',
+      settings: '++id, agencyId, updatedAt',
+      messageLogs: '++id, date, phone, status, agencyId, updatedAt, syncStatus',
+      properties: '++id, title, dealType, propertyType, area, rooms, neighborhood, price, deposit, monthlyRent, agencyId, createdAt',
+      propertyRequests: '++id, customerName, customerPhone, dealType, propertyType, minArea, maxArea, maxPrice, agencyId, createdAt',
+      accounts: '++id, code, title, nature, level, parentId, isTrustAccount, agencyId',
+      journalEntries: '++id, voucherNumber, date, status, referenceType, referenceId, agencyId, createdAt',
+      cheques: '++id, chequeNumber, sayadNumber, type, dueDate, status, customerId, contractId, agencyId',
+      expenses: '++id, title, category, amount, date, paidFromAccountId, agencyId, createdAt',
+      users: '++id, username, role, phone, createdAt',
+      invoices: '++id, invoiceNumber, contractNumber, customerId, issuedAt, status',
+      payments: '++id, invoiceId, paymentMethod, status, paidAt',
+      auditLogs: '++id, action, entity, entityId, createdAt',
+      deletedItems: '++id, itemType, itemId, itemTitle, deletedAt',
+      guarantees: '++id, contractId, contractNumber, documentType, purpose, serialNumber, delivererName, receiverName, status, createdAt',
+      correspondences: '++id, letterNumber, letterDate, subject, category, letterType, status, sender, recipient, createdAt'
+    });
+
+    // Version 9: Support Tickets & Bot Inquiries with Manager AI Review
+    this.version(9).stores({
+      customers: '++id, fullName, nationalId, phone, roles, createdAt, agencyId, updatedAt, syncStatus, isStarred',
+      contracts: '++id, contractNumber, date, status, createdAt, agencyId, updatedAt, syncStatus',
+      settings: '++id, agencyId, updatedAt',
+      messageLogs: '++id, date, phone, status, agencyId, updatedAt, syncStatus',
+      properties: '++id, title, dealType, propertyType, area, rooms, neighborhood, price, deposit, monthlyRent, agencyId, createdAt',
+      propertyRequests: '++id, customerName, customerPhone, dealType, propertyType, minArea, maxArea, maxPrice, agencyId, createdAt',
+      accounts: '++id, code, title, nature, level, parentId, isTrustAccount, agencyId',
+      journalEntries: '++id, voucherNumber, date, status, referenceType, referenceId, agencyId, createdAt',
+      cheques: '++id, chequeNumber, sayadNumber, type, dueDate, status, customerId, contractId, agencyId',
+      expenses: '++id, title, category, amount, date, paidFromAccountId, agencyId, createdAt',
+      users: '++id, username, role, phone, createdAt',
+      invoices: '++id, invoiceNumber, contractNumber, customerId, issuedAt, status',
+      payments: '++id, invoiceId, paymentMethod, status, paidAt',
+      auditLogs: '++id, action, entity, entityId, createdAt',
+      deletedItems: '++id, itemType, itemId, itemTitle, deletedAt',
+      guarantees: '++id, contractId, contractNumber, documentType, purpose, serialNumber, delivererName, receiverName, status, createdAt',
+      correspondences: '++id, letterNumber, letterDate, subject, category, letterType, status, sender, recipient, createdAt',
+      tickets: '++id, ticketNumber, senderPlatform, senderPhone, status, createdAt'
+    });
   }
 }
 
@@ -144,6 +234,9 @@ db.on('populate', async () => {
     shebaNumber: '0000-0000-0000-0000-0000-0000',
     theme: 'blue',
     themeEffect: 'none',
+    pageTransitionEffect: 'fade',
+    menuPosition: 'right',
+    seasonTheme: 'auto',
     font: 'vazirmatn',
     invoiceLayout: 'standard',
     paperSize: 'a4',

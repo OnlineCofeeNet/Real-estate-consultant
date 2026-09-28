@@ -25,6 +25,12 @@
   },
   "exclude": [
     "dist",
-    "node_modules"
+    "node_modules",
+    "scripts",
+    "src/db/drizzle.config.ts",
+    "src/db/index.ts",
+    "src/db/schema.ts",
+    "src/routes",
+    "src/server"
   ]
 }
