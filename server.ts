@@ -1895,11 +1895,12 @@ async function startServer() {
   // API Route: Real Estate Accounting Commission & Tax Calculation
   app.post('/api/accounting/calculate-commission', (req, res) => {
     try {
-      const { dealType, price, deposit, monthlyRent, vatRate = 10, agentSharePercent = 30 } = req.body;
+      const { dealType, price, deposit, monthlyRent, vatRate = 10, commissionRate = 1, agentSharePercent = 30 } = req.body;
       let baseCommission = 0;
 
       if (dealType === 'sale') {
-        baseCommission = Math.round(Number(price || 0) * 0.01);
+        const rate = (Number(commissionRate) > 0 ? Number(commissionRate) : 1) / 100;
+        baseCommission = Math.round(Number(price || 0) * rate);
       } else {
         const simulatedRent = Number(monthlyRent || 0) + ((Number(deposit || 0) / 1000000) * 30000);
         baseCommission = Math.round(simulatedRent * 0.5);

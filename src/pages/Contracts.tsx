@@ -2469,7 +2469,18 @@ const Contracts = () => {
                     </div>
                     <div className="grid grid-cols-2 gap-4 text-sm mb-6">
                       <div><span className="text-slate-500">نام طرف قرارداد:</span> <strong className="mr-1">{printTarget === 'party1' ? contractData.party1?.fullName : contractData.party2?.fullName} ({printTarget === 'party1' ? contractData.party1Role : contractData.party2Role})</strong></div>
-                      <div><span className="text-slate-500">مبلغ پرداخت شده:</span> <strong className="mr-1">{toPersianDigits(formatCurrency(printTarget === 'party1' ? contractData.party1PaymentMethod === 'cash' ? contractData.totalPayable : contractData.totalPayable : contractData.totalPayable))} تومان</strong></div>
+                      <div>
+                        <span className="text-slate-500">مبلغ پرداخت شده:</span>{' '}
+                        <strong className="mr-1">
+                          {formatCurrency(
+                            printTarget === 'party1'
+                              ? Math.round((contractData.totalPayable || 0) * ((contractData.party1SharePercent ?? 50) / 100))
+                              : printTarget === 'party2'
+                                ? (contractData.totalPayable || 0) - Math.round((contractData.totalPayable || 0) * ((contractData.party1SharePercent ?? 50) / 100))
+                                : (contractData.totalPayable || 0)
+                          )}
+                        </strong>
+                      </div>
                       <div><span className="text-slate-500">روش پرداخت:</span> <strong className="mr-1">{printTarget === 'party1' ? (contractData.party1PaymentMethod === 'pos' ? 'کارتخوان' : contractData.party1PaymentMethod === 'cash' ? 'نقدی' : contractData.party1PaymentMethod === 'transfer' ? 'انتقال وجه' : 'چک') : (contractData.party2PaymentMethod === 'pos' ? 'کارتخوان' : contractData.party2PaymentMethod === 'cash' ? 'نقدی' : contractData.party2PaymentMethod === 'transfer' ? 'انتقال وجه' : 'چک')}</strong></div>
                       <div><span className="text-slate-500">تاریخ پرداخت:</span> <strong className="mr-1 font-mono">{toPersianDigits(contractData.date)}</strong></div>
                     </div>

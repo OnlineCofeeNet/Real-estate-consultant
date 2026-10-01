@@ -78,6 +78,7 @@ const AMENITY_TAGS = [
 
 export default function Board() {
   const settings = useLiveQuery(() => db.settings.get(1));
+  const currencyUnit = settings?.currency || 'تومان';
   const properties = useLiveQuery(() => db.properties.toArray()) || [];
   
   // Active User State (مدیریت یا مباشر)
@@ -513,7 +514,7 @@ export default function Board() {
 
               {/* قیمت فروش */}
               <div>
-                <label className="block text-slate-600 font-bold mb-1">قیمت فروش (ریال):</label>
+                <label className="block text-slate-600 font-bold mb-1">قیمت فروش ({currencyUnit}):</label>
                 <div className="flex items-center gap-1.5">
                   <input
                     type="number"
@@ -535,7 +536,7 @@ export default function Board() {
 
               {/* رهن / ودیعه */}
               <div>
-                <label className="block text-slate-600 font-bold mb-1">ودیعه / رهن (ریال):</label>
+                <label className="block text-slate-600 font-bold mb-1">ودیعه / رهن ({currencyUnit}):</label>
                 <div className="flex items-center gap-1.5">
                   <input
                     type="number"
@@ -557,7 +558,7 @@ export default function Board() {
 
               {/* اجاره ماهانه */}
               <div>
-                <label className="block text-slate-600 font-bold mb-1">اجاره ماهانه (ریال):</label>
+                <label className="block text-slate-600 font-bold mb-1">اجاره ماهانه ({currencyUnit}):</label>
                 <div className="flex items-center gap-1.5">
                   <input
                     type="number"
@@ -814,7 +815,7 @@ export default function Board() {
                             <div className="flex items-center justify-between">
                               <span className="text-slate-500 text-[11px]">قیمت فروش:</span>
                               <span className="font-black text-emerald-700 text-sm">
-                                {formatPrice(p.price)} <small className="text-[10px] font-normal">ریال</small>
+                                {formatPrice(p.price)} <small className="text-[10px] font-normal">{currencyUnit}</small>
                               </span>
                             </div>
                           )}
@@ -824,7 +825,7 @@ export default function Board() {
                                 <div className="flex items-center justify-between">
                                   <span className="text-slate-500 text-[11px]">ودیعه:</span>
                                   <span className="font-bold text-sky-800 text-xs">
-                                    {formatPrice(p.deposit)} ریال
+                                    {formatPrice(p.deposit)} {currencyUnit}
                                   </span>
                                 </div>
                               )}
@@ -832,7 +833,7 @@ export default function Board() {
                                 <div className="flex items-center justify-between">
                                   <span className="text-slate-500 text-[11px]">اجاره:</span>
                                   <span className="font-bold text-indigo-800 text-xs">
-                                    {formatPrice(p.rent)} ریال
+                                    {formatPrice(p.rent)} {currencyUnit}
                                   </span>
                                 </div>
                               )}
