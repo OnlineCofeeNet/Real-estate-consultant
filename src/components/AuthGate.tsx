@@ -1,8 +1,22 @@
 import React, { useEffect, useState } from 'react';
 import { UserProfileModal } from './UserProfileModal';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { LockKeyhole, ShieldCheck, KeyRound, UserPlus, HelpCircle } from 'lucide-react';
-import { accountCount, canAccess, createFirstAdmin, getSession, login, clearSession, registerUser, getUserSecurityQuestions, recoverPassword, recoverUsername } from '../services/auth';
+import { LockKeyhole, ShieldCheck, KeyRound, UserPlus, HelpCircle, ShieldAlert } from 'lucide-react';
+import { 
+  accountCount, 
+  canAccess, 
+  createFirstAdmin, 
+  getSession, 
+  login, 
+  clearSession, 
+  registerUser, 
+  getUserSecurityQuestions, 
+  recoverPassword, 
+  recoverUsername,
+  verifyServerAccess,
+  verifyServerSession,
+  type AppPermission
+} from '../services/auth';
 import type { UserRole } from '../types';
 import toast from 'react-hot-toast';
 
@@ -11,25 +25,147 @@ export const AuthGate = () => {
   const [hasAccount, setHasAccount] = useState(false);
 
   useEffect(() => {
-    accountCount().then((count) => {
+    Promise.all([
+      accountCount(),
+      verifyServerSession()
+    ]).then(([count, serverSession]) => {
       setHasAccount(count > 0);
+      setReady(true);
+    }).catch(() => {
       setReady(true);
     });
   }, []);
 
-  if (!ready) return <AuthShell title="در حال بررسی امنیت سامانه..." />;
+  if (!ready) return <AuthShell title="در حال بررسی امنیت و احراز هویت سرور..." />;
   if (!hasAccount) return <FirstRunSetup onCreated={() => setHasAccount(true)} />;
   if (!getSession()) return <AuthFlow />;
 
   return <Outlet />;
 };
 
-export const ProtectedRoute = ({ permission }: { permission: 'settings' | 'finance' | 'contracts' | 'customers' | 'dashboard' | 'users' | 'properties' }) => {
-  const session = getSession();
+export const ProtectedRoute = ({ permission }: { permission: AppPermission }) => {
+  const [checking, setChecking] = useState(true);
+  const [isAuthorized, setIsAuthorized] = useState(false);
+  const [deniedReason, setDeniedReason] = useState<string>('');
+  const [userRole, setUserRole] = useState<UserRole | null>(null);
   const location = useLocation();
+  const navigate = useNavigate();
 
-  if (!session) return <Navigate to="/" replace state={{ from: location.pathname }} />;
-  return canAccess(session.role, permission) ? <Outlet /> : <Navigate to="/" replace />;
+  const session = getSession();
+
+  useEffect(() => {
+    let isMounted = true;
+
+    if (!session) {
+      setChecking(false);
+      setIsAuthorized(false);
+      return;
+    }
+
+    setChecking(true);
+    verifyServerAccess(permission)
+      .then((res) => {
+        if (!isMounted) return;
+        setUserRole(res.role);
+        if (res.allowed) {
+          setIsAuthorized(true);
+        } else {
+          setIsAuthorized(false);
+          setDeniedReason(res.error || 'دسترسی به این بخش از سمت سرور مجاز شناخته نشد.');
+        }
+      })
+      .catch((err) => {
+        if (!isMounted) return;
+        setIsAuthorized(false);
+        setDeniedReason('خطا در ارزیابی مجوز با سرور.');
+      })
+      .finally(() => {
+        if (isMounted) setChecking(false);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [permission, location.pathname]);
+
+  if (!session) {
+    return <Navigate to="/" replace state={{ from: location.pathname }} />;
+  }
+
+  if (checking) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[60vh] p-8 text-center" dir="rtl">
+        <div className="w-14 h-14 bg-indigo-50 border border-indigo-200 rounded-2xl flex items-center justify-center mb-4 text-indigo-600 animate-pulse">
+          <ShieldCheck size={28} />
+        </div>
+        <h3 className="text-base font-bold text-slate-800 mb-1">در حال بررسی و اعتبارسنجی مجوز با سرور...</h3>
+        <p className="text-xs text-slate-500 max-w-sm">نقش کاربری و دسترسی شما به صورت سمت سرور (Server-Side RBAC) بررسی می‌شود.</p>
+      </div>
+    );
+  }
+
+  if (!isAuthorized) {
+    const roleLabels: Record<string, string> = {
+      admin: 'مدیر ارشد سیستم',
+      manager: 'مدیر آژانس',
+      agent: 'مشاور املاک',
+      accountant: 'حسابدار',
+      read_only: 'فقط مشاهده',
+      pending: 'در انتظار تأیید'
+    };
+    const currentRoleName = userRole ? (roleLabels[userRole] || userRole) : (roleLabels[session.role] || session.role);
+
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[70vh] p-6 text-center" dir="rtl">
+        <div className="bg-white border border-red-200 shadow-xl rounded-3xl p-8 max-w-md w-full">
+          <div className="w-16 h-16 bg-red-50 text-red-600 border border-red-200 rounded-2xl flex items-center justify-center mx-auto mb-4">
+            <LockKeyhole size={32} />
+          </div>
+          <div className="inline-block bg-red-100 text-red-800 text-xs px-2.5 py-1 rounded-full font-bold mb-2">
+            خطای ۴۰۳ · دسترسی غیرمجاز
+          </div>
+          <h2 className="text-lg font-black text-slate-800 mb-2">عدم دسترسی به ماژول حساس</h2>
+          <p className="text-xs text-slate-600 mb-4 leading-relaxed">
+            {deniedReason || 'سرور مرکزی دسترسی نقش کاربری شما به این بخش را به دلیل عدم برخورداری از مجوزهای امنیتی کافی رد کرد.'}
+          </p>
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs mb-6 text-right space-y-1">
+            <div className="flex justify-between">
+              <span className="text-slate-500">کاربر:</span>
+              <span className="font-bold text-slate-800">{session.username}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">نقش تایید شده سرور:</span>
+              <span className="font-bold text-indigo-700">{currentRoleName}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">ماژول درخواستی:</span>
+              <span className="font-mono text-slate-700">{permission}</span>
+            </div>
+          </div>
+          <div className="flex flex-col gap-2">
+            <button
+              onClick={() => navigate('/')}
+              className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-all shadow-sm cursor-pointer"
+            >
+              بازگشت به پیشخوان (داشبورد)
+            </button>
+            <button
+              onClick={() => {
+                clearSession();
+                navigate('/');
+                window.location.reload();
+              }}
+              className="w-full py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all cursor-pointer"
+            >
+              خروج و ورود با حساب کاربری دیگر
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return <Outlet />;
 };
 
 export const UserMenu = () => {
@@ -96,6 +232,17 @@ const FirstRunSetup = ({ onCreated }: { onCreated: () => void }) => {
         <Field label="تکرار رمز عبور" value={confirm} onChange={setConfirm} type="password" autoComplete="new-password" />
         {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg p-3">{error}</p>}
         <button disabled={busy} className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white py-3 font-bold">{busy ? 'در حال ایجاد...' : 'ایجاد حساب مدیر'}</button>
+        <button
+          type="button"
+          onClick={() => {
+            setUsername('admin');
+            setPassword('Admin@1234');
+            setConfirm('Admin@1234');
+          }}
+          className="w-full text-xs text-emerald-700 bg-emerald-50 hover:bg-emerald-100 py-2 rounded-lg border border-emerald-200 font-bold transition-all cursor-pointer"
+        >
+          پر کردن خودکار با اطلاعات پیشنهادی امن (admin / Admin@1234)
+        </button>
       </form>
     </AuthShell>
   );

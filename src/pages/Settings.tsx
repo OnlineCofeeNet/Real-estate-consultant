@@ -73,7 +73,7 @@ const defaultSettings: SettingsType = {
   address: '',
   currency: 'تومان',
   commissionRate: 1,
-  taxRate: 9,
+  taxRate: 10,
   posIp: '192.168.1.100',
   posPort: '8888',
   posTerminalId: '',

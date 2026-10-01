@@ -153,7 +153,7 @@ const Contracts = () => {
   const calculateTotal = () => {
     let commission = 0;
     const effectiveCommissionRate = customCommissionRate !== '' ? Number(customCommissionRate) : (settings?.commissionRate || 1);
-    const effectiveTaxRate = customTaxRate !== '' ? Number(customTaxRate) : (settings?.taxRate || 9);
+    const effectiveTaxRate = customTaxRate !== '' ? Number(customTaxRate) : (settings?.taxRate ?? 10);
 
     if (contractData.type === 'sale') {
       // فروش: تعرفه قانونی نرخ کمیسیون از ارزش کل معامله
@@ -457,7 +457,7 @@ const Contracts = () => {
         const equivalentRent = renewalRent + (renewalPrice * 0.03);
         commission = equivalentRent * 0.25;
       }
-      const tax = (commission * (settings?.taxRate || 9)) / 100;
+      const tax = (commission * (settings?.taxRate ?? 10)) / 100;
       const totalPayable = commission + tax;
 
       await db.contracts.update(renewalContract.id, {
@@ -1651,7 +1651,7 @@ const Contracts = () => {
                             <input
                               type="number"
                               step="0.5"
-                              placeholder={`پیش‌فرض سیستم: ${settings?.taxRate || 9}٪`}
+                              placeholder={`پیش‌فرض سیستم: ${settings?.taxRate ?? 10}٪`}
                               className="w-full border border-slate-300 rounded-lg p-2 bg-white text-left font-mono outline-none focus:ring-2 focus:ring-emerald-500"
                               value={customTaxRate}
                               onChange={(e) => setCustomTaxRate(e.target.value ? Number(e.target.value) : '')}
@@ -1668,7 +1668,7 @@ const Contracts = () => {
                       {(() => {
                         let estComm = 0;
                         const effCommRate = customCommissionRate !== '' ? Number(customCommissionRate) : (settings?.commissionRate || 1);
-                        const effTaxRate = customTaxRate !== '' ? Number(customTaxRate) : (settings?.taxRate || 9);
+                        const effTaxRate = customTaxRate !== '' ? Number(customTaxRate) : (settings?.taxRate ?? 10);
                         if (contractData.type === 'sale') {
                           estComm = Math.round(((contractData.price || 0) * effCommRate) / 100);
                         } else {
@@ -1893,7 +1893,7 @@ const Contracts = () => {
                         <span className="font-bold text-slate-800 font-mono">{formatCurrency(contractData.commission || 0)}</span>
                       </div>
                       <div className="flex justify-between items-center mb-3 text-sm">
-                        <span className="text-slate-600">مالیات بر ارزش افزوده ({toPersianDigits(settings?.taxRate || 9)}٪):</span>
+                        <span className="text-slate-600">مالیات بر ارزش افزوده ({toPersianDigits(settings?.taxRate ?? 10)}٪):</span>
                         <span className="font-bold text-slate-800 font-mono">{formatCurrency(contractData.tax || 0)}</span>
                       </div>
                       <div className="flex justify-between items-center text-lg border-t border-slate-200 mt-4 pt-4 text-emerald-700">
@@ -2314,7 +2314,7 @@ const Contracts = () => {
                     </tr>
                     <tr>
                       <td className={`border border-slate-300 ${settings?.paperSize === '57mm' ? 'p-1' : 'p-3'}`}>
-                        مالیات بر ارزش افزوده ({toPersianDigits(settings?.taxRate || 9)}٪)
+                        مالیات بر ارزش افزوده ({toPersianDigits(settings?.taxRate ?? 10)}٪)
                       </td>
                       <td className={`border border-slate-300 text-center font-mono ${settings?.paperSize === '57mm' ? 'p-1' : 'p-3'}`}>
                         {toPersianDigits(new Intl.NumberFormat('en-US').format(contractData.tax || 0))}

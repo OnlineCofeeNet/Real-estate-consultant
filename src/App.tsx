@@ -27,6 +27,7 @@ import Correspondence from './pages/Correspondence';
 import { doAutoBackup, checkAndRestoreAutoBackup } from './utils/BackupManager';
 import { useAutoMessages } from './hooks/useAutoMessages';
 import { applyAppFont } from './utils/fontManager';
+import { AuthGate, ProtectedRoute } from './components/AuthGate';
 
 export default function App() {
   useAutoMessages();
@@ -71,23 +72,45 @@ export default function App() {
     <BrowserRouter>
       <Toaster position="top-center" />
       <Routes>
-        <Route path="/" element={<Layout />}>
-          <Route index element={<Dashboard />} />
-          <Route path="properties" element={<Properties />} />
-          <Route path="board" element={<Board />} />
-          <Route path="contracts" element={<Contracts />} />
-          <Route path="customers" element={<Customers />} />
-          <Route path="agents" element={<Agents />} />
-          <Route path="accounting" element={<Accounting />} />
-          <Route path="smart-matching" element={<SmartMatching />} />
-          <Route path="correspondence" element={<Correspondence />} />
-          <Route path="reports" element={<Reports />} />
-          <Route path="backup" element={<Backup />} />
-          <Route path="settings" element={<Settings />} />
-          <Route path="settings/hardware" element={<HardwareSettings />} />
-          <Route path="hardware-settings" element={<HardwareSettings />} />
-          <Route path="about" element={<Navigate to="/help?tab=about" replace />} />
-          <Route path="help" element={<Help />} />
+        <Route element={<AuthGate />}>
+          <Route path="/" element={<Layout />}>
+            <Route index element={<Dashboard />} />
+            <Route path="properties" element={<Properties />} />
+            <Route path="board" element={<Board />} />
+            <Route path="contracts" element={<Contracts />} />
+            <Route path="customers" element={<Customers />} />
+            <Route path="smart-matching" element={<SmartMatching />} />
+            <Route path="about" element={<Navigate to="/help?tab=about" replace />} />
+            <Route path="help" element={<Help />} />
+
+            {/* Financial & Accounting Modules - Finance Permission Guard */}
+            <Route element={<ProtectedRoute permission="finance" />}>
+              <Route path="accounting" element={<Accounting />} />
+            </Route>
+
+            {/* Reports & Analytics - Reports Permission Guard */}
+            <Route element={<ProtectedRoute permission="reports" />}>
+              <Route path="reports" element={<Reports />} />
+            </Route>
+
+            {/* Correspondence & Formal Letters Guard */}
+            <Route element={<ProtectedRoute permission="correspondence" />}>
+              <Route path="correspondence" element={<Correspondence />} />
+            </Route>
+
+            {/* User & Agent Management - Strictly Admin Role Guard */}
+            <Route element={<ProtectedRoute permission="users" />}>
+              <Route path="agents" element={<Agents />} />
+            </Route>
+
+            {/* System Configuration & Backup - Strictly Admin Role Guard */}
+            <Route element={<ProtectedRoute permission="settings" />}>
+              <Route path="settings" element={<Settings />} />
+              <Route path="settings/hardware" element={<HardwareSettings />} />
+              <Route path="hardware-settings" element={<HardwareSettings />} />
+              <Route path="backup" element={<Backup />} />
+            </Route>
+          </Route>
         </Route>
       </Routes>
     </BrowserRouter>

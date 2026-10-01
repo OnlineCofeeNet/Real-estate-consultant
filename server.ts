@@ -9,6 +9,8 @@ import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { GoogleGenAI } from '@google/genai';
+import authRouter from './src/routes/auth.ts';
+import { authenticateUser, requireRole, requirePermission } from './src/server/rbac.ts';
 
 // Paths for caching settings and registered bot users on disk
 const SETTINGS_FILE = path.join(process.cwd(), 'bot-settings.json');
@@ -880,6 +882,9 @@ async function startServer() {
   app.use('/api/send-message', sendMsgLimiter);
   app.use('/api/bot/send-sms', sendMsgLimiter);
 
+  // Mount Authentication & Role-Based Access Control Routes
+  app.use('/api/auth', authRouter);
+
   // Initialize bot listeners
   if (cachedSettings?.telegramToken) {
     startTelegramPolling(cachedSettings.telegramToken).catch(err => console.warn('Telegram polling init notice:', err.message));
@@ -944,14 +949,14 @@ async function startServer() {
       }
     }
 
-    // Fallback to cached token if not supplied
+    // Fallback to environment variables or cached token if not supplied
     if (!cleanTok) {
-      if (targetPlatform === 'telegram' && cachedSettings?.telegramToken) {
-        cleanTok = cleanToken(cachedSettings.telegramToken);
-      } else if (targetPlatform === 'bale' && cachedSettings?.baleToken) {
-        cleanTok = cleanToken(cachedSettings.baleToken);
-      } else if (targetPlatform === 'rubika' && cachedSettings?.rubikaToken) {
-        cleanTok = cleanToken(cachedSettings.rubikaToken);
+      if (targetPlatform === 'telegram') {
+        cleanTok = cleanToken(process.env.TELEGRAM_BOT_TOKEN || cachedSettings?.telegramToken);
+      } else if (targetPlatform === 'bale') {
+        cleanTok = cleanToken(process.env.BALE_BOT_TOKEN || cachedSettings?.baleToken);
+      } else if (targetPlatform === 'rubika') {
+        cleanTok = cleanToken(process.env.RUBIKA_BOT_TOKEN || cachedSettings?.rubikaToken);
       }
     }
 
@@ -1027,10 +1032,10 @@ async function startServer() {
 
   // API Route: Connected Bot Users list
   
-  // Auto Backup API (Online Backup)
+  // Auto Backup API (Online Backup) - Admin Only Server Guard
   const BACKUP_FILE = path.join(process.cwd(), 'backup.json');
 
-  app.post('/api/backup', express.text({ type: '*/*', limit: '50mb' }), (req, res) => {
+  app.post('/api/backup', authenticateUser, requireRole('admin'), express.text({ type: '*/*', limit: '50mb' }), (req, res) => {
     try {
       const data = typeof req.body === 'string' ? req.body : JSON.stringify(req.body);
       fs.writeFileSync(BACKUP_FILE, data, 'utf8');
@@ -1040,7 +1045,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/backup', (req, res) => {
+  app.get('/api/backup', authenticateUser, requireRole('admin'), (req, res) => {
     try {
       if (fs.existsSync(BACKUP_FILE)) {
         const data = fs.readFileSync(BACKUP_FILE, 'utf8');
@@ -1103,8 +1108,8 @@ async function startServer() {
     }
   });
 
-  // API Route: Sync Settings from React to Server & Restart Bot Polling
-  app.post('/api/bot/sync-settings', async (req, res) => {
+  // API Route: Sync Settings from React to Server & Restart Bot Polling - Admin Only Guard
+  app.post('/api/bot/sync-settings', authenticateUser, requireRole('admin'), async (req, res) => {
     try {
       const validation = syncSettingsSchema.safeParse(req.body);
       if (!validation.success) {
@@ -1136,8 +1141,8 @@ async function startServer() {
     }
   });
 
-  // API Route: Clear Webhook
-  app.post("/api/bot/set-webhook", async (req, res) => {
+  // API Route: Webhook Configuration - Admin Only Guard
+  app.post("/api/bot/set-webhook", authenticateUser, requireRole('admin'), async (req, res) => {
     try {
       const { token, platform, url } = req.body;
       const cleanTok = cleanToken(token);
@@ -1183,7 +1188,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/bot/clear-webhook', async (req, res) => {
+  app.post('/api/bot/clear-webhook', authenticateUser, requireRole('admin'), async (req, res) => {
     try {
       const { token, platform = 'telegram' } = req.body;
       const cleanTok = cleanToken(token);
@@ -1747,7 +1752,7 @@ async function startServer() {
   });
 
   // API Route: Manager Approves AI Reply and Sends to User via Bot/SMS/Email
-  app.post('/api/support/approve-and-send', async (req, res) => {
+  app.post('/api/support/approve-and-send', authenticateUser, requireRole('admin', 'manager'), async (req, res) => {
     try {
       const { 
         ticketId,
@@ -1812,7 +1817,7 @@ async function startServer() {
   });
 
   // API Route: Send Letter via Bots or SMS/Email
-  app.post('/api/correspondence/send-letter', async (req, res) => {
+  app.post('/api/correspondence/send-letter', authenticateUser, requirePermission('correspondence'), async (req, res) => {
     try {
       const { 
         platform = 'telegram', 
@@ -1892,18 +1897,30 @@ async function startServer() {
     }
   });
 
-  // API Route: Real Estate Accounting Commission & Tax Calculation
-  app.post('/api/accounting/calculate-commission', (req, res) => {
+  // API Route: Real Estate Accounting Commission & Tax Calculation - Finance Permission Guard
+  app.post('/api/accounting/calculate-commission', authenticateUser, requirePermission('finance'), (req, res) => {
     try {
-      const { dealType, price, deposit, monthlyRent, vatRate = 10, commissionRate = 1, agentSharePercent = 30 } = req.body;
+      const { 
+        dealType, 
+        price, 
+        deposit, 
+        monthlyRent, 
+        vatRate = 10, 
+        commissionRate = 1, 
+        rentDepositConversionRate = 0.03,
+        rentCommissionPercent = 25,
+        agentSharePercent = 30 
+      } = req.body;
       let baseCommission = 0;
 
       if (dealType === 'sale') {
         const rate = (Number(commissionRate) > 0 ? Number(commissionRate) : 1) / 100;
         baseCommission = Math.round(Number(price || 0) * rate);
       } else {
-        const simulatedRent = Number(monthlyRent || 0) + ((Number(deposit || 0) / 1000000) * 30000);
-        baseCommission = Math.round(simulatedRent * 0.5);
+        const depositRate = Number(rentDepositConversionRate) > 0 ? Number(rentDepositConversionRate) : 0.03;
+        const simulatedRent = Number(monthlyRent || 0) + (Number(deposit || 0) * depositRate);
+        const rentPct = (Number(rentCommissionPercent) > 0 ? Number(rentCommissionPercent) : 25) / 100;
+        baseCommission = Math.round(simulatedRent * rentPct);
       }
 
       const partyShare = Math.round(baseCommission / 2);

@@ -38,6 +38,22 @@ import { KeyboardShortcutsModal } from './KeyboardShortcutsModal';
 import { ChequeDueNotificationModal } from './ChequeDueNotificationModal';
 import { SeasonalEffect } from './SeasonalEffect';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
+import { getSession, canAccess, type AppPermission } from '../services/auth';
+
+const MENU_PERMISSION_MAP: Record<string, AppPermission> = {
+  dashboard: 'dashboard',
+  properties: 'properties',
+  board: 'properties',
+  customers: 'customers',
+  contracts: 'contracts',
+  smartMatching: 'properties',
+  accounting: 'finance',
+  reports: 'reports',
+  correspondence: 'correspondence',
+  agents: 'users',
+  settings: 'settings',
+  backup: 'settings'
+};
 
 const Layout = () => {
   const settings = useLiveQuery(() => db.settings.get(1));
@@ -92,10 +108,18 @@ const Layout = () => {
     }
   };
 
-  // Filter visible menu items
-  const visibleMenuItems = ALL_MENU_ITEMS.filter(item => 
-    isMenuVisible(item.id, settings?.menuVisibility)
-  );
+  const session = getSession();
+  const userRole = session?.role || 'agent';
+
+  // Filter visible menu items by settings visibility AND user role permission
+  const visibleMenuItems = ALL_MENU_ITEMS.filter(item => {
+    if (!isMenuVisible(item.id, settings?.menuVisibility)) return false;
+    const requiredPermission = MENU_PERMISSION_MAP[item.id];
+    if (requiredPermission && !canAccess(userRole, requiredPermission)) {
+      return false;
+    }
+    return true;
+  });
 
   // Requirement 5: "گزارش و آمار معاملات در زیر مجموعه داشبورد قرار گیرد"
   const dashboardGroupItems = visibleMenuItems.filter(i => 

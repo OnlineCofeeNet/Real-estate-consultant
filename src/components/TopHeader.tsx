@@ -26,6 +26,7 @@ import { db } from '../db/db';
 import { toPersianDigits } from '../utils/format';
 import { InAppNotificationCenter } from './InAppNotificationCenter';
 import { RealEstateCalculatorWidget } from './RealEstateCalculatorWidget';
+import { UserMenu } from './AuthGate';
 
 interface TopHeaderProps {
   onOpenFontModal?: () => void;
@@ -234,6 +235,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
             {/* In-App Live Notifications Center */}
             <InAppNotificationCenter />
+
+            {/* Authenticated User Menu & Profile */}
+            <UserMenu />
 
             {/* Menu Customizer Button */}
             {onOpenMenuModal && (

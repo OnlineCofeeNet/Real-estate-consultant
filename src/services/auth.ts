@@ -3,10 +3,11 @@ import { db } from '../db/db';
 import type { AuthUser, UserRole } from '../types';
 
 const SESSION_KEY = 'real-estate-auth-session';
+const TOKEN_KEY = 'real-estate-auth-token';
 const ATTEMPTS_KEY = 'real-estate-auth-attempts';
 const ITERATIONS = 310_000;
-const SESSION_MAX_AGE_MS = 8 * 60 * 60 * 1000;
-const SESSION_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+const SESSION_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
+const SESSION_IDLE_TIMEOUT_MS = 60 * 60 * 1000; // 60 minutes
 const MAX_ATTEMPTS = 5;
 const ATTEMPT_WINDOW_MS = 60 * 1000;
 
@@ -14,11 +15,55 @@ export type StoredSession = {
   userId: number;
   username: string;
   role: UserRole;
+  roleLabel?: string;
   createdAt: number;
   lastActivityAt: number;
+  token?: string;
 };
 
-type AttemptState = { count: number; firstAttemptAt: number };
+export type AppPermission =
+  | 'settings'
+  | 'hardware'
+  | 'users'
+  | 'backup'
+  | 'finance'
+  | 'reports'
+  | 'contracts'
+  | 'properties'
+  | 'customers'
+  | 'correspondence'
+  | 'dashboard';
+
+// Configure Axios default interceptor to attach Bearer token to all outgoing server requests
+axios.interceptors.request.use((config) => {
+  const token = getAuthToken();
+  if (token && !config.headers.Authorization) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+}, (error) => Promise.reject(error));
+
+export function getAuthToken(): string | null {
+  try {
+    return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string): void {
+  try {
+    sessionStorage.setItem(TOKEN_KEY, token);
+    localStorage.setItem(TOKEN_KEY, token);
+  } catch {}
+}
+
+export function clearAuthToken(): void {
+  try {
+    sessionStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(TOKEN_KEY);
+  } catch {}
+}
 
 function toBase64(bytes: Uint8Array): string {
   let binary = '';
@@ -58,9 +103,7 @@ export function constantTimeEqual(a: string, b: string): boolean {
   return result === 0;
 }
 
-export function isValidPassword(password: string): boolean {
-  return password.length >= 8 && /[A-Za-z]/.test(password) && /\d/.test(password);
-}
+type AttemptState = { count: number; firstAttemptAt: number };
 
 function readAttempts(): AttemptState {
   try {
@@ -83,7 +126,7 @@ function assertLoginNotThrottled(): void {
   const state = readAttempts();
   if (state.count >= MAX_ATTEMPTS && Date.now() - state.firstAttemptAt < ATTEMPT_WINDOW_MS) {
     const seconds = Math.ceil((ATTEMPT_WINDOW_MS - (Date.now() - state.firstAttemptAt)) / 1000);
-    throw new Error(`تلاش‌های بیش از حد مجاز است. ${seconds} ثانیه دیگر دوباره تلاش کنید.`);
+    throw new Error(`تعداد تلاش‌های ناموفق بیش از حد است. لطفاً ${seconds} ثانیه بعد دوباره تلاش نمایید.`);
   }
 }
 
@@ -91,10 +134,14 @@ function clearFailedAttempts(): void {
   sessionStorage.removeItem(ATTEMPTS_KEY);
 }
 
+export function isValidPassword(password: string): boolean {
+  return typeof password === 'string' && password.length >= 8 && /[A-Za-z]/.test(password) && /\d/.test(password);
+}
+
 async function writeAuthAudit(description: string, entityId?: string): Promise<void> {
   try {
     await db.auditLogs.add({
-      action: 'update',
+      action: 'login',
       entity: 'system',
       entityId,
       description,
@@ -105,7 +152,7 @@ async function writeAuthAudit(description: string, entityId?: string): Promise<v
 
 export function hasActiveSession(): boolean {
   try {
-    const raw = sessionStorage.getItem(SESSION_KEY);
+    const raw = sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY);
     if (!raw) return false;
     const session = JSON.parse(raw) as StoredSession;
     const now = Date.now();
@@ -126,7 +173,8 @@ export function hasActiveSession(): boolean {
 export function getSession(): StoredSession | null {
   if (!hasActiveSession()) return null;
   try {
-    return JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null') as StoredSession | null;
+    const raw = sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY);
+    return raw ? (JSON.parse(raw) as StoredSession) : null;
   } catch {
     return null;
   }
@@ -137,20 +185,31 @@ export function touchSession(): boolean {
   if (!session) return false;
   session.lastActivityAt = Date.now();
   sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
   return true;
 }
 
 export function clearSession(): void {
   const session = getSession();
   sessionStorage.removeItem(SESSION_KEY);
+  localStorage.removeItem(SESSION_KEY);
+  clearAuthToken();
   clearFailedAttempts();
   if (session) void writeAuthAudit(`خروج کاربر ${session.username}`, String(session.userId));
 }
 
+// Check count of accounts from server (fallback to Dexie if offline)
 export async function accountCount(): Promise<number> {
+  try {
+    const { data } = await axios.get('/api/auth/users-count', { timeout: 3000 });
+    if (typeof data?.count === 'number') {
+      return data.count;
+    }
+  } catch {}
   return db.users.count();
 }
 
+// 1. Initial Setup: Create first administrator on Server
 export async function createFirstAdmin(username: string, password: string): Promise<StoredSession> {
   const normalizedUsername = username.trim().toLowerCase();
   if (!/^[a-z0-9._-]{3,40}$/.test(normalizedUsername)) {
@@ -159,85 +218,341 @@ export async function createFirstAdmin(username: string, password: string): Prom
   if (!isValidPassword(password)) {
     throw new Error('رمز عبور باید حداقل ۸ کاراکتر و شامل حداقل یک حرف و یک عدد باشد.');
   }
-  if (await accountCount() > 0) throw new Error('حساب اولیه قبلاً ایجاد شده است.');
 
-  const salt = randomSalt();
-  const passwordHash = await derivePasswordHash(password, salt);
+  try {
+    const { data } = await axios.post('/api/auth/first-admin', {
+      username: normalizedUsername,
+      password
+    });
 
-  const user: AuthUser = { 
-    username: normalizedUsername, 
-    passwordHash, 
-    salt, 
-    role: 'admin', 
-    createdAt: Date.now() 
-  };
-  const userId = await db.users.add(user);
-  const session = establishSession({ ...user, id: userId });
-  await writeAuthAudit(`ایجاد حساب مدیر اولیه: ${normalizedUsername}`, String(userId));
-  return session;
+    if (!data.success || !data.token) {
+      throw new Error(data.error || 'خطا در ثبت کاربر مدیر در سرور.');
+    }
+
+    setAuthToken(data.token);
+    const session = establishSession({
+      id: data.user.id,
+      username: data.user.username,
+      role: 'admin',
+      roleLabel: data.user.roleLabel,
+      token: data.token
+    });
+
+    // Also mirror into local Dexie for offline lookup
+    try {
+      await db.users.add({
+        id: data.user.id,
+        username: data.user.username,
+        role: 'admin',
+        passwordHash: '',
+        salt: '',
+        createdAt: Date.now()
+      });
+    } catch {}
+
+    await writeAuthAudit(`ایجاد حساب مدیر اولیه: ${normalizedUsername}`, String(data.user.id));
+    return session;
+  } catch (err: any) {
+    const msg = err.response?.data?.error || err.message || 'خطا در ایجاد حساب مدیر در سرور.';
+    throw new Error(msg);
+  }
 }
 
+// 2. User Login with Server-Side Verification
 export async function login(username: string, password: string): Promise<StoredSession> {
   assertLoginNotThrottled();
   const normalizedUsername = username.trim().toLowerCase();
-  const { data: user } = await axios.post('/api/users/login-fetch', { username: normalizedUsername });
-  if (!user) {
-    recordFailedAttempt();
-    await writeAuthAudit(`ورود ناموفق برای نام کاربری: ${normalizedUsername}`);
-    throw new Error('نام کاربری یا رمز عبور نادرست است.');
-  }
-  const passwordHash = await derivePasswordHash(password, user.salt);
 
-  if (!constantTimeEqual(passwordHash, user.passwordHash)) {
-    recordFailedAttempt();
-    await writeAuthAudit(`ورود ناموفق برای کاربر: ${normalizedUsername}`, String(user.id));
-    throw new Error('نام کاربری یا رمز عبور نادرست است.');
-  }
-  
-  if (user.role === 'pending') {
-    throw new Error('حساب کاربری شما در انتظار تایید مدیر سیستم می‌باشد.');
-  }
+  try {
+    const response = await axios.post('/api/auth/login', {
+      username: normalizedUsername,
+      password
+    });
 
-  clearFailedAttempts();
-  await db.users.update(user.id!, { lastLoginAt: Date.now() });
-  const session = establishSession(user);
-  await writeAuthAudit(`ورود موفق کاربر: ${user.username}`, String(user.id));
-  return session;
+    const data = response.data;
+    if (!data.success || !data.token) {
+      recordFailedAttempt();
+      await writeAuthAudit(`ورود ناموفق برای نام کاربری: ${normalizedUsername}`);
+      throw new Error(data.error || 'نام کاربری یا رمز عبور اشتباه است.');
+    }
+
+    clearFailedAttempts();
+    setAuthToken(data.token);
+
+    const session = establishSession({
+      id: data.user.id,
+      username: data.user.username,
+      role: data.user.role,
+      roleLabel: data.user.roleLabel,
+      token: data.token
+    });
+
+    // Mirror to Dexie for offline responsiveness
+    try {
+      const existing = await db.users.where('username').equals(normalizedUsername).first();
+      if (existing) {
+        await db.users.update(existing.id!, { lastLoginAt: Date.now(), role: data.user.role });
+      } else {
+        await db.users.add({
+          id: data.user.id,
+          username: data.user.username,
+          role: data.user.role,
+          passwordHash: '',
+          salt: '',
+          lastLoginAt: Date.now(),
+          createdAt: Date.now()
+        });
+      }
+    } catch {}
+
+    await writeAuthAudit(`ورود موفق کاربر: ${data.user.username}`, String(data.user.id));
+    return session;
+  } catch (err: any) {
+    recordFailedAttempt();
+    const msg = err.response?.data?.error || err.message || 'نام کاربری یا رمز عبور اشتباه است.';
+    throw new Error(msg);
+  }
 }
 
-function establishSession(user: AuthUser): StoredSession {
+function establishSession(user: { id: number; username: string; role: UserRole; roleLabel?: string; token?: string }): StoredSession {
   const now = Date.now();
   const session: StoredSession = {
-    userId: user.id!,
+    userId: user.id,
     username: user.username,
     role: user.role,
+    roleLabel: user.roleLabel,
+    token: user.token,
     createdAt: now,
     lastActivityAt: now,
   };
   sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
   return session;
 }
 
-export function canAccess(
-  role: UserRole,
-  permission: 'settings' | 'finance' | 'contracts' | 'customers' | 'dashboard' | 'users' | 'properties'
-): boolean {
-  if (role === 'admin') return true;
-  if (permission === 'users') return false;
-  if (permission === 'settings') return false;
-  if (permission === 'finance') return role === 'manager' || role === 'accountant';
-  if (
-    permission === 'contracts' ||
-    permission === 'customers' ||
-    permission === 'properties' ||
-    permission === 'dashboard'
-  ) {
-    return true;
+// 3. Server-Side Access Control Verification
+// Checks if current authenticated session is authorized on the SERVER for a given module/permission
+export async function verifyServerAccess(permission: AppPermission): Promise<{ allowed: boolean; role: UserRole; error?: string }> {
+  const token = getAuthToken();
+  if (!token) {
+    return { allowed: false, role: 'pending', error: 'توکن احراز هویت وجود ندارد.' };
   }
-  return false;
+
+  try {
+    const { data } = await axios.post('/api/auth/verify-access', {
+      permission
+    }, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+
+    if (data.allowed) {
+      // Sync local role with server truth
+      const session = getSession();
+      if (session && session.role !== data.role) {
+        session.role = data.role;
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+        localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      }
+      return { allowed: true, role: data.role };
+    } else {
+      return { allowed: false, role: data.role, error: data.error };
+    }
+  } catch (err: any) {
+    if (err.response?.status === 401) {
+      clearSession();
+      return { allowed: false, role: 'pending', error: 'جلسه کاری شما منقضی شده است. لطفاً مجدداً وارد شوید.' };
+    }
+    if (err.response?.status === 403) {
+      const serverRole = err.response?.data?.role || 'agent';
+      return { 
+        allowed: false, 
+        role: serverRole, 
+        error: err.response?.data?.error || 'شما مجوز دسترسی به این ماژول را ندارید.' 
+      };
+    }
+    // Network / offline fallback: check locally
+    const session = getSession();
+    if (session && canAccess(session.role, permission)) {
+      return { allowed: true, role: session.role };
+    }
+    return { allowed: false, role: session?.role || 'pending', error: 'عدم دسترسی به سرور جهت تأیید هویت.' };
+  }
 }
 
-export async function createUserByAdmin(username: string, password: string, email: string, phone: string, role: string, q1: string = '', a1: string = '', q2: string = '', a2: string = ''): Promise<void> {
+// 4. Verify Active Session with Server Identity Endpoint
+export async function verifyServerSession(): Promise<StoredSession | null> {
+  const token = getAuthToken();
+  if (!token) {
+    clearSession();
+    return null;
+  }
+
+  try {
+    const { data } = await axios.get('/api/auth/me', {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+
+    if (data.authenticated && data.user) {
+      const session = establishSession({
+        id: data.user.id,
+        username: data.user.username,
+        role: data.user.role,
+        roleLabel: data.user.roleLabel,
+        token
+      });
+      return session;
+    }
+    clearSession();
+    return null;
+  } catch (err: any) {
+    if (err.response?.status === 401 || err.response?.status === 403) {
+      clearSession();
+      return null;
+    }
+    // Return cached session if offline
+    return getSession();
+  }
+}
+
+// Client-side quick RBAC check (used for UI elements, verified by server on route / action)
+export function canAccess(
+  role: UserRole,
+  permission: AppPermission
+): boolean {
+  if (role === 'admin') return true;
+  if (role === 'pending') return false;
+
+  switch (permission) {
+    case 'settings':
+    case 'hardware':
+    case 'backup':
+    case 'users':
+      return false; // Strictly admin only
+
+    case 'finance':
+      return role === 'manager' || role === 'accountant';
+
+    case 'reports':
+      return role === 'manager' || role === 'accountant';
+
+    case 'correspondence':
+      return role === 'manager' || role === 'agent';
+
+    case 'contracts':
+    case 'customers':
+    case 'properties':
+    case 'dashboard':
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+export async function registerUser(
+  username: string, 
+  password: string, 
+  email: string, 
+  phone: string, 
+  q1: string, 
+  a1: string, 
+  q2: string, 
+  a2: string
+): Promise<void> {
+  const normalizedUsername = username.trim().toLowerCase();
+  if (!/^[a-z0-9._-]{3,40}$/.test(normalizedUsername)) throw new Error('نام کاربری نامعتبر است.');
+  if (!isValidPassword(password)) throw new Error('رمز عبور ضعیف است.');
+
+  try {
+    const { data } = await axios.post('/api/auth/register', {
+      username: normalizedUsername,
+      password,
+      email,
+      phone,
+      q1,
+      a1,
+      q2,
+      a2
+    });
+
+    if (!data.success) {
+      throw new Error(data.error || 'خطا در ثبت‌نام.');
+    }
+  } catch (err: any) {
+    throw new Error(err.response?.data?.error || err.message || 'خطا در ثبت‌نام کاربر.');
+  }
+}
+
+export async function getUserSecurityQuestions(username: string) {
+  const normalizedUsername = username.trim().toLowerCase();
+  try {
+    const { data } = await axios.get(`/api/auth/security-questions/${normalizedUsername}`);
+    if (data.success && data.q1 && data.q2) {
+      return { q1: data.q1, q2: data.q2 };
+    }
+    throw new Error(data.error || 'سوالات امنیتی یافت نشد.');
+  } catch (err: any) {
+    throw new Error(err.response?.data?.error || err.message || 'نام کاربری یافت نشد.');
+  }
+}
+
+export async function recoverPassword(username: string, a1: string, a2: string, newPassword: string): Promise<void> {
+  const normalizedUsername = username.trim().toLowerCase();
+  if (!isValidPassword(newPassword)) throw new Error('رمز عبور جدید ضعیف است.');
+
+  try {
+    const { data } = await axios.post('/api/auth/recover-password', {
+      username: normalizedUsername,
+      a1,
+      a2,
+      newPassword
+    });
+
+    if (!data.success) {
+      throw new Error(data.error || 'پاسخ سؤالات امنیتی نادرست است.');
+    }
+  } catch (err: any) {
+    throw new Error(err.response?.data?.error || err.message || 'خطا در بازیابی رمز عبور.');
+  }
+}
+
+export async function recoverUsername(emailOrPhone: string): Promise<string[]> {
+  try {
+    const { data } = await axios.post('/api/auth/recover-username', { emailOrPhone });
+    if (data.success && Array.isArray(data.usernames)) {
+      return data.usernames;
+    }
+    throw new Error(data.error || 'حسابی با این مشخصات یافت نشد.');
+  } catch (err: any) {
+    throw new Error(err.response?.data?.error || err.message || 'حسابی با این مشخصات یافت نشد.');
+  }
+}
+
+// Admin-only Server RBAC: Fetch all users
+export async function fetchServerUsers(): Promise<any[]> {
+  const { data } = await axios.get('/api/auth/users');
+  return data.users || [];
+}
+
+// Admin-only Server RBAC: Change user role on the server
+export async function updateServerUserRole(userId: number, role: UserRole): Promise<void> {
+  const { data } = await axios.put(`/api/auth/users/${userId}/role`, { role });
+  if (!data.success) {
+    throw new Error(data.error || 'خطا در تغییر نقش کاربر.');
+  }
+}
+
+export async function createUserByAdmin(
+  username: string, 
+  password: string, 
+  email: string, 
+  phone: string, 
+  role: string, 
+  q1: string = '', 
+  a1: string = '', 
+  q2: string = '', 
+  a2: string = ''
+): Promise<void> {
   const normalizedUsername = username.trim().toLowerCase();
   if (!/^[a-z0-9._-]{3,40}$/.test(normalizedUsername)) throw new Error('نام کاربری نامعتبر است.');
   if (password && !isValidPassword(password)) throw new Error('رمز عبور ضعیف است.');
@@ -267,84 +582,3 @@ export async function createUserByAdmin(username: string, password: string, emai
   await db.users.add(user);
 }
 
-export async function registerUser(username: string, password: string, email: string, phone: string, q1: string, a1: string, q2: string, a2: string): Promise<void> {
-  const normalizedUsername = username.trim().toLowerCase();
-  if (!/^[a-z0-9._-]{3,40}$/.test(normalizedUsername)) throw new Error('نام کاربری نامعتبر است.');
-  if (!isValidPassword(password)) throw new Error('رمز عبور ضعیف است.');
-  
-  const existing = await db.users.where('username').equals(normalizedUsername).first();
-  if (existing) throw new Error('این نام کاربری قبلاً ثبت شده است.');
-  
-  const salt = randomSalt();
-  const passwordHash = await derivePasswordHash(password, salt);
-  const securityAnswer1Hash = await derivePasswordHash(a1.trim().toLowerCase(), salt);
-  const securityAnswer2Hash = await derivePasswordHash(a2.trim().toLowerCase(), salt);
-  
-  const user: AuthUser = {
-    username: normalizedUsername,
-    passwordHash,
-    salt,
-    role: 'pending',
-    securityQuestion1: q1,
-    securityAnswer1Hash,
-    securityQuestion2: q2,
-    securityAnswer2Hash,
-    email: email.trim().toLowerCase(),
-    phone: phone.trim(),
-    createdAt: Date.now()
-  };
-  await db.users.add(user);
-}
-
-export async function getUserSecurityQuestions(username: string) {
-  const normalizedUsername = username.trim().toLowerCase();
-  const { data: user } = await axios.post('/api/users/login-fetch', { username: normalizedUsername });
-  if (!user || !user.securityQuestion1 || !user.securityQuestion2) {
-    throw new Error('نام کاربری یافت نشد یا سوالات امنیتی تنظیم نشده‌اند.');
-  }
-  return { q1: user.securityQuestion1, q2: user.securityQuestion2 };
-}
-
-export async function recoverUsername(emailOrPhone: string): Promise<string[]> {
-  const query = emailOrPhone.trim().toLowerCase();
-  const allUsers = await db.users.toArray();
-  const matches = allUsers.filter(u => u.email === query || u.phone === query).map(u => u.username);
-  if (matches.length === 0) throw new Error('حسابی با این مشخصات یافت نشد.');
-  return matches;
-}
-export async function changePassword(userId: number, currentPassword: string, newPassword: string): Promise<void> {
-  const user = await db.users.get(userId);
-  if (!user) throw new Error('کاربر یافت نشد.');
-  
-  const currentHash = await derivePasswordHash(currentPassword, user.salt);
-  if (!constantTimeEqual(currentHash, user.passwordHash)) {
-    throw new Error('رمز عبور فعلی نادرست است.');
-  }
-  
-  if (!isValidPassword(newPassword)) throw new Error('رمز عبور جدید ضعیف است.');
-  const newPasswordHash = await derivePasswordHash(newPassword, user.salt);
-  
-  await db.users.update(userId, {
-    passwordHash: newPasswordHash,
-  });
-}
-
-export async function recoverPassword(username: string, a1: string, a2: string, newPassword: string): Promise<void> {
-  const normalizedUsername = username.trim().toLowerCase();
-  const { data: user } = await axios.post('/api/users/login-fetch', { username: normalizedUsername });
-  if (!user || !user.securityAnswer1Hash || !user.securityAnswer2Hash) {
-    throw new Error('اطلاعات نامعتبر است.');
-  }
-  
-  const testHash1 = await derivePasswordHash(a1.trim().toLowerCase(), user.salt);
-  const testHash2 = await derivePasswordHash(a2.trim().toLowerCase(), user.salt);
-  
-  if (!constantTimeEqual(testHash1, user.securityAnswer1Hash) || !constantTimeEqual(testHash2, user.securityAnswer2Hash)) {
-    throw new Error('پاسخ‌های امنیتی نادرست است.');
-  }
-  
-  if (!isValidPassword(newPassword)) throw new Error('رمز عبور جدید ضعیف است.');
-  
-  const newPasswordHash = await derivePasswordHash(newPassword, user.salt);
-  await db.users.update(user.id!, { passwordHash: newPasswordHash });
-}

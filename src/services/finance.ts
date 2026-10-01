@@ -1,5 +1,11 @@
 import type { Contract, PaymentMethod, Settings } from '../types';
 
+export const DEFAULT_VAT_RATE = 10;
+export const DEFAULT_COMMISSION_RATE = 1;
+export const DEFAULT_RENT_DEPOSIT_RATE = 0.03; // 3% تبدیل ودیعه به اجاره
+export const DEFAULT_RENT_COMMISSION_PERCENT = 25; // 25% اجاره ماهانه
+export const DEFAULT_PARTY1_SHARE_PERCENT = 50;
+
 export interface CommissionResult {
   baseAmount: number;
   commission: number;
