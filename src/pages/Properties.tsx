@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useEffect } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import axios from 'axios';
 import * as XLSX from 'xlsx';
@@ -7,15 +7,24 @@ import { PropertyMediaGallery } from '../components/PropertyMediaGallery';
 import {
   Building2, Save, X, MapPin, Home, Banknote, Ruler,
   Car, Hash, FileText, CheckSquare, Plus, Search, Pencil, Trash2, Filter, ImagePlus,
-  Bot, RotateCcw, Check, Sparkles, Send, Users, FileSpreadsheet, Download, Infinity as InfinityIcon
+  Bot, RotateCcw, Check, Sparkles, Send, Users, FileSpreadsheet, Download, Infinity as InfinityIcon,
+  LayoutGrid, ShieldCheck, Share2, UserCheck, AlertTriangle, Eye
 } from 'lucide-react';
 import { db, useLiveQuery } from '../db/db';
 import type {
-  Property, PropertyType, TransactionType, PropertyStatus, PropertyFeature, Customer
+  Property, PropertyType, TransactionType, PropertyStatus, PropertyFeature, Customer, AgentProfile
 } from '../types';
 import { SendPropertyToCustomerModal } from '../components/SendPropertyToCustomerModal';
 import { SendPropertyToChannelModal } from '../components/SendPropertyToChannelModal';
+import { AutoPropertyBroadcastModal } from '../components/AutoPropertyBroadcastModal';
+import { InstagramPropertyPublisherModal } from '../components/InstagramPropertyPublisherModal';
 import { ExcelPropertyImportModal } from '../components/ExcelPropertyImportModal';
+import { DuplicatePropertyAlertModal } from '../components/DuplicatePropertyAlertModal';
+import { PropertyVisibilitySettingsModal } from '../components/PropertyVisibilitySettingsModal';
+import { PropertyLocationPicker } from '../components/PropertyLocationPicker';
+import { VoiceSpeechToTextButton } from '../components/VoiceSpeechToTextButton';
+import { checkDuplicateProperty, type DuplicateDetectionResult } from '../utils/propertyDuplicateChecker';
+import { getActiveUser, setActiveUser, ensureDefaultAgents, type ActiveUserState } from '../utils/activeUserManager';
 
 const DOCUMENT_TYPES = [
   'تک‌برگ',
@@ -29,11 +38,14 @@ const DOCUMENT_TYPES = [
 ];
 
 const PROPERTY_TYPES: { value: PropertyType; label: string }[] = [
-  { value: 'apartment', label: 'آپارتمان' },
+  { value: 'apartment', label: 'آپارتمان / واحد' },
   { value: 'villa', label: 'ویلا / خانه ویلایی' },
   { value: 'shop', label: 'مغازه / تجاری' },
-  { value: 'land', label: 'زمین' },
+  { value: 'commercial', label: 'تجاری / پاساژ' },
+  { value: 'land', label: 'زمین / کلنگی' },
   { value: 'office', label: 'دفتر کار / اداری' },
+  { value: 'workshop', label: 'کارگاه' },
+  { value: 'factory', label: 'کارخانه / صنعتی' },
   { value: 'warehouse', label: 'انبار / سوله' },
   { value: 'other', label: 'سایر' },
 ];
@@ -89,11 +101,32 @@ const emptyForm: Property = {
   totalFloors: undefined,
   yearBuilt: undefined,
   parkingSpaces: 0,
+  neighborhood: '',
   address: '',
+  latitude: undefined,
+  longitude: undefined,
+  locationArea: '',
+  postalCode: '',
+  registeredByAgentId: '',
+  registeredByAgentName: '',
+  registeredByAgentPhone: '',
+  isSharedOnBoard: true,
+  publicVisibilitySettings: {
+    showPrice: true,
+    showExactAddress: false,
+    showMapLocation: true,
+    showPhotos: true,
+    showFeatures: true,
+    showAgentContact: true,
+  },
   features: [],
   description: '',
   notes: '',
   ownerId: undefined,
+  ownerName: '',
+  ownerPhone: '',
+  residentName: '',
+  residentPhone: '',
   createdAt: Date.now(),
 };
 
@@ -142,8 +175,25 @@ export default function Properties() {
   const [primaryThumbs, setPrimaryThumbs] = useState<Record<number, string>>({});
   const [shareModalProperty, setShareModalProperty] = useState<Property | null>(null);
   const [channelModalProperty, setChannelModalProperty] = useState<Property | null>(null);
+  const [broadcastModalProperty, setBroadcastModalProperty] = useState<Property | null>(null);
+  const [instagramModalProperty, setInstagramModalProperty] = useState<Property | null>(null);
   const [isExcelModalOpen, setIsExcelModalOpen] = useState(false);
+  const [visibilityModalProperty, setVisibilityModalProperty] = useState<Property | null>(null);
   const settings = useLiveQuery(() => db.settings.get(1));
+
+  // Active User / Agent State (Requirement 5)
+  const [activeUser, setActiveUserState] = useState<ActiveUserState>(getActiveUser());
+  const [isSwitchUserModalOpen, setIsSwitchUserModalOpen] = useState(false);
+  const [agentsList, setAgentsList] = useState<AgentProfile[]>([]);
+
+  useEffect(() => {
+    ensureDefaultAgents().then((list) => setAgentsList(list));
+    const handler = (e: any) => {
+      setActiveUserState(e.detail || getActiveUser());
+    };
+    window.addEventListener('active_user_changed', handler);
+    return () => window.removeEventListener('active_user_changed', handler);
+  }, []);
 
   // تمام فیلترهای تکمیلی پارامترهای ملک ثبتی
   const [minYearBuilt, setMinYearBuilt] = useState('');
@@ -277,8 +327,15 @@ export default function Properties() {
 
         // Agent filter
         if (agentFilter) {
-          const ag = ((p as any).agentName || (p as any).agent || '').toLowerCase();
+          const ag = ((p as any).agentName || (p as any).agent || p.registeredByAgentName || '').toLowerCase();
           if (!ag.includes(agentFilter.toLowerCase())) return false;
+        }
+
+        // Role-based Agent isolation (Requirement 5: هر مباشر به مجموعه ملک‌هایی که توسط خود ثبت نموده دسترسی دارد و مدیریت به همه)
+        if (activeUser.role === 'agent' && activeUser.agentId) {
+          if (p.registeredByAgentId && p.registeredByAgentId !== activeUser.agentId) {
+            return false;
+          }
         }
 
         if (!query) return true;
@@ -317,13 +374,20 @@ export default function Properties() {
       <PropertyForm
         editId={editId ? Number(editId) : undefined}
         customers={customers}
+        allProperties={properties as any}
+        activeUser={activeUser}
+        agentsList={agentsList}
+        onViewExisting={(id) => {
+          openEdit(id);
+        }}
         onClose={closeForm}
         onSaved={async (id, sendToChannel) => {
           closeForm();
-          if (sendToChannel) {
-            const saved = await db.properties.get(id);
-            if (saved) {
-              setChannelModalProperty(saved);
+          const saved = await db.properties.get(id);
+          if (saved) {
+            // Requirement 6: امکان ارسال اتوماتیک ملک در گروه‌ها و کانال‌هایی که بات عضو است
+            if (sendToChannel || settings?.autoBroadcastOnCreate) {
+              setBroadcastModalProperty(saved);
             }
           }
         }}
@@ -333,6 +397,71 @@ export default function Properties() {
 
   return (
     <div className="space-y-5" dir="rtl">
+      {/* زیرمجموعه ناوبری املاک و فایل‌ها */}
+      <div className="flex items-center gap-2 bg-white p-2 rounded-2xl border border-slate-200/80 shadow-2xs overflow-x-auto">
+        <Link
+          to="/properties"
+          className="px-4 py-2 rounded-xl text-xs font-bold bg-sky-700 text-white shadow-xs flex items-center gap-2 shrink-0"
+        >
+          <Building2 size={15} />
+          <span>بانک و فهرست املاک و فایل‌ها</span>
+        </Link>
+        <Link
+          to="/board"
+          className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-50 text-amber-900 hover:bg-amber-100 border border-amber-200 shadow-2xs flex items-center gap-2 transition-all shrink-0"
+        >
+          <LayoutGrid size={15} className="text-amber-600" />
+          <span>تابلوی اعلانات املاک (واحد، زمین، تجاری، مغازه، کارخانه، کارگاه، انبار)</span>
+          <span className="text-[10px] bg-amber-200 text-amber-900 px-2 py-0.5 rounded-full font-bold">منوی تابلو</span>
+        </Link>
+        <Link
+          to="/smart-matching"
+          className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-50 text-slate-700 hover:text-purple-700 hover:bg-purple-50 border border-slate-200 shadow-2xs flex items-center gap-2 transition-all shrink-0"
+        >
+          <Sparkles size={15} className="text-purple-600" />
+          <span>تطبیق هوشمند املاک با متقاضیان</span>
+          <span className="text-[10px] bg-purple-100 text-purple-800 px-2 py-0.5 rounded-full font-bold">هوش مصنوعی</span>
+        </Link>
+      </div>
+
+      {/* نوار وضعیت دسترسی نقش مباشر / مدیریت (Requirement 5) */}
+      <div className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row items-center justify-between gap-3 shadow-2xs ${
+        activeUser.role === 'agent'
+          ? 'bg-sky-50/80 border-sky-200 text-sky-950'
+          : 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
+      }`}>
+        <div className="flex items-center gap-3">
+          <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold text-white shadow-xs shrink-0 ${
+            activeUser.role === 'agent' ? 'bg-sky-600' : 'bg-emerald-600'
+          }`}>
+            {activeUser.role === 'agent' ? <UserCheck size={20} /> : '👑'}
+          </div>
+          <div>
+            <div className="text-xs font-bold flex items-center gap-2">
+              <span>سطح دسترسی فعال: </span>
+              {activeUser.role === 'manager' ? (
+                <strong className="text-emerald-700 font-black">مدیریت نرم‌افزار (دسترسی به تمامی ملک‌ها)</strong>
+              ) : (
+                <strong className="text-sky-700 font-black">مباشر: {activeUser.agentName} (فقط ملک‌های ثبت‌شده توسط خود)</strong>
+              )}
+            </div>
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              {activeUser.role === 'manager'
+                ? 'شما به عنوان مدیر، به کلیه فایل‌های ثبت شده توسط همه مباشران و فایل‌های عمومی آژانس دسترسی دارید.'
+                : `بر اساس الزامات امنیتی، فقط ملک‌هایی که توسط شما (${activeUser.agentName}) ثبت شده نمایش داده می‌شود.`}
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setIsSwitchUserModalOpen(true)}
+          className="px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-bold transition shadow-2xs shrink-0 cursor-pointer flex items-center gap-1.5"
+        >
+          <span>🔄 تغییر نقش / تعویض مباشر</span>
+        </button>
+      </div>
+
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="w-12 h-12 rounded-2xl bg-sky-100 text-sky-700 flex items-center justify-center shadow-xs">
@@ -757,29 +886,53 @@ export default function Properties() {
                   )}
                 </div>
               </div>
-              <div className="px-4 py-3 border-t border-slate-100 flex items-center gap-1.5 bg-slate-50/50">
+              <div className="px-4 py-3 border-t border-slate-100 flex flex-wrap items-center gap-1.5 bg-slate-50/50">
+                {/* Requirement 7: دکمه انتشار در اینستاگرام (پست، استوری، ریلز) */}
+                <button
+                  type="button"
+                  onClick={() => setInstagramModalProperty(p)}
+                  className="inline-flex items-center justify-center gap-1 py-1.5 px-2.5 rounded-lg text-xs font-bold text-white bg-gradient-to-r from-rose-600 to-purple-600 hover:from-rose-700 hover:to-purple-700 shadow-2xs transition cursor-pointer"
+                  title="تولید محتوا و ارسال به اینستاگرام (پست ۱:۱، بنر استوری ۹:۱۶ و سناریوی ریلز)"
+                >
+                  <span>📸 اینستاگرام</span>
+                </button>
+
+                {/* Requirement 6: دکمه ارسال به کانال‌ها و گروه‌های بات با تصویر، مشخصات کامل، متن AI بدون اطلاعات مالک */}
+                <button
+                  type="button"
+                  onClick={() => setBroadcastModalProperty(p)}
+                  className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs font-bold text-white bg-sky-600 hover:bg-sky-700 shadow-2xs transition cursor-pointer"
+                  title="ارسال اتوماتیک این ملک به کانال‌ها و گروه‌های بات (تلگرام، بله، روبیکا) با تصویر و متن هوش مصنوعی بدون اطلاعات مالک"
+                >
+                  <Send size={13} />
+                  <span>کانال‌ها و گروه‌ها</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => setShareModalProperty(p)}
-                  className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 shadow-xs transition"
+                  className="inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 shadow-2xs transition cursor-pointer"
                   title="ارسال مشخصات این ملک به مشتریان از طریق ربات‌های بله، تلگرام، روبیکا یا پیامک"
                 >
-                  <Bot size={13} />
-                  <span>ارسال به مشتری</span>
+                  <Bot size={13} className="text-purple-600" />
+                  <span>به مشتری</span>
                 </button>
+
+                {/* Requirement 6: تنظیمات سطح نمایش برای دیگران و اشتراک در تابلو */}
                 <button
                   type="button"
-                  onClick={() => setChannelModalProperty(p)}
-                  className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs font-bold text-white bg-sky-600 hover:bg-sky-700 shadow-xs transition"
-                  title="ارسال این ملک به کانال‌ها و گروه‌هایی که بات در آنها عضو است (بله، تلگرام، روبیکا)"
+                  onClick={() => setVisibilityModalProperty(p)}
+                  className="inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs font-bold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 transition cursor-pointer"
+                  title="تنظیمات سطح نمایش اطلاعات برای دیگران و اشتراک‌گذاری در تابلو"
                 >
-                  <Send size={13} />
-                  <span>ارسال به کانال/گروه</span>
+                  <ShieldCheck size={13} className="text-amber-600" />
+                  <span>سطح نمایش</span>
                 </button>
-                <button onClick={() => openEdit(p.id!)} className="inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 transition">
+
+                <button onClick={() => openEdit(p.id!)} className="inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 transition cursor-pointer">
                   <Pencil size={13} /> ویرایش
                 </button>
-                <button onClick={() => handleDelete(p)} className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs text-rose-600 hover:bg-rose-50 transition" title="حذف">
+                <button onClick={() => handleDelete(p)} className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs text-rose-600 hover:bg-rose-50 transition cursor-pointer" title="حذف">
                   <Trash2 size={13} />
                 </button>
               </div>
@@ -795,7 +948,7 @@ export default function Properties() {
         property={shareModalProperty}
       />
 
-      {/* Modal for sending property to channels and groups where bots are members */}
+      {/* Modal for sending property to channels and groups where bots are members (Legacy/Specific) */}
       <SendPropertyToChannelModal
         isOpen={Boolean(channelModalProperty)}
         onClose={() => setChannelModalProperty(null)}
@@ -803,11 +956,148 @@ export default function Properties() {
         settings={settings}
       />
 
+      {/* Requirement 6: Modal for automated property broadcast to channels and groups with image, AI text & full specs */}
+      <AutoPropertyBroadcastModal
+        isOpen={Boolean(broadcastModalProperty)}
+        onClose={() => setBroadcastModalProperty(null)}
+        property={broadcastModalProperty}
+        onOpenInstagramModal={(prop) => setInstagramModalProperty(prop)}
+      />
+
+      {/* Requirement 7: Modal for publishing property to Instagram as Post, Story, or Reels */}
+      <InstagramPropertyPublisherModal
+        isOpen={Boolean(instagramModalProperty)}
+        onClose={() => setInstagramModalProperty(null)}
+        property={instagramModalProperty}
+      />
+
       {/* Modal for importing properties from Excel */}
       <ExcelPropertyImportModal
         isOpen={isExcelModalOpen}
         onClose={() => setIsExcelModalOpen(false)}
       />
+
+      {/* Requirement 6: Modal for configuring public visibility settings */}
+      <PropertyVisibilitySettingsModal
+        isOpen={Boolean(visibilityModalProperty)}
+        onClose={() => setVisibilityModalProperty(null)}
+        property={visibilityModalProperty}
+      />
+
+      {/* Switch Active User / Role Modal (Requirement 5) */}
+      {isSwitchUserModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in" dir="rtl">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full border border-slate-200 overflow-hidden flex flex-col">
+            <div className="bg-gradient-to-r from-slate-900 to-sky-950 p-4 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <UserCheck size={20} className="text-amber-400" />
+                <h3 className="font-bold text-sm">انتخاب نقش و کاربر فعال سیستم</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsSwitchUserModalOpen(false)}
+                className="p-1 rounded-lg text-white/80 hover:text-white hover:bg-white/10"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-xs">
+              <p className="text-slate-500">
+                بر اساس نیازمندی سیستم: هر مباشر فقط به املاک ثبت‌شده توسط خود دسترسی دارد و مدیریت قابلیت مشاهده تمامی ملک‌ها را داراست.
+              </p>
+
+              {/* Manager Option */}
+              <div
+                onClick={() => {
+                  const state: ActiveUserState = { role: 'manager', agentName: 'مدیریت سامانه' };
+                  setActiveUser(state);
+                  setActiveUserState(state);
+                  setIsSwitchUserModalOpen(false);
+                  toast.success('دسترسی به مدیریت کل تغییر یافت (مشاهده تمامی املاک)');
+                }}
+                className={`p-3.5 rounded-2xl border-2 transition cursor-pointer flex items-center justify-between ${
+                  activeUser.role === 'manager'
+                    ? 'bg-emerald-50/70 border-emerald-500 shadow-xs'
+                    : 'bg-white border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-bold shadow-xs">
+                    👑
+                  </div>
+                  <div>
+                    <div className="font-black text-slate-800 text-sm">مدیریت سامانه نرم‌افزار</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      دسترسی کامل و مشاهده تمام ملک‌ها و فایل‌های آژانس
+                    </div>
+                  </div>
+                </div>
+                {activeUser.role === 'manager' && (
+                  <Check size={18} className="text-emerald-600 font-bold" />
+                )}
+              </div>
+
+              <div className="text-[11px] font-bold text-slate-400 pt-1">
+                یا انتخاب مباشر جهت بررسی دسترسی اختصاصی به ملک‌های خود:
+              </div>
+
+              {/* Agents List */}
+              <div className="space-y-2 max-h-56 overflow-y-auto">
+                {agentsList.map((agent) => {
+                  const isCur = activeUser.role === 'agent' && activeUser.agentId === agent.id;
+                  return (
+                    <div
+                      key={agent.id}
+                      onClick={() => {
+                        const state: ActiveUserState = {
+                          role: 'agent',
+                          agentId: agent.id,
+                          agentName: agent.fullName,
+                          agentPhone: agent.phone,
+                        };
+                        setActiveUser(state);
+                        setActiveUserState(state);
+                        setIsSwitchUserModalOpen(false);
+                        toast.success(`دسترسی به مباشر: «${agent.fullName}» تغییر یافت (فقط املاک ثبت‌شده خود)`);
+                      }}
+                      className={`p-3 rounded-xl border transition cursor-pointer flex items-center justify-between ${
+                        isCur
+                          ? 'bg-sky-50 border-sky-500 shadow-xs'
+                          : 'bg-white border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-8 h-8 rounded-lg bg-sky-100 text-sky-800 flex items-center justify-center font-bold text-xs">
+                          <UserCheck size={15} />
+                        </div>
+                        <div>
+                          <div className="font-bold text-slate-800">{agent.fullName}</div>
+                          <div className="text-[10px] text-slate-500">
+                            مباشر املاک · تلفن: {agent.phone}
+                          </div>
+                        </div>
+                      </div>
+                      {isCur && <Check size={16} className="text-sky-600 font-bold" />}
+                    </div>
+                  );
+                })}
+              </div>
+
+            </div>
+
+            <div className="p-3 bg-slate-50 border-t border-slate-200 text-left">
+              <button
+                type="button"
+                onClick={() => setIsSwitchUserModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-slate-600 font-bold text-xs hover:bg-slate-100"
+              >
+                انصراف
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <style>{`
         .input { width: 100%; padding: 0.55rem 0.75rem; border: 1px solid #e2e8f0; border-radius: 0.5rem; background: white; font-size: 0.9rem; outline: none; }
@@ -837,11 +1127,19 @@ function StatusBadge({ status }: { status?: PropertyStatus }) {
 function PropertyForm({
   editId,
   customers,
+  allProperties,
+  activeUser,
+  agentsList,
+  onViewExisting,
   onClose,
   onSaved,
 }: {
   editId?: number;
   customers: Customer[];
+  allProperties: Property[];
+  activeUser: ActiveUserState;
+  agentsList: AgentProfile[];
+  onViewExisting: (id: number) => void;
   onClose: () => void;
   onSaved: (id: number, sendToChannel?: boolean) => void;
 }) {
@@ -850,8 +1148,35 @@ function PropertyForm({
   const [loading, setLoading] = useState(!!editId);
   const [sendToChannelAfterSave, setSendToChannelAfterSave] = useState(false);
 
+  // Duplicate Property Alert Modal state (Requirement: جلوگیری از ثبت ملک تکراری)
+  const [duplicateAlert, setDuplicateAlert] = useState<{
+    isOpen: boolean;
+    matchedProperty: Property | null;
+    reasons: string[];
+    pendingPayload?: Property;
+  } | null>(null);
+
   useEffect(() => {
-    if (!editId) return;
+    if (!editId) {
+      // Auto-assign active agent if registering new property
+      if (activeUser.role === 'agent' && activeUser.agentId) {
+        setForm((prev) => ({
+          ...prev,
+          registeredByAgentId: activeUser.agentId,
+          registeredByAgentName: activeUser.agentName,
+          registeredByAgentPhone: activeUser.agentPhone,
+        }));
+      } else if (activeUser.role === 'manager') {
+        setForm((prev) => ({
+          ...prev,
+          registeredByAgentId: 'manager',
+          registeredByAgentName: 'مدیریت سامانه',
+          registeredByAgentPhone: '',
+        }));
+      }
+      return;
+    }
+
     setLoading(true);
     db.properties.get(editId)
       .then((p) => {
@@ -860,7 +1185,7 @@ function PropertyForm({
       })
       .catch(() => toast.error('خطا در بارگذاری ملک'))
       .finally(() => setLoading(false));
-  }, [editId]);
+  }, [editId, activeUser]);
 
   const update = <K extends keyof Property>(key: K, value: Property[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -874,21 +1199,23 @@ function PropertyForm({
     update('features', next);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!form.code.trim()) return toast.error('کد ملک الزامی است');
-    if (!form.title.trim()) return toast.error('عنوان ملک الزامی است');
-
+  const savePayload = async (payload: Property, bypassDuplicateCheck = false) => {
     setSaving(true);
     try {
-      const payload: Property = {
-        ...form,
-        code: form.code.trim(),
-        title: form.title.trim(),
-        updatedAt: Date.now(),
-        createdAt: form.createdAt || Date.now(),
-        listedAt: form.listedAt || Date.now(),
-      };
+      if (!bypassDuplicateCheck) {
+        // Requirement: جلوگیری از ثبت ملک تکراری بر اساس شناسه ملک، موقعیت مکانی، تلفن مالک و تلفن ساکن
+        const dupCheck = checkDuplicateProperty(payload, allProperties, form.id);
+        if (dupCheck.isDuplicate && dupCheck.matchedProperty) {
+          setSaving(false);
+          setDuplicateAlert({
+            isOpen: true,
+            matchedProperty: dupCheck.matchedProperty,
+            reasons: dupCheck.reasons,
+            pendingPayload: payload,
+          });
+          return;
+        }
+      }
 
       let savedId: number;
       if (form.id) {
@@ -922,6 +1249,25 @@ function PropertyForm({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.code.trim()) return toast.error('کد ملک الزامی است');
+    if (!form.title.trim()) return toast.error('عنوان ملک الزامی است');
+
+    const payload: Property = {
+      ...form,
+      code: form.code.trim(),
+      title: form.title.trim(),
+      updatedAt: Date.now(),
+      createdAt: form.createdAt || Date.now(),
+      listedAt: form.listedAt || Date.now(),
+      isSharedOnBoard: form.isSharedOnBoard !== false,
+      boardSharedAt: form.isSharedOnBoard !== false ? (form.boardSharedAt || Date.now()) : undefined,
+    };
+
+    await savePayload(payload, false);
   };
 
   if (loading) {
@@ -966,12 +1312,24 @@ function PropertyForm({
       </div>
 
       <form id="property-form" onSubmit={handleSubmit} className="space-y-6">
-        <Section title="اطلاعات اصلی" icon={<Home size={18} />}>
+        <Section title="اطلاعات اصلی و شناسه ملک" icon={<Home size={18} />}>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            <Field label="کد ملک" required>
-              <div className="relative">
-                <Hash size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input className="input pr-9" value={form.code} onChange={(e) => update('code', e.target.value)} required />
+            <Field label="شناسه و کد ملک" required>
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1">
+                  <Hash size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input className="input pr-9 font-mono font-bold" value={form.code} onChange={(e) => update('code', e.target.value)} required />
+                </div>
+                {!isEdit && (
+                  <button
+                    type="button"
+                    onClick={() => update('code', generatePropertyCode())}
+                    className="px-2.5 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition shrink-0"
+                    title="تولید شناسه جدید تصادفی"
+                  >
+                    <RotateCcw size={14} />
+                  </button>
+                )}
               </div>
             </Field>
             <Field label="عنوان ملک" required className="md:col-span-2">
@@ -1046,24 +1404,66 @@ function PropertyForm({
           </div>
         </Section>
 
-        <Section title="موقعیت" icon={<MapPin size={18} />}>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-3">
-            <Field label="محله / محدوده / منطقه">
-              <input
-                type="text"
-                className="input"
-                value={form.neighborhood || ''}
-                onChange={(e) => update('neighborhood', e.target.value)}
-                placeholder="مثال: نیاوران، سجاد، الهیه، گلسار..."
-              />
-            </Field>
+        {/* موقعیت مکانی و مختصات جغرافیایی (Requirement: ثبت موقعیت مکانی و استفاده برای جلوگیری از ثبت تکراری) */}
+        <Section title="موقعیت مکانی و مختصات جغرافیایی" icon={<MapPin size={18} />}>
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <Field label="محله / محدوده / منطقه">
+                <input
+                  type="text"
+                  className="input"
+                  value={form.neighborhood || ''}
+                  onChange={(e) => update('neighborhood', e.target.value)}
+                  placeholder="مثال: نیاوران، سجاد، الهیه، گلسار..."
+                />
+              </Field>
+              <Field label="آدرس کامل">
+                <input
+                  type="text"
+                  className="input"
+                  value={form.address || ''}
+                  onChange={(e) => update('address', e.target.value)}
+                  placeholder="خیابان، کوچه، پلاک، واحد..."
+                />
+              </Field>
+            </div>
+
+            {/* Interactive Location and GPS Picker */}
+            <PropertyLocationPicker
+              latitude={form.latitude}
+              longitude={form.longitude}
+              locationArea={form.locationArea}
+              postalCode={form.postalCode}
+              onChange={(loc) => {
+                setForm((prev) => ({
+                  ...prev,
+                  latitude: loc.latitude,
+                  longitude: loc.longitude,
+                  locationArea: loc.locationArea,
+                  postalCode: loc.postalCode,
+                }));
+              }}
+            />
           </div>
-          <Field label="آدرس کامل">
-            <textarea className="input min-h-[80px]" value={form.address || ''} onChange={(e) => update('address', e.target.value)} placeholder="خیابان، کوچه، پلاک، واحد..." />
-          </Field>
         </Section>
 
-        <Section title="امکانات" icon={<CheckSquare size={18} />}>
+        <Section 
+          title="امکانات و ویژگی‌های ملک" 
+          icon={<CheckSquare size={18} />}
+          action={
+            <VoiceSpeechToTextButton
+              mode="features"
+              buttonLabel="دیکته صوتی امکانات (مثلاً: پارکینگ، آسانسور...)"
+              onTranscript={() => {}}
+              onFeaturesRecognized={(feats) => {
+                setForm((prev) => ({
+                  ...prev,
+                  features: Array.from(new Set([...(prev.features || []), ...feats]))
+                }));
+              }}
+            />
+          }
+        >
           <div className="flex flex-wrap gap-2">
             {FEATURE_OPTIONS.map((f) => {
               const active = ((form.features || []) as string[]).includes(f.value);
@@ -1095,63 +1495,353 @@ function PropertyForm({
           </div>
         )}
 
-        <Section title="مالک و توضیحات" icon={<FileText size={18} />}>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <Field label="انتخاب مالک از لیست مشتریان">
-              <select
-                className="input"
-                value={form.ownerId ?? ''}
-                onChange={(e) => {
-                  const val = e.target.value ? Number(e.target.value) : undefined;
-                  const c = customers.find(item => item.id === val);
-                  setForm(prev => ({
-                    ...prev,
-                    ownerId: val,
-                    ownerName: c ? c.fullName : prev.ownerName,
-                    ownerPhone: c ? (c.phone || '') : prev.ownerPhone,
-                  }));
-                }}
-              >
-                <option value="">— انتخاب کنید —</option>
-                {customers.map((c) => (
-                  <option key={c.id} value={c.id}>{c.fullName}{c.phone ? ` (${c.phone})` : ''}</option>
-                ))}
-              </select>
-            </Field>
-            <div className="grid grid-cols-2 gap-2">
-              <Field label="نام مالک">
-                <input
-                  type="text"
-                  className="input"
-                  value={form.ownerName || ''}
-                  onChange={(e) => update('ownerName', e.target.value)}
-                  placeholder="نام مالک..."
+        {/* مالک، ساکن و اطلاعات مباشر ثبت‌کننده (Requirement: تلفن مالک و ساکن برای جلوگیری از ثبت تکراری و ثبت مباشر) */}
+        <Section title="اطلاعات مالک، شخص ساکن و مباشر ثبت‌کننده" icon={<FileText size={18} />}>
+          <div className="space-y-4">
+            
+            {/* مالک */}
+            <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
+              <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                <Users size={15} className="text-indigo-600" />
+                <span>مشخصات مالک (جهت ارتباط و جلوگیری از ثبت تکراری):</span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <Field label="انتخاب از مشتریان">
+                  <select
+                    className="input text-xs"
+                    value={form.ownerId ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value ? Number(e.target.value) : undefined;
+                      const c = customers.find((item) => item.id === val);
+                      setForm((prev) => ({
+                        ...prev,
+                        ownerId: val,
+                        ownerName: c ? c.fullName : prev.ownerName,
+                        ownerPhone: c ? (c.phone || '') : prev.ownerPhone,
+                      }));
+                    }}
+                  >
+                    <option value="">— مشتری را انتخاب کنید —</option>
+                    {customers.map((c) => (
+                      <option key={c.id} value={c.id}>{c.fullName}{c.phone ? ` (${c.phone})` : ''}</option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="نام و نام خانوادگی مالک">
+                  <input
+                    type="text"
+                    className="input text-xs"
+                    value={form.ownerName || ''}
+                    onChange={(e) => update('ownerName', e.target.value)}
+                    placeholder="نام مالک..."
+                  />
+                </Field>
+                <Field label="شماره تلفن تماس مالک (پارامتر منع تکرار)">
+                  <input
+                    type="text"
+                    className="input font-mono text-xs"
+                    dir="ltr"
+                    value={form.ownerPhone || ''}
+                    onChange={(e) => update('ownerPhone', e.target.value)}
+                    placeholder="0912..."
+                  />
+                </Field>
+              </div>
+            </div>
+
+            {/* شخص ساکن */}
+            <div className="bg-purple-50/60 p-4 rounded-xl border border-purple-200 space-y-3">
+              <div className="text-xs font-bold text-purple-900 flex items-center gap-1.5">
+                <UserCheck size={15} className="text-purple-700" />
+                <span>مشخصات شخص ساکن / مستأجر فعلی (پارامتر کلیدی منع ثبت تکراری):</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field label="نام شخص ساکن">
+                  <input
+                    type="text"
+                    className="input text-xs"
+                    value={form.residentName || ''}
+                    onChange={(e) => update('residentName', e.target.value)}
+                    placeholder="نام ساکن یا مستأجر فعلی..."
+                  />
+                </Field>
+                <Field label="شماره تماس ساکن">
+                  <input
+                    type="text"
+                    className="input font-mono text-xs"
+                    dir="ltr"
+                    value={form.residentPhone || ''}
+                    onChange={(e) => update('residentPhone', e.target.value)}
+                    placeholder="09..."
+                  />
+                </Field>
+              </div>
+            </div>
+
+            {/* مباشر و مشاور ثبت‌کننده (Requirement 5) */}
+            <div className="bg-emerald-50/60 p-4 rounded-xl border border-emerald-200 space-y-3">
+              <div className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
+                <UserCheck size={15} className="text-emerald-700" />
+                <span>مباشر و مشاور ثبت‌کننده این ملک در سامانه:</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <Field label="انتخاب مباشر ثبت‌کننده">
+                  <select
+                    className="input text-xs"
+                    value={form.registeredByAgentId || ''}
+                    onChange={(e) => {
+                      const aId = e.target.value;
+                      if (aId === 'manager') {
+                        setForm((prev) => ({
+                          ...prev,
+                          registeredByAgentId: 'manager',
+                          registeredByAgentName: 'مدیریت سامانه',
+                          registeredByAgentPhone: '',
+                        }));
+                      } else {
+                        const ag = agentsList.find((a) => a.id === aId);
+                        if (ag) {
+                          setForm((prev) => ({
+                            ...prev,
+                            registeredByAgentId: ag.id,
+                            registeredByAgentName: ag.fullName,
+                            registeredByAgentPhone: ag.phone,
+                          }));
+                        }
+                      }
+                    }}
+                  >
+                    <option value="manager">👑 مدیریت سامانه نرم‌افزار</option>
+                    {agentsList.map((a) => (
+                      <option key={a.id} value={a.id}>👤 {a.fullName} ({a.phone})</option>
+                    ))}
+                  </select>
+                </Field>
+
+                <Field label="نام ثبت‌شده مباشر">
+                  <input
+                    type="text"
+                    className="input text-xs bg-slate-50"
+                    value={form.registeredByAgentName || ''}
+                    onChange={(e) => update('registeredByAgentName', e.target.value)}
+                  />
+                </Field>
+
+                <Field label="تلفن تماس مستقیم مباشر">
+                  <input
+                    type="text"
+                    className="input font-mono text-xs bg-slate-50"
+                    dir="ltr"
+                    value={form.registeredByAgentPhone || ''}
+                    onChange={(e) => update('registeredByAgentPhone', e.target.value)}
+                  />
+                </Field>
+              </div>
+            </div>
+
+            {/* توضیحات */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-medium text-slate-700">توضیحات عمومی ملک</label>
+                  <VoiceSpeechToTextButton
+                    mode="text"
+                    buttonLabel="🎙️ دیکته صوتی توضیحات"
+                    onTranscript={(spokenText) => {
+                      setForm((prev) => ({
+                        ...prev,
+                        description: prev.description ? `${prev.description} ${spokenText}` : spokenText
+                      }));
+                    }}
+                  />
+                </div>
+                <textarea 
+                  className="input min-h-[90px] text-xs leading-relaxed" 
+                  value={form.description || ''} 
+                  onChange={(e) => update('description', e.target.value)} 
+                  placeholder="توضیحات ملک را بنویسید یا با دکمه دیکته صوتی بگویید..."
                 />
-              </Field>
-              <Field label="شماره تماس مالک">
-                <input
-                  type="text"
-                  className="input font-mono"
-                  dir="ltr"
-                  value={form.ownerPhone || ''}
-                  onChange={(e) => update('ownerPhone', e.target.value)}
-                  placeholder="09..."
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-medium text-slate-700">یادداشت داخلی (فقط برای مشاور و غیرقابل نمایش در تابلو)</label>
+                  <VoiceSpeechToTextButton
+                    mode="text"
+                    buttonLabel="🎙️ دیکته صوتی یادداشت"
+                    onTranscript={(spokenText) => {
+                      setForm((prev) => ({
+                        ...prev,
+                        notes: prev.notes ? `${prev.notes} ${spokenText}` : spokenText
+                      }));
+                    }}
+                  />
+                </div>
+                <textarea 
+                  className="input min-h-[90px] text-xs leading-relaxed" 
+                  value={form.notes || ''} 
+                  onChange={(e) => update('notes', e.target.value)} 
+                  placeholder="یادداشت‌های محرمانه مشاور، هماهنگی‌های بازدید و..."
                 />
-              </Field>
+              </div>
             </div>
-            <div className="md:col-span-2">
-              <Field label="توضیحات">
-                <textarea className="input min-h-[100px]" value={form.description || ''} onChange={(e) => update('description', e.target.value)} />
-              </Field>
+
+          </div>
+        </Section>
+
+        {/* تنظیمات اشتراک‌گذاری در تابلو و سطح نمایش اطلاعات برای دیگران (Requirements 6 & 7) */}
+        <Section title="اشتراک‌گذاری در تابلو و تنظیم سطح نمایش اطلاعات" icon={<Share2 size={18} />}>
+          <div className="space-y-4">
+            
+            {/* Toggle isSharedOnBoard */}
+            <div className="bg-amber-50 border border-amber-200 p-4 rounded-2xl flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-200 text-amber-900 flex items-center justify-center font-bold">
+                  <LayoutGrid size={20} />
+                </div>
+                <div>
+                  <div className="font-bold text-xs text-slate-800">
+                    اشتراک‌گذاری در تابلوی اعلانات املاک (منوی تابلو)
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    امکان مشاهده و جستجوی این فایل توسط سایر مباشران، همکاران و متقاضیان در منوی تابلو
+                  </div>
+                </div>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.isSharedOnBoard !== false}
+                  onChange={(e) => update('isSharedOnBoard', e.target.checked)}
+                  className="sr-only peer"
+                />
+                <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-600"></div>
+              </label>
             </div>
-            <div className="md:col-span-2">
-              <Field label="یادداشت داخلی (فقط برای مشاور)">
-                <textarea className="input min-h-[80px]" value={form.notes || ''} onChange={(e) => update('notes', e.target.value)} />
-              </Field>
+
+            {/* Visibility checkboxes */}
+            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-2">
+              <div className="text-xs font-bold text-slate-700 mb-2 flex items-center gap-1.5">
+                <ShieldCheck size={16} className="text-sky-600" />
+                <span>مشخص کنید چه اطلاعاتی از این ملک برای دیگران در تابلو نمایش داده شود:</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 text-xs">
+                <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={form.publicVisibilitySettings?.showPrice !== false}
+                    onChange={(e) =>
+                      update('publicVisibilitySettings', {
+                        ...form.publicVisibilitySettings,
+                        showPrice: e.target.checked,
+                      })
+                    }
+                    className="rounded text-sky-600"
+                  />
+                  <span>نمایش قیمت و ارقام مالی دقیق</span>
+                </label>
+
+                <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.publicVisibilitySettings?.showExactAddress)}
+                    onChange={(e) =>
+                      update('publicVisibilitySettings', {
+                        ...form.publicVisibilitySettings,
+                        showExactAddress: e.target.checked,
+                      })
+                    }
+                    className="rounded text-sky-600"
+                  />
+                  <span>نمایش آدرس کامل (کوچه و پلاک)</span>
+                </label>
+
+                <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={form.publicVisibilitySettings?.showMapLocation !== false}
+                    onChange={(e) =>
+                      update('publicVisibilitySettings', {
+                        ...form.publicVisibilitySettings,
+                        showMapLocation: e.target.checked,
+                      })
+                    }
+                    className="rounded text-sky-600"
+                  />
+                  <span>نمایش موقعیت روی نقشه</span>
+                </label>
+
+                <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={form.publicVisibilitySettings?.showPhotos !== false}
+                    onChange={(e) =>
+                      update('publicVisibilitySettings', {
+                        ...form.publicVisibilitySettings,
+                        showPhotos: e.target.checked,
+                      })
+                    }
+                    className="rounded text-sky-600"
+                  />
+                  <span>نمایش تصاویر و آلبوم</span>
+                </label>
+
+                <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={form.publicVisibilitySettings?.showFeatures !== false}
+                    onChange={(e) =>
+                      update('publicVisibilitySettings', {
+                        ...form.publicVisibilitySettings,
+                        showFeatures: e.target.checked,
+                      })
+                    }
+                    className="rounded text-sky-600"
+                  />
+                  <span>نمایش لیست امکانات</span>
+                </label>
+
+                <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={form.publicVisibilitySettings?.showAgentContact !== false}
+                    onChange={(e) =>
+                      update('publicVisibilitySettings', {
+                        ...form.publicVisibilitySettings,
+                        showAgentContact: e.target.checked,
+                      })
+                    }
+                    className="rounded text-sky-600"
+                  />
+                  <span>نمایش تماس و نام مباشر</span>
+                </label>
+              </div>
             </div>
+
           </div>
         </Section>
       </form>
+
+      {/* Duplicate Property Alert Modal (Requirement: نمایش کادر خطا با مشخصات، کد، شخص و لینک ملک و شخص ثبت کننده) */}
+      <DuplicatePropertyAlertModal
+        isOpen={Boolean(duplicateAlert?.isOpen)}
+        onClose={() => setDuplicateAlert(null)}
+        matchedProperty={duplicateAlert?.matchedProperty || null}
+        reasons={duplicateAlert?.reasons || []}
+        onViewExisting={(existingId) => {
+          setDuplicateAlert(null);
+          onViewExisting(existingId);
+        }}
+        canForceSubmit={activeUser.role === 'manager'}
+        onForceSubmit={async () => {
+          if (duplicateAlert?.pendingPayload) {
+            const p = duplicateAlert.pendingPayload;
+            setDuplicateAlert(null);
+            await savePayload(p, true);
+          }
+        }}
+      />
 
       <style>{`
         .input { width: 100%; padding: 0.55rem 0.75rem; border: 1px solid #e2e8f0; border-radius: 0.5rem; background: white; font-size: 0.9rem; outline: none; }
@@ -1161,12 +1851,15 @@ function PropertyForm({
   );
 }
 
-function Section({ title, icon, children }: { title: string; icon: React.ReactNode; children: React.ReactNode }) {
+function Section({ title, icon, action, children }: { title: string; icon: React.ReactNode; action?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-      <div className="px-5 py-3 border-b border-slate-100 flex items-center gap-2 bg-slate-50/80">
-        <span className="text-emerald-600">{icon}</span>
-        <h2 className="font-bold text-slate-700 text-sm">{title}</h2>
+      <div className="px-5 py-3 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/80">
+        <div className="flex items-center gap-2">
+          <span className="text-emerald-600">{icon}</span>
+          <h2 className="font-bold text-slate-700 text-sm">{title}</h2>
+        </div>
+        {action && <div>{action}</div>}
       </div>
       <div className="p-5">{children}</div>
     </section>

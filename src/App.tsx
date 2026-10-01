@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect } from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from './db/db';
@@ -19,6 +19,7 @@ import Accounting from './pages/Accounting';
 import Agents from './pages/Agents';
 import Backup from './pages/Backup';
 import Properties from './pages/Properties';
+import Board from './pages/Board';
 import About from './pages/About';
 import Reports from './pages/Reports';
 import HardwareSettings from './pages/HardwareSettings';
@@ -73,6 +74,7 @@ export default function App() {
         <Route path="/" element={<Layout />}>
           <Route index element={<Dashboard />} />
           <Route path="properties" element={<Properties />} />
+          <Route path="board" element={<Board />} />
           <Route path="contracts" element={<Contracts />} />
           <Route path="customers" element={<Customers />} />
           <Route path="agents" element={<Agents />} />
@@ -84,7 +86,7 @@ export default function App() {
           <Route path="settings" element={<Settings />} />
           <Route path="settings/hardware" element={<HardwareSettings />} />
           <Route path="hardware-settings" element={<HardwareSettings />} />
-          <Route path="about" element={<About />} />
+          <Route path="about" element={<Navigate to="/help?tab=about" replace />} />
           <Route path="help" element={<Help />} />
         </Route>
       </Routes>

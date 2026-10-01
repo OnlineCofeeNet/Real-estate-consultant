@@ -5,7 +5,7 @@ export interface NavMenuItemConfig {
   iconName: string;
   description: string;
   category: 'core' | 'operations' | 'system';
-  parentGroup?: 'deals_properties' | 'accounting_finance' | 'correspondence';
+  parentGroup?: 'dashboard_group' | 'deals_properties' | 'accounting_finance' | 'correspondence';
   defaultVisible: boolean;
   canHide: boolean;
   color?: string;
@@ -34,6 +34,18 @@ export const ALL_MENU_ITEMS: NavMenuItemConfig[] = [
     defaultVisible: true,
     canHide: true,
     color: 'text-sky-500'
+  },
+  {
+    id: 'board',
+    label: 'تابلوی اعلانات املاک',
+    path: '/board',
+    iconName: 'LayoutGrid',
+    description: 'اشتراک‌گذاری املاک، واحد، زمین، تجاری، اداری، کارخانه و جستجوی چند فیلتری',
+    category: 'core',
+    parentGroup: 'deals_properties',
+    defaultVisible: true,
+    canHide: true,
+    color: 'text-amber-500'
   },
   {
     id: 'customers',
@@ -88,9 +100,9 @@ export const ALL_MENU_ITEMS: NavMenuItemConfig[] = [
     label: 'گزارش‌ها و آمار معاملات',
     path: '/reports',
     iconName: 'BarChart3',
-    description: 'تحلیل آماری و نمودارهای تفکیکی معاملات فروش، رهن، اجاره در بخش حسابداری',
+    description: 'تحلیل آماری و نمودارهای تفکیکی معاملات فروش، رهن و اجاره زیر مجموعه داشبورد',
     category: 'operations',
-    parentGroup: 'accounting_finance',
+    parentGroup: 'dashboard_group',
     defaultVisible: true,
     canHide: true,
     color: 'text-rose-500'

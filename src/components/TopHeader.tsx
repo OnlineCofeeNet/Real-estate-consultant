@@ -17,8 +17,9 @@ import {
   BarChart3,
   BellRing,
   Mail,
-  Keyboard,
-  Calculator
+  Calculator,
+  EyeOff,
+  Menu
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
@@ -30,12 +31,18 @@ interface TopHeaderProps {
   onOpenFontModal?: () => void;
   onOpenMenuModal?: () => void;
   onOpenShortcutsModal?: () => void;
+  onHide?: () => void;
+  onToggleDrawer?: () => void;
+  drawerSide?: 'left' | 'right';
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({ 
   onOpenFontModal, 
   onOpenMenuModal,
-  onOpenShortcutsModal 
+  onOpenShortcutsModal,
+  onHide,
+  onToggleDrawer,
+  drawerSide = 'right'
 }) => {
   const location = useLocation();
   const settings = useLiveQuery(() => db.settings.get(1));
@@ -104,6 +111,19 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           {/* سمت اول: تاریخ و ساعت زنده در یک جهت و کاملاً در کنار یکدیگر با کادربندی شیک */}
           <div className="flex items-center gap-2 sm:gap-3 w-full md:w-auto justify-between md:justify-start">
             
+            {/* دکمه منوی کشویی چپ (در صورت تنظیم منوی کشویی چپ) */}
+            {onToggleDrawer && drawerSide === 'left' && (
+              <button
+                type="button"
+                onClick={onToggleDrawer}
+                className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs font-bold text-xs shrink-0"
+                title="باز کردن منوی کشویی چپ"
+              >
+                <Menu size={16} className="text-emerald-700" />
+                <span className="hidden sm:inline">منوی کشویی</span>
+              </button>
+            )}
+
             {/* کادر یکپارچه ساعت و تاریخ کنار یکدیگر */}
             <div className="flex items-center gap-2.5 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white px-3.5 py-1.5 rounded-2xl shadow-sm border border-slate-700/80">
               {/* تاریخ شمسی */}
@@ -136,6 +156,19 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           {/* سمت دوم: نام مشاور املاک به همراه ابزارها و دکمه‌های هدر */}
           <div className="flex items-center gap-2 sm:gap-2.5 w-full md:w-auto justify-between md:justify-end text-xs">
             
+            {/* دکمه منوی کشویی راست (در صورت تنظیم منوی کشویی راست) */}
+            {onToggleDrawer && drawerSide === 'right' && (
+              <button
+                type="button"
+                onClick={onToggleDrawer}
+                className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs font-bold text-xs shrink-0"
+                title="باز کردن منوی کشویی راست"
+              >
+                <Menu size={16} className="text-emerald-700" />
+                <span className="hidden sm:inline">منوی کشویی</span>
+              </button>
+            )}
+
             {/* کادر اختصاصی نام مشاور املاک */}
             <div className="flex items-center gap-2 bg-gradient-to-r from-emerald-50 via-teal-50 to-slate-50 border border-emerald-300/80 px-3.5 py-1.5 rounded-2xl shadow-2xs">
               {settings?.logoBase64 ? (
@@ -202,19 +235,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             {/* In-App Live Notifications Center */}
             <InAppNotificationCenter />
 
-            {/* Keyboard Shortcuts Trigger Button */}
-            {onOpenShortcutsModal && (
-              <button
-                type="button"
-                onClick={onOpenShortcutsModal}
-                className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all border bg-slate-50 text-indigo-800 border-indigo-200 hover:bg-indigo-50 shadow-2xs cursor-pointer"
-                title="راهنمای کلیدهای میانبر (Ctrl + K)"
-              >
-                <Keyboard size={15} className="text-indigo-600" />
-                <span className="hidden lg:inline">میانبرها</span>
-              </button>
-            )}
-
             {/* Menu Customizer Button */}
             {onOpenMenuModal && (
               <button
@@ -267,6 +287,18 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             >
               <Settings size={16} />
             </Link>
+
+            {/* قابلیت عدم نمایش منوی بالایی (پنهان‌سازی هدر) */}
+            {onHide && (
+              <button
+                type="button"
+                onClick={onHide}
+                className="p-1.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                title="عدم نمایش منوی بالایی (پنهان‌سازی هدر) - قابلیت فعال‌سازی مجدد در هر لحظه"
+              >
+                <EyeOff size={15} />
+              </button>
+            )}
 
           </div>
 

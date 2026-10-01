@@ -1014,47 +1014,252 @@ const Settings = () => {
                   </select>
                 </div>
 
-                {/* Requirement: تغییر مکان منوی اصلی (راست به چپ / چپ به راست) */}
+                {/* Requirement 2: قابلیت نمایش و عدم نمایش منوی بالایی */}
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">مکان قرارگیری نوار منو (دسکتاپ)</label>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                    منوی بالایی (Top Header - ساعت، تاریخ و لوگو)
+                  </label>
                   <select 
                     className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-purple-500 outline-none transition-all text-sm font-semibold" 
-                    value={formData.menuPosition || 'right'} 
-                    onChange={e => setFormData({...formData, menuPosition: e.target.value as any})}
+                    value={formData.showTopHeader !== false ? 'true' : 'false'} 
+                    onChange={e => setFormData({...formData, showTopHeader: e.target.value === 'true'})}
                   >
-                    <option value="right">نوار کناری سمت راست (استاندارد راست به چپ)</option>
-                    <option value="left">نوار کناری سمت چپ (چپ به راست)</option>
+                    <option value="true">نمایش منوی بالایی (پیش‌فرض پیشنهادی)</option>
+                    <option value="false">عدم نمایش منوی بالایی (پنهان‌سازی هدر جهت فضای بیشتر)</option>
                   </select>
                 </div>
 
-                {/* Requirement: تغییر مکان منوی ناوبری موبایل (پایین به بالا / بالا به پایین) */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">مکان منوی ناوبری موبایل (پایین / بالا)</label>
-                  <select 
-                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-purple-500 outline-none transition-all text-sm font-semibold" 
-                    value={formData.mobileNavPosition || 'bottom'} 
-                    onChange={e => setFormData({...formData, mobileNavPosition: e.target.value as any})}
-                  >
-                    <option value="bottom">نوار ناوبری پایین صفحه (پایین به بالا)</option>
-                    <option value="top">نوار ناوبری بالای صفحه (زیر هدر)</option>
-                  </select>
+                {/* Requirement: امکان تغییر منو پایین به منوی کشویی چپ و یا منوی کشویی راست و یا منوی بالا */}
+                <div className="md:col-span-2 bg-gradient-to-r from-purple-50 via-indigo-50 to-slate-50 border-2 border-indigo-200 rounded-2xl p-4 sm:p-5 shadow-xs">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                    <div>
+                      <h4 className="font-extrabold text-sm sm:text-base text-indigo-950 flex items-center gap-2">
+                        <Sliders className="text-indigo-600" size={18} />
+                        <span>نحوه و موقعیت منوی ناوبری (منوی پایین / کشویی چپ / کشویی راست / منوی بالا)</span>
+                      </h4>
+                      <p className="text-xs text-indigo-900/80 mt-1">
+                        امکان تغییر منوی پایین به منوی کشویی از چپ، کشویی از راست، یا منوی افقی بالای صفحه
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+                    {/* گزینه ۱: منوی پایین */}
+                    <div 
+                      onClick={() => setFormData({
+                        ...formData, 
+                        navLayout: 'bottom',
+                        showBottomNav: true,
+                        mobileNavPosition: 'bottom'
+                      })}
+                      className={`p-3.5 rounded-2xl border-2 cursor-pointer transition-all flex flex-col justify-between ${
+                        (formData.navLayout === 'bottom' || (!formData.navLayout && formData.mobileNavPosition === 'bottom' && formData.menuPosition !== 'left'))
+                          ? 'border-indigo-600 bg-white shadow-md ring-2 ring-indigo-400/20'
+                          : 'border-slate-200 bg-white/70 hover:bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                          📱 منوی پایین
+                        </span>
+                        {(formData.navLayout === 'bottom' || (!formData.navLayout && formData.mobileNavPosition === 'bottom' && formData.menuPosition !== 'left')) && (
+                          <CheckCircle2 size={16} className="text-indigo-600" />
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 leading-relaxed">
+                        نوار ناوبری پایین صفحه با دسترسی سریع و تک‌لمسی به منوهای اصلی
+                      </p>
+                    </div>
+
+                    {/* گزینه ۲: منوی کشویی چپ */}
+                    <div 
+                      onClick={() => setFormData({
+                        ...formData, 
+                        navLayout: 'drawer_left',
+                        menuPosition: 'left',
+                        showBottomNav: false
+                      })}
+                      className={`p-3.5 rounded-2xl border-2 cursor-pointer transition-all flex flex-col justify-between ${
+                        formData.navLayout === 'drawer_left' || formData.menuPosition === 'left'
+                          ? 'border-indigo-600 bg-white shadow-md ring-2 ring-indigo-400/20'
+                          : 'border-slate-200 bg-white/70 hover:bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                          👈 منوی کشویی چپ
+                        </span>
+                        {(formData.navLayout === 'drawer_left' || formData.menuPosition === 'left') && (
+                          <CheckCircle2 size={16} className="text-indigo-600" />
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 leading-relaxed">
+                        منوی کشویی (Drawer) بازشونده از سمت چپ با انیمیشن روان و دکمه باز و بسته
+                      </p>
+                    </div>
+
+                    {/* گزینه ۳: منوی کشویی راست */}
+                    <div 
+                      onClick={() => setFormData({
+                        ...formData, 
+                        navLayout: 'drawer_right',
+                        menuPosition: 'right',
+                        showBottomNav: false
+                      })}
+                      className={`p-3.5 rounded-2xl border-2 cursor-pointer transition-all flex flex-col justify-between ${
+                        formData.navLayout === 'drawer_right'
+                          ? 'border-indigo-600 bg-white shadow-md ring-2 ring-indigo-400/20'
+                          : 'border-slate-200 bg-white/70 hover:bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                          👉 منوی کشویی راست
+                        </span>
+                        {formData.navLayout === 'drawer_right' && (
+                          <CheckCircle2 size={16} className="text-indigo-600" />
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 leading-relaxed">
+                        منوی کشویی (Drawer) بازشونده از سمت راست هماهنگ با چیدمان فارسی
+                      </p>
+                    </div>
+
+                    {/* گزینه ۴: منوی بالا */}
+                    <div 
+                      onClick={() => setFormData({
+                        ...formData, 
+                        navLayout: 'top',
+                        mobileNavPosition: 'top',
+                        showBottomNav: false
+                      })}
+                      className={`p-3.5 rounded-2xl border-2 cursor-pointer transition-all flex flex-col justify-between ${
+                        formData.navLayout === 'top' || formData.mobileNavPosition === 'top'
+                          ? 'border-indigo-600 bg-white shadow-md ring-2 ring-indigo-400/20'
+                          : 'border-slate-200 bg-white/70 hover:bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                          🔝 منوی بالا
+                        </span>
+                        {(formData.navLayout === 'top' || formData.mobileNavPosition === 'top') && (
+                          <CheckCircle2 size={16} className="text-indigo-600" />
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 leading-relaxed">
+                        نوار ناوبری افقی بالای صفحه مستقر در زیر سربرگ با دسترسی مستقیم
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Dropdown selector for explicit form submission */}
+                  <div className="mt-3.5 pt-3 border-t border-indigo-200/60 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">
+                        انتخاب حالت منو از لیست کشویی:
+                      </label>
+                      <select
+                        className="w-full border border-indigo-300 bg-white rounded-xl p-2.5 text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                        value={formData.navLayout || (formData.menuPosition === 'left' ? 'drawer_left' : formData.mobileNavPosition === 'top' ? 'top' : 'bottom')}
+                        onChange={e => {
+                          const val = e.target.value as any;
+                          setFormData({
+                            ...formData,
+                            navLayout: val,
+                            menuPosition: val === 'drawer_left' ? 'left' : 'right',
+                            mobileNavPosition: val === 'top' ? 'top' : 'bottom',
+                            showBottomNav: val === 'bottom'
+                          });
+                        }}
+                      >
+                        <option value="bottom">منوی پایین (Bottom Navigation / نوار پایین صفحه)</option>
+                        <option value="drawer_left">منوی کشویی چپ (Drawer اسلاید از سمت چپ)</option>
+                        <option value="drawer_right">منوی کشویی راست (Drawer اسلاید از سمت راست)</option>
+                        <option value="top">منوی بالا (نوار ناوبری افقی بالای صفحه زیر سربرگ)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">
+                        نمایش نوار پایین در موبایل:
+                      </label>
+                      <select 
+                        className="w-full border border-indigo-300 bg-white rounded-xl p-2.5 text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500" 
+                        value={formData.showBottomNav !== false ? 'true' : 'false'} 
+                        onChange={e => setFormData({...formData, showBottomNav: e.target.value === 'true'})}
+                      >
+                        <option value="true">فعال (نمایش نوار پایین صفحه)</option>
+                        <option value="false">غیرفعال (مخفی‌سازی نوار پایین و استفاده از منوی کشویی/بالا)</option>
+                      </select>
+                    </div>
+                  </div>
                 </div>
 
-                {/* Requirement 7: سرویس‌های فصلی و برگریزان */}
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">تم و افکت‌های فصلی (سرویس‌های هر فصل)</label>
-                  <select 
-                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-purple-500 outline-none transition-all text-sm font-semibold text-amber-900" 
-                    value={formData.seasonTheme || 'auto'} 
-                    onChange={e => setFormData({...formData, seasonTheme: e.target.value as any})}
-                  >
-                    <option value="auto">خودکار هوشمند (تغییر خودکار بر اساس ماه جاری تقویم شمسی)</option>
-                    <option value="autumn">فصل پاییز (افکت برگ‌های پاییزی و برگریزان 🍂)</option>
-                    <option value="spring">فصل بهار (شکوفه‌های لطیف بهاری 🌸)</option>
-                    <option value="winter">فصل زمستان (بارش ملایم دانه‌های برف ❄️)</option>
-                    <option value="summer">فصل تابستان (درخشش آفتابی ✨)</option>
-                    <option value="none">غیرفعال‌سازی افکت‌های فصلی</option>
-                  </select>
+                {/* Requirement 1: افکت برگ ریزان فقط 10 ثانیه باشد و این افکت قابلیت خاموش شدن هم داشته باشد */}
+                <div className="md:col-span-2 bg-amber-50/70 border border-amber-200 rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h4 className="font-bold text-xs sm:text-sm text-amber-950 flex items-center gap-2">
+                        <span>🍂 تنظیمات افکت برگ‌ریزان و تم‌های فصلی</span>
+                        <span className="text-[10px] bg-amber-200 text-amber-900 px-2 py-0.5 rounded-full font-bold">
+                          مدت زمان اجرا: دقیقا ۱۰ ثانیه
+                        </span>
+                      </h4>
+                      <p className="text-[11px] text-amber-900/80 mt-0.5">
+                        افکت برگ‌ریزان فقط ۱۰ ثانیه اجرا شده و به صورت خودکار پایان می‌یابد. همچنین دکمه خاموش کردن فوری روی صفحه در دسترس است.
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          localStorage.removeItem('seasonal_effect_disabled');
+                          setFormData({ ...formData, seasonalEffectEnabled: true });
+                          toast.success('افکت برگ‌ریزان به مدت ۱۰ ثانیه اجرا شد 🍂');
+                        }}
+                        className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>اجرای مجدد افکت (۱۰ ثانیه)</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">وضعیت افکت برگ‌ریزان:</label>
+                      <select
+                        className="w-full border border-amber-300 bg-white rounded-xl p-2 text-xs font-bold text-slate-800 outline-none"
+                        value={formData.seasonalEffectEnabled !== false ? 'true' : 'false'}
+                        onChange={(e) => {
+                          const isEn = e.target.value === 'true';
+                          setFormData({ ...formData, seasonalEffectEnabled: isEn });
+                          if (!isEn) localStorage.setItem('seasonal_effect_disabled', 'true');
+                          else localStorage.removeItem('seasonal_effect_disabled');
+                        }}
+                      >
+                        <option value="true">روشن (اجرای خودکار ۱۰ ثانیه‌ای با امکان خاموش کردن)</option>
+                        <option value="false">خاموش کامل (غیرفعال‌سازی دائمی برگ‌ریزان)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">نوع فصل و تم جلوه:</label>
+                      <select 
+                        className="w-full border border-amber-300 bg-white rounded-xl p-2 text-xs font-bold text-slate-800 outline-none" 
+                        value={formData.seasonTheme || 'auto'} 
+                        onChange={e => setFormData({...formData, seasonTheme: e.target.value as any})}
+                      >
+                        <option value="auto">خودکار هوشمند (بر اساس ماه جاری تقویم شمسی)</option>
+                        <option value="autumn">فصل پاییز (افکت برگ‌های پاییزی و برگریزان 🍂)</option>
+                        <option value="spring">فصل بهار (شکوفه‌های لطیف بهاری 🌸)</option>
+                        <option value="winter">فصل زمستان (بارش ملایم دانه‌های برف ❄️)</option>
+                        <option value="summer">فصل تابستان (درخشش آفتابی ✨)</option>
+                        <option value="none">غیرفعال‌سازی افکت‌های فصلی</option>
+                      </select>
+                    </div>
+                  </div>
                 </div>
 
                 {/* فونت‌های گسترده سامانه */}
@@ -1886,6 +2091,11 @@ const Settings = () => {
               </div>
 
               <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row flex-wrap gap-4">
+                <label className="relative inline-flex items-center cursor-pointer">
+                  <input type="checkbox" className="sr-only peer" checked={Boolean(formData.autoBroadcastOnCreate)} onChange={e => setFormData({...formData, autoBroadcastOnCreate: e.target.checked})} />
+                  <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-sky-600"></div>
+                  <span className="mr-3 text-sm font-bold text-slate-800">ارسال اتوماتیک ملک در گروه‌ها و کانال‌های بات پس از ثبت ملک (تصویر، مشخصات و متن AI)</span>
+                </label>
                 <label className="relative inline-flex items-center cursor-pointer">
                   <input type="checkbox" className="sr-only peer" checked={Boolean(formData.autoSendInvoices)} onChange={e => setFormData({...formData, autoSendInvoices: e.target.checked})} />
                   <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-teal-600"></div>

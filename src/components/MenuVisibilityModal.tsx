@@ -22,7 +22,7 @@ import {
   BarChart3
 } from 'lucide-react';
 import { ALL_MENU_ITEMS, DEFAULT_MENU_VISIBILITY, type NavMenuItemConfig } from '../utils/menuConfig';
-import { db } from '../db/db';
+import { db, useLiveQuery } from '../db/db';
 import toast from 'react-hot-toast';
 
 interface Props {
@@ -32,6 +32,10 @@ interface Props {
 }
 
 export const MenuVisibilityModal: React.FC<Props> = ({ isOpen, onClose, currentVisibility }) => {
+  const settings = useLiveQuery(() => db.settings.get(1));
+  const showTopHeader = settings?.showTopHeader !== false;
+  const showBottomNav = settings?.showBottomNav !== false;
+
   const [searchTerm, setSearchTerm] = useState('');
   const [visibility, setVisibility] = useState<Record<string, boolean>>(() => {
     return { ...DEFAULT_MENU_VISIBILITY, ...(currentVisibility || {}) };
@@ -177,6 +181,65 @@ export const MenuVisibilityModal: React.FC<Props> = ({ isOpen, onClose, currentV
             >
               <RotateCcw size={13} className="text-amber-600" />
               حالت پیش‌فرض
+            </button>
+          </div>
+        </div>
+
+        {/* Top Header & Bottom Nav Global Toggles (Requirement 2 & 3) */}
+        <div className="px-5 py-3 bg-gradient-to-r from-purple-50 to-indigo-50 border-b border-purple-100 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div className="flex items-center justify-between bg-white p-2.5 rounded-xl border border-purple-200 shadow-2xs">
+            <div className="flex items-center gap-2">
+              <span className="p-1.5 rounded-lg bg-indigo-50 text-indigo-700">
+                <Sliders size={15} />
+              </span>
+              <div>
+                <span className="font-bold text-slate-800 block text-xs">منوی بالایی (Top Header)</span>
+                <span className="text-[10px] text-slate-500">ساعت، تقویم و نام مشاور املاک</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                const nextVal = !showTopHeader;
+                await db.settings.update(1, { showTopHeader: nextVal });
+                toast.success(nextVal ? 'منوی بالایی فعال شد' : 'منوی بالایی پنهان شد');
+              }}
+              className={`px-3 py-1 rounded-lg font-bold text-xs flex items-center gap-1 transition-all ${
+                showTopHeader 
+                  ? 'bg-emerald-100 text-emerald-800' 
+                  : 'bg-slate-200 text-slate-600'
+              }`}
+            >
+              {showTopHeader ? <Eye size={12} className="text-emerald-600" /> : <EyeOff size={12} />}
+              <span>{showTopHeader ? 'نمایش' : 'عدم نمایش'}</span>
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between bg-white p-2.5 rounded-xl border border-purple-200 shadow-2xs">
+            <div className="flex items-center gap-2">
+              <span className="p-1.5 rounded-lg bg-emerald-50 text-emerald-700">
+                <Layers size={15} />
+              </span>
+              <div>
+                <span className="font-bold text-slate-800 block text-xs">نوار منوی پایینی (Bottom Nav)</span>
+                <span className="text-[10px] text-slate-500">منوهای پایین در موبایل و تبلت</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                const nextVal = !showBottomNav;
+                await db.settings.update(1, { showBottomNav: nextVal });
+                toast.success(nextVal ? 'منوی پایینی فعال شد' : 'منوی پایینی پنهان شد');
+              }}
+              className={`px-3 py-1 rounded-lg font-bold text-xs flex items-center gap-1 transition-all ${
+                showBottomNav 
+                  ? 'bg-emerald-100 text-emerald-800' 
+                  : 'bg-slate-200 text-slate-600'
+              }`}
+            >
+              {showBottomNav ? <Eye size={12} className="text-emerald-600" /> : <EyeOff size={12} />}
+              <span>{showBottomNav ? 'نمایش' : 'عدم نمایش'}</span>
             </button>
           </div>
         </div>

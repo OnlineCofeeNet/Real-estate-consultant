@@ -46,7 +46,8 @@ import {
   Pencil,
   Trash2,
   ExternalLink,
-  Search
+  Search,
+  LayoutDashboard
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import * as XLSX from 'xlsx';
@@ -1054,6 +1055,25 @@ export const Dashboard = () => {
   return (
     <div className="space-y-6 pb-14 animate-in fade-in" dir="rtl">
       
+      {/* زیرمجموعه ناوبری داشبورد (Requirement 5: گزارش و آمار معاملات در زیر مجموعه داشبورد) */}
+      <div className="flex items-center gap-2 bg-white p-2 rounded-2xl border border-slate-200/80 shadow-2xs">
+        <Link
+          to="/"
+          className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-900 text-white shadow-xs flex items-center gap-2"
+        >
+          <LayoutDashboard size={15} className="text-emerald-400" />
+          <span>نمای کلی داشبورد</span>
+        </Link>
+        <Link
+          to="/reports"
+          className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-50 text-slate-700 hover:text-rose-600 hover:bg-rose-50 border border-slate-200 shadow-2xs flex items-center gap-2 transition-all"
+        >
+          <BarChart3 size={15} className="text-rose-500" />
+          <span>گزارش و آمار معاملات (زیرمجموعه داشبورد)</span>
+          <span className="text-[10px] bg-rose-100 text-rose-800 px-2 py-0.5 rounded-full font-bold">نمودارها و تحلیل</span>
+        </Link>
+      </div>
+
       {/* Top Banner: Action Bar & Reorder Controls */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white p-4 sm:p-5 rounded-3xl border border-slate-200/80 shadow-xs">
         <div>

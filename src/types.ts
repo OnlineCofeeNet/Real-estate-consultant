@@ -85,8 +85,20 @@ export interface Contract {
   propertyCode?: string;
   description?: string;
 
+  // تصاویر و اسناد اسکن‌شده قرارداد (عکسبرداری با دوربین / بارگذاری فاکتور و قولنامه)
+  scannedDocuments?: ScannedDocumentRecord[];
+
   status: 'draft' | 'party1_paid' | 'completed' | 'cancelled' | 'renewed';
   createdAt: number;
+}
+
+export interface ScannedDocumentRecord {
+  id: string;
+  title: string;
+  imageBase64: string;
+  documentType: 'contract' | 'invoice' | 'deed' | 'cheque' | 'national_card' | 'other';
+  createdAt: number;
+  notes?: string;
 }
 
 export interface CustomFont {
@@ -145,6 +157,14 @@ export interface Settings {
   pageTransitionEffect?: 'fade' | 'slide' | 'slide-up' | 'zoom' | 'flip' | 'blur' | 'none';
   menuPosition?: 'right' | 'left' | 'top' | 'bottom';
   mobileNavPosition?: 'bottom' | 'top';
+  navLayout?: 'bottom' | 'drawer_left' | 'drawer_right' | 'top'; // تغییر منو پایین به منوی کشویی چپ، منوی کشویی راست، منوی بالا یا پایین
+  showTopHeader?: boolean; // قابلیت نمایش و عدم نمایش منوی بالایی
+  showBottomNav?: boolean; // قابلیت نمایش و عدم نمایش منوی پایینی
+  seasonalEffectEnabled?: boolean; // قابلیت خاموش/روشن کردن افکت برگ‌ریزان و فصلی
+  seasonalEffectDuration?: number; // مدت زمان اجرای افکت (پیش‌فرض ۱۰ ثانیه)
+  autoBroadcastOnCreate?: boolean; // ارسال اتوماتیک ملک در گروه‌ها و کانال‌های بات پس از ایجاد فایل
+  broadcastChannels?: { platform: string; targetId: string; name: string; enabled: boolean }[];
+  instagramSettings?: { username?: string; autoGenerateStory?: boolean; defaultHashtags?: string };
   seasonTheme?: 'auto' | 'spring' | 'summer' | 'autumn' | 'winter' | 'none';
   customShortcuts?: Record<string, string>;
   font?: string;
@@ -242,13 +262,24 @@ export interface AgentProfile {
   telegramId?: string; // Chat ID تلگرام (اختیاری)
   baleId?: string; // Chat ID بله (اختیاری)
   rubikaId?: string; // شناسه روبیکا (اختیاری)
+  instagramId?: string; // شناسه اینستاگرام (اختیاری)
   status?: 'active' | 'inactive'; // وضعیت فعالیت
   notes?: NoteItem[]; // یادداشت‌های مباشر
   createdAt: number;
   updatedAt?: number;
 }
 
-export type PropertyType = 'apartment' | 'villa' | 'shop' | 'land' | 'office' | 'warehouse' | 'commercial' | 'other';
+export type PropertyType = 
+  | 'apartment' 
+  | 'villa' 
+  | 'land' 
+  | 'commercial' 
+  | 'office' 
+  | 'shop' 
+  | 'factory' 
+  | 'workshop' 
+  | 'warehouse' 
+  | 'other';
 export type TransactionType = 'sale' | 'rent' | 'mortgage' | 'rent_mortgage' | 'exchange' | 'pre_sale' | 'partnership';
 export type PropertyStatus = 'available' | 'reserved' | 'sold' | 'rented' | 'archived';
 export type PropertyFeature = string;
@@ -269,10 +300,19 @@ export interface PropertyMedia {
   createdAt?: number;
 }
 
+export interface PropertyPublicVisibilitySettings {
+  showPrice?: boolean; // نمایش قیمت / ودیعه / اجاره (پیش‌فرض: true)
+  showExactAddress?: boolean; // نمایش آدرس کامل (پیش‌فرض: false - فقط محله)
+  showMapLocation?: boolean; // نمایش مکان روی نقشه (پیش‌فرض: true)
+  showPhotos?: boolean; // نمایش تصاویر و گالری (پیش‌فرض: true)
+  showFeatures?: boolean; // نمایش امکانات (پیش‌فرض: true)
+  showAgentContact?: boolean; // نمایش تلفن و اطلاعات مباشر (پیش‌فرض: true)
+}
+
 export interface Property {
   id?: number;
   code?: string;
-  title: string;
+  title?: string;
   dealType?: 'sale' | 'rent' | 'presale' | string;
   propertyType: PropertyType | string;
   transactionType: TransactionType | string;
@@ -292,6 +332,23 @@ export interface Property {
   neighborhood?: string;
   documentType?: string;
   address?: string;
+  
+  // موقعیت مکانی جهت تشخیص هوشمند ملک تکراری و نمایش روی نقشه
+  latitude?: number;
+  longitude?: number;
+  postalCode?: string;
+  locationArea?: string;
+
+  // اطلاعات مباشر ثبت‌کننده (دسترسی اختصاصی مباشر / مدیریت)
+  registeredByAgentId?: string; // شناسه یکتای مباشر یا مدیر ثبت‌کننده
+  registeredByAgentName?: string; // نام و نام خانوادگی مباشر ثبت‌کننده
+  registeredByAgentPhone?: string;
+
+  // تنظیمات منوی تابلو و سطح نمایش اطلاعات برای دیگران
+  isSharedOnBoard?: boolean; // اشتراک‌گذاری در منوی تابلو برای سایرین
+  boardSharedAt?: number;
+  publicVisibilitySettings?: PropertyPublicVisibilitySettings;
+
   features?: PropertyFeature[] | string[];
   description?: string;
   notes?: string;
@@ -316,7 +373,7 @@ export interface PropertyListing {
   title?: string;
   dealType?: 'sale' | 'rent' | 'presale' | string;
   transactionType?: TransactionType | string;
-  propertyType?: 'apartment' | 'villa' | 'office' | 'commercial' | 'land' | string;
+  propertyType?: PropertyType | string;
   status?: PropertyStatus | string;
   area?: number; // متراژ متر مربع
   rooms?: number;
@@ -329,6 +386,23 @@ export interface PropertyListing {
   documentType?: string;
   neighborhood?: string;
   address?: string;
+  
+  // موقعیت مکانی
+  latitude?: number;
+  longitude?: number;
+  postalCode?: string;
+  locationArea?: string;
+
+  // مباشر ثبت‌کننده
+  registeredByAgentId?: string;
+  registeredByAgentName?: string;
+  registeredByAgentPhone?: string;
+
+  // تنظیمات تابلو
+  isSharedOnBoard?: boolean;
+  boardSharedAt?: number;
+  publicVisibilitySettings?: PropertyPublicVisibilitySettings;
+
   price?: number; // قیمت کل به تومان
   deposit?: number; // ودیعه (رهن)
   rent?: number;

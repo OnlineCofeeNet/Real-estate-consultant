@@ -21,7 +21,8 @@ import {
   CalendarCheck, Clock, Plus, Trash2, ArrowRight, FileText, 
   Search, Filter, Building2, User, Check, CreditCard, Banknote,
   Send, RotateCw, RefreshCw, X, AlertCircle, Share2, CalendarPlus, Download,
-  UserCheck, Percent, HelpCircle, ChevronDown, ChevronUp, RotateCcw
+  UserCheck, Percent, HelpCircle, ChevronDown, ChevronUp, RotateCcw,
+  Camera, Image as ImageIcon
 } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
@@ -29,6 +30,8 @@ import axios from 'axios';
 import { InvoicePrintPreviewModal } from '../components/InvoicePrintPreviewModal';
 import { RealEstateCalculatorWidget } from '../components/RealEstateCalculatorWidget';
 import { PersianDatePicker } from '../components/PersianDatePicker';
+import { ContractDocumentScannerModal } from '../components/ContractDocumentScannerModal';
+import { CalendarSyncModal } from '../components/CalendarSyncModal';
 
 import DatePicker from 'react-multi-date-picker';
 import persian from 'react-date-object/calendars/persian';
@@ -97,6 +100,14 @@ const Contracts = () => {
   const [showPrintPreviewModal, setShowPrintPreviewModal] = useState(false);
   const [previewContract, setPreviewContract] = useState<Contract | null>(null);
   const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
+
+  // Scanned Documents & Camera Modal
+  const [showScannerModal, setShowScannerModal] = useState(false);
+  const [scanningContract, setScanningContract] = useState<Contract | null>(null);
+
+  // Calendar Sync Modal (Google Calendar & Outlook)
+  const [showCalendarModal, setShowCalendarModal] = useState(false);
+  const [calendarTargetContractId, setCalendarTargetContractId] = useState<number | undefined>(undefined);
 
   // Resend Invoice Modal
   const [resendModalOpen, setResendModalOpen] = useState(false);
@@ -697,6 +708,18 @@ const Contracts = () => {
             <Calculator size={15} />
             <span>ماشین‌حساب املاک</span>
           </button>
+
+          <button
+            onClick={() => {
+              setCalendarTargetContractId(undefined);
+              setShowCalendarModal(true);
+            }}
+            className="px-3 py-2 rounded-lg transition-all flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-2xs cursor-pointer"
+            title="همگام‌سازی تاریخ‌های انقضا، سررسید چک‌ها و موعد اجاره با تقویم گوگل و Outlook"
+          >
+            <CalendarPlus size={15} />
+            <span>همگام‌سازی تقویم (Google / Outlook)</span>
+          </button>
         </div>
       </div>
 
@@ -1009,6 +1032,33 @@ const Contracts = () => {
                               </button>
                               <button
                                 onClick={() => {
+                                  setScanningContract(c);
+                                  setShowScannerModal(true);
+                                }}
+                                className="bg-amber-50 hover:bg-amber-100 text-amber-800 px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition-colors border border-amber-200 shadow-xs"
+                                title="اسکن و عکسبرداری از اصل قرارداد، فاکتور و قولنامه با دوربین یا بارگذاری فایل"
+                              >
+                                <Camera size={14} className="text-amber-600" />
+                                <span>اسکن/تصاویر</span>
+                                {c.scannedDocuments && c.scannedDocuments.length > 0 && (
+                                  <span className="bg-amber-600 text-white text-[10px] px-1.5 py-0.5 rounded-full font-mono font-bold leading-none">
+                                    {toPersianDigits(c.scannedDocuments.length)}
+                                  </span>
+                                )}
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setCalendarTargetContractId(c.id);
+                                  setShowCalendarModal(true);
+                                }}
+                                className="bg-sky-50 hover:bg-sky-100 text-sky-700 px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition-colors border border-sky-200 shadow-xs"
+                                title="همگام‌سازی تاریخ سررسید و انقضای این قرارداد با تقویم گوگل و Outlook"
+                              >
+                                <CalendarPlus size={14} className="text-sky-600" />
+                                <span>تقویم</span>
+                              </button>
+                              <button
+                                onClick={() => {
                                   setPreviewContract(c);
                                   setShowPrintPreviewModal(true);
                                 }}
@@ -1116,25 +1166,47 @@ const Contracts = () => {
                         </div>
                       )}
 
-                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-1">
+                      <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5">
                         <button
                           onClick={() => openInvoiceForContract(c, false)}
-                          className="flex-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 border border-emerald-200"
+                          className="flex-1 min-w-[70px] bg-emerald-50 hover:bg-emerald-100 text-emerald-700 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 border border-emerald-200"
                         >
                           <Eye size={13} />
                           <span>فاکتور</span>
                         </button>
                         <button
+                          onClick={() => {
+                            setScanningContract(c);
+                            setShowScannerModal(true);
+                          }}
+                          className="flex-1 min-w-[85px] bg-amber-50 hover:bg-amber-100 text-amber-800 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 border border-amber-200"
+                          title="اسکن و عکسبرداری مدارک، فاکتورها و قولنامه"
+                        >
+                          <Camera size={13} className="text-amber-600" />
+                          <span>اسکن ({toPersianDigits(c.scannedDocuments?.length || 0)})</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            setCalendarTargetContractId(c.id);
+                            setShowCalendarModal(true);
+                          }}
+                          className="flex-1 min-w-[75px] bg-sky-50 hover:bg-sky-100 text-sky-700 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 border border-sky-200"
+                          title="همگام‌سازی با تقویم گوگل و Outlook"
+                        >
+                          <CalendarPlus size={13} className="text-sky-600" />
+                          <span>تقویم</span>
+                        </button>
+                        <button
                           onClick={() => handleOpenResendModal(c)}
-                          className="flex-1 bg-blue-50 hover:bg-blue-100 text-blue-700 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 border border-blue-200"
+                          className="flex-1 min-w-[80px] bg-blue-50 hover:bg-blue-100 text-blue-700 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 border border-blue-200"
                         >
                           <Send size={13} />
-                          <span>ارسال مجدد</span>
+                          <span>ارسال</span>
                         </button>
                         {c.type === 'rent' && (
                           <button
                             onClick={() => handleOpenRenewalModal(c)}
-                            className="flex-1 bg-purple-50 hover:bg-purple-100 text-purple-700 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 border border-purple-200"
+                            className="flex-1 min-w-[70px] bg-purple-50 hover:bg-purple-100 text-purple-700 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 border border-purple-200"
                           >
                             <RotateCw size={13} />
                             <span>تمدید</span>
@@ -2066,6 +2138,37 @@ const Contracts = () => {
                     <Send size={18} />
                     <span>ارسال (چاپ مجدد)</span>
                   </button>
+                  {contractData.id && (
+                    <>
+                      <button 
+                        onClick={() => {
+                          setScanningContract(contractData as Contract);
+                          setShowScannerModal(true);
+                        }}
+                        className="bg-amber-600 hover:bg-amber-700 text-white px-4 py-3 rounded-xl flex items-center justify-center gap-2 shadow-sm font-bold transition-colors"
+                        title="اسکن و عکسبرداری از اصل قرارداد، فاکتور و قولنامه با دوربین یا بارگذاری فایل"
+                      >
+                        <Camera size={18} />
+                        <span>اسکن و ثبت تصاویر مدارک</span>
+                        {contractData.scannedDocuments && contractData.scannedDocuments.length > 0 && (
+                          <span className="bg-white/30 text-white text-xs px-2 py-0.5 rounded-full font-mono font-bold">
+                            {toPersianDigits(contractData.scannedDocuments.length)}
+                          </span>
+                        )}
+                      </button>
+                      <button 
+                        onClick={() => {
+                          setCalendarTargetContractId(contractData.id);
+                          setShowCalendarModal(true);
+                        }}
+                        className="bg-sky-600 hover:bg-sky-700 text-white px-4 py-3 rounded-xl flex items-center justify-center gap-2 shadow-sm font-bold transition-colors"
+                        title="همگام‌سازی تاریخ سررسید و انقضای قرارداد با تقویم گوگل و Outlook"
+                      >
+                        <CalendarPlus size={18} />
+                        <span>تقویم Google / Outlook</span>
+                      </button>
+                    </>
+                  )}
                   <button 
                     onClick={() => setIsReprintMode(!isReprintMode)} 
                     className={`px-4 py-3 rounded-xl border font-bold flex items-center gap-2 transition-colors ${
@@ -2419,6 +2522,34 @@ const Contracts = () => {
           setIsCalculatorOpen(false);
           toast.success('مقادیر کمیسیون، مالیات ارزش افزوده و سهم سود در قرارداد درج شدند.');
         }}
+      />
+
+      {/* Contract Document Scanner & Camera Modal (Requirement: ذخیره تصاویر اسکن شده فاکتورها و قولنامه‌ها) */}
+      {scanningContract && (
+        <ContractDocumentScannerModal
+          isOpen={showScannerModal}
+          onClose={() => {
+            setShowScannerModal(false);
+            setScanningContract(null);
+          }}
+          contract={scanningContract}
+          onUpdated={(updated) => {
+            setScanningContract(updated);
+            if (contractData.id === updated.id) {
+              setContractData(prev => ({ ...prev, scannedDocuments: updated.scannedDocuments }));
+            }
+          }}
+        />
+      )}
+
+      {/* Calendar Sync Modal (Requirement: همگام‌سازی تاریخ انقضا و چک‌ها با تقویم گوگل و Outlook) */}
+      <CalendarSyncModal
+        isOpen={showCalendarModal}
+        onClose={() => {
+          setShowCalendarModal(false);
+          setCalendarTargetContractId(undefined);
+        }}
+        targetContractId={calendarTargetContractId}
       />
     </div>
   );

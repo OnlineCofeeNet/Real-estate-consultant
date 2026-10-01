@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import axios from 'axios';
 import { db } from '../db/db';
@@ -416,7 +417,26 @@ export default function SmartMatching() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" dir="rtl">
+      {/* زیرمجموعه ناوبری املاک و فایل‌ها (Requirement 4: تطبیق هوشمند در زیر مجموعه املاک و فایل) */}
+      <div className="flex items-center gap-2 bg-white p-2 rounded-2xl border border-slate-200/80 shadow-2xs">
+        <Link
+          to="/properties"
+          className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-50 text-slate-700 hover:text-sky-700 hover:bg-sky-50 border border-slate-200 shadow-2xs flex items-center gap-2 transition-all"
+        >
+          <Building2 size={15} className="text-sky-600" />
+          <span>بانک و فهرست املاک و فایل‌ها</span>
+        </Link>
+        <Link
+          to="/smart-matching"
+          className="px-4 py-2 rounded-xl text-xs font-bold bg-purple-600 text-white shadow-xs flex items-center gap-2"
+        >
+          <Sparkles size={15} />
+          <span>تطبیق هوشمند املاک با متقاضیان (زیرمجموعه املاک و فایل‌ها)</span>
+          <span className="text-[10px] bg-purple-500 text-white px-2 py-0.5 rounded-full font-bold">هوش مصنوعی</span>
+        </Link>
+      </div>
+
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
         <div>

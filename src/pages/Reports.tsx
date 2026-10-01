@@ -704,6 +704,55 @@ export default function Reports() {
 
       </div>
 
+      {/* Requirement: نمودار میله‌ای با استفاده از recharts برای نمایش میزان سودآوری و درآمد کمیسیون آژانس در هر ماه */}
+      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="font-bold text-sm text-slate-800 flex items-center gap-2">
+              <BarChart3 size={18} className="text-amber-600" />
+              نمودار میله‌ای میزان سودآوری و درآمد کمیسیون آژانس در هر ماه
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              نمایش مبالغ سودآوری و درآمد حاصل از کمیسیون‌های دریافتی املاک در دوره‌های ماهانه بر حسب تومان
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs bg-amber-50 text-amber-800 font-bold px-3 py-1.5 rounded-xl border border-amber-200 font-mono">
+              مجموع سودآوری کل دوره: {formatCurrency(totals.totalCommission)}
+            </span>
+          </div>
+        </div>
+
+        <div className="h-72 w-full" dir="ltr">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={activeDataset} margin={{ top: 10, right: 10, left: 10, bottom: 20 }}>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+              <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#64748b' }} interval={0} angle={-25} textAnchor="end" />
+              <YAxis 
+                tick={{ fontSize: 10, fill: '#64748b' }} 
+                tickFormatter={(val) => {
+                  if (val >= 1000000000) return `${toPersianDigits((val / 1000000000).toFixed(1))} هـ.م`;
+                  if (val >= 1000000) return `${toPersianDigits((val / 1000000).toFixed(0))} م`;
+                  return toPersianDigits(val);
+                }}
+              />
+              <Tooltip 
+                formatter={(val: any) => [formatCurrency(val), 'سودآوری کمیسیون']}
+                labelStyle={{ textAlign: 'right', fontWeight: 'bold' }}
+                contentStyle={{ direction: 'rtl', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
+              />
+              <Legend 
+                verticalAlign="top" 
+                align="right" 
+                wrapperStyle={{ paddingBottom: '10px', fontSize: '12px' }}
+                formatter={() => 'سودآوری و حق کمیسیون آژانس'}
+              />
+              <Bar dataKey="totalCommission" name="سودآوری و کمیسیون" fill="#d97706" radius={[6, 6, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
       {/* Chart 3: Financial Volume Trend Area Chart */}
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex items-center justify-between">

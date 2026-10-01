@@ -24,7 +24,9 @@ import {
   Mail,
   Keyboard,
   Layers,
-  FolderOpen
+  FolderOpen,
+  LayoutGrid,
+  X
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
@@ -48,6 +50,7 @@ const Layout = () => {
   });
 
   // Accordion state for grouped menus
+  const [isDashboardOpen, setIsDashboardOpen] = useState(true);
   const [isDealsOpen, setIsDealsOpen] = useState(true);
   const [isFinanceOpen, setIsFinanceOpen] = useState(true);
 
@@ -77,6 +80,7 @@ const Layout = () => {
       case 'UserCheck': return <UserCheck {...props} className="text-amber-400" />;
       case 'Users': return <Users {...props} className="text-indigo-400" />;
       case 'Landmark': return <Landmark {...props} className="text-emerald-400" />;
+      case 'LayoutGrid': return <LayoutGrid {...props} className="text-amber-400" />;
       case 'Sparkles': return <Sparkles {...props} className="text-purple-400" />;
       case 'BarChart3': return <BarChart3 {...props} className="text-rose-400" />;
       case 'Mail': return <Mail {...props} className="text-violet-400" />;
@@ -93,33 +97,42 @@ const Layout = () => {
     isMenuVisible(item.id, settings?.menuVisibility)
   );
 
-  // Requirement 3: Subgroup "املاک و فایل‌ها - مشتریان - قرارداد و فاکتور - تطبیق هوشمند"
+  // Requirement 5: "گزارش و آمار معاملات در زیر مجموعه داشبورد قرار گیرد"
+  const dashboardGroupItems = visibleMenuItems.filter(i => 
+    ['dashboard', 'reports'].includes(i.id)
+  );
+
+  // Requirement 4 & 7: "تطبیق هوشمند در زیر مجموعه املاک و فایل قرار گیرد" و منوی تابلو
   const dealsGroupItems = visibleMenuItems.filter(i => 
-    ['properties', 'customers', 'contracts', 'smartMatching'].includes(i.id)
+    ['properties', 'board', 'smartMatching', 'customers', 'contracts'].includes(i.id)
   );
 
-  // Requirement 4: "گزارش‌ها و آمار معاملات" inside accounting subgroup
+  // Requirement: حسابداری و دفاتر مالی
   const financeGroupItems = visibleMenuItems.filter(i => 
-    ['accounting', 'reports'].includes(i.id)
-  );
-
-  // Other single menu items
-  const topStandaloneItems = visibleMenuItems.filter(i => 
-    ['dashboard'].includes(i.id)
+    ['accounting'].includes(i.id)
   );
 
   const middleStandaloneItems = visibleMenuItems.filter(i => 
     ['correspondence', 'agents'].includes(i.id)
   );
 
+  // About is moved exclusively into Help page (/help?tab=about) per user request
   const bottomSystemItems = visibleMenuItems.filter(i => 
-    ['backup', 'about', 'settings', 'help'].includes(i.id)
+    ['backup', 'settings', 'help'].includes(i.id)
   );
 
-  // Transition effect from settings
+  // Transition effect and layout options from settings
   const transitionEffect = settings?.pageTransitionEffect || 'fade';
-  const menuPosition = settings?.menuPosition || 'right';
-  const mobileNavPosition = settings?.mobileNavPosition || 'bottom';
+  
+  // Requirement: امکان تغییر منو پایین به منوی کشویی چپ و یا منوی کشویی راست و یا منوی بالا
+  const navLayout: 'bottom' | 'drawer_left' | 'drawer_right' | 'top' = 
+    settings?.navLayout || 
+    (settings?.mobileNavPosition === 'top' ? 'top' : (settings?.menuPosition === 'left' ? 'drawer_left' : 'drawer_right'));
+
+  const menuPosition = navLayout === 'drawer_left' ? 'left' : (settings?.menuPosition || 'right');
+  const showTopHeader = settings?.showTopHeader !== false;
+  const showBottomNav = (settings?.showBottomNav !== false || navLayout === 'bottom') && navLayout !== 'top';
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
 
   return (
     <div 
@@ -128,8 +141,12 @@ const Layout = () => {
       }`} 
       dir="rtl"
     >
-      {/* Seasonal Ambient Effect */}
-      <SeasonalEffect seasonTheme={settings?.seasonTheme || 'auto'} />
+      {/* Seasonal Ambient Effect - Strictly 10 seconds duration with manual off option */}
+      <SeasonalEffect 
+        seasonTheme={settings?.seasonTheme || 'auto'} 
+        enabled={settings?.seasonalEffectEnabled !== false}
+        durationSeconds={settings?.seasonalEffectDuration || 10}
+      />
 
       {/* Cheque Due In-App Notification Modal on Entry */}
       <ChequeDueNotificationModal />
@@ -167,20 +184,56 @@ const Layout = () => {
         {/* Navigation Items with Hierarchical Groups */}
         <nav className="flex-1 flex flex-col py-3 gap-1 px-2.5 overflow-y-auto overflow-x-hidden text-xs">
           
-          {/* Dashboard */}
-          {topStandaloneItems.map((item) => (
-            <NavItem 
-              key={item.id} 
-              to={item.path} 
-              icon={getMenuIcon(item.iconName, item.color)} 
-              label={item.label}
-              isCollapsed={isCollapsed}
-            />
-          ))}
+          {/* Group 1: داشبورد و آمار معاملات (Requirement 5: گزارش و آمار معاملات در زیر مجموعه داشبورد) */}
+          {dashboardGroupItems.length > 0 && (
+            <div className="mt-0.5">
+              {!isCollapsed ? (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setIsDashboardOpen(!isDashboardOpen)}
+                    className="w-full flex items-center justify-between px-3 py-1.5 text-[11px] font-bold text-slate-400 hover:text-slate-200 transition-colors rounded-lg"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <LayoutDashboard size={14} className="text-emerald-400" />
+                      <span>داشبورد و گزارش‌ها</span>
+                    </span>
+                    <ChevronDown size={14} className={`transform transition-transform ${isDashboardOpen ? 'rotate-180' : ''}`} />
+                  </button>
+                  {isDashboardOpen && (
+                    <div className="space-y-0.5 mt-0.5 pr-2 border-r-2 border-slate-800">
+                      {dashboardGroupItems.map(item => (
+                        <NavItem 
+                          key={item.id} 
+                          to={item.path} 
+                          icon={getMenuIcon(item.iconName, item.color, 16)} 
+                          label={item.label}
+                          isCollapsed={isCollapsed}
+                          badge={item.id === 'reports' ? 'آمار' : undefined}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  {dashboardGroupItems.map(item => (
+                    <NavItem 
+                      key={item.id} 
+                      to={item.path} 
+                      icon={getMenuIcon(item.iconName, item.color)} 
+                      label={item.label}
+                      isCollapsed={isCollapsed}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
-          {/* Group 1: املاک و معاملات (Requirement 3: املاک، مشتریان، قرارداد، تطبیق هوشمند در یک زیرمجموعه) */}
+          {/* Group 2: املاک و فایل‌ها (Requirement 4: تطبیق هوشمند در زیر مجموعه املاک و فایل) */}
           {dealsGroupItems.length > 0 && (
-            <div className="mt-1 pt-1">
+            <div className="mt-1 pt-1 border-t border-slate-800/80">
               {!isCollapsed ? (
                 <div>
                   <button
@@ -189,8 +242,8 @@ const Layout = () => {
                     className="w-full flex items-center justify-between px-3 py-1.5 text-[11px] font-bold text-slate-400 hover:text-slate-200 transition-colors rounded-lg"
                   >
                     <span className="flex items-center gap-1.5">
-                      <FolderOpen size={14} className="text-sky-400" />
-                      <span>عملیات املاک و معاملات</span>
+                      <Building2 size={14} className="text-sky-400" />
+                      <span>املاک، فایل‌ها و تطبیق هوشمند</span>
                     </span>
                     <ChevronDown size={14} className={`transform transition-transform ${isDealsOpen ? 'rotate-180' : ''}`} />
                   </button>
@@ -203,6 +256,7 @@ const Layout = () => {
                           icon={getMenuIcon(item.iconName, item.color, 16)} 
                           label={item.label}
                           isCollapsed={isCollapsed}
+                          badge={item.id === 'smartMatching' ? 'هوشمند' : item.id === 'board' ? 'تابلو' : undefined}
                         />
                       ))}
                     </div>
@@ -224,9 +278,9 @@ const Layout = () => {
             </div>
           )}
 
-          {/* Group 2: حسابداری و مالی (Requirement 4: گزارش‌ها و آمار معاملات در بخش حسابداری) */}
+          {/* Group 3: حسابداری و مالی */}
           {financeGroupItems.length > 0 && (
-            <div className="mt-1 pt-1">
+            <div className="mt-1 pt-1 border-t border-slate-800/80">
               {!isCollapsed ? (
                 <div>
                   <button
@@ -236,7 +290,7 @@ const Layout = () => {
                   >
                     <span className="flex items-center gap-1.5">
                       <Landmark size={14} className="text-emerald-400" />
-                      <span>حسابداری و گزارش‌ها</span>
+                      <span>حسابداری و چک‌ها</span>
                     </span>
                     <ChevronDown size={14} className={`transform transition-transform ${isFinanceOpen ? 'rotate-180' : ''}`} />
                   </button>
@@ -249,7 +303,6 @@ const Layout = () => {
                           icon={getMenuIcon(item.iconName, item.color, 16)} 
                           label={item.label}
                           isCollapsed={isCollapsed}
-                          badge={item.id === 'reports' ? 'آمار' : undefined}
                         />
                       ))}
                     </div>
@@ -301,23 +354,8 @@ const Layout = () => {
 
         </nav>
 
-        {/* Quick Customization Toolbar: Menu Visibility & Font Manager & Shortcuts */}
+        {/* Quick Customization Toolbar: Menu Visibility & Font Manager */}
         <div className="px-2.5 py-2 border-t border-slate-800/80 bg-slate-950/40 flex flex-col gap-1.5 text-xs">
-          <button
-            type="button"
-            onClick={() => setIsShortcutsModalOpen(true)}
-            className={`w-full flex items-center ${isCollapsed ? 'justify-center p-2' : 'justify-start px-3 py-1.5'} rounded-xl bg-slate-800/60 hover:bg-indigo-900/40 text-indigo-300 hover:text-indigo-100 transition-all font-medium border border-indigo-500/20 text-right`}
-            title="کلیدهای میانبر سریع (Ctrl + K)"
-          >
-            <Keyboard size={15} className="text-indigo-400 shrink-0" />
-            {!isCollapsed && (
-              <div className="mr-2 flex items-center justify-between flex-1 truncate">
-                <span className="text-[11px] truncate">کلیدهای میانبر</span>
-                <span className="text-[9px] bg-slate-800 text-indigo-300 px-1 rounded font-mono">Ctrl+K</span>
-              </div>
-            )}
-          </button>
-
           <button
             type="button"
             onClick={() => setIsMenuModalOpen(true)}
@@ -362,39 +400,82 @@ const Layout = () => {
       {/* Main Content Area */}
       <div className="flex flex-col flex-1 overflow-hidden">
         
-        {/* Top Header with Live Persian Date & Clock across all devices */}
-        <TopHeader 
-          onOpenFontModal={() => setIsFontModalOpen(true)}
-          onOpenMenuModal={() => setIsMenuModalOpen(true)}
-          onOpenShortcutsModal={() => setIsShortcutsModalOpen(true)}
-        />
+        {/* Top Header with Live Persian Date & Clock across all devices (Requirement 2: قابلیت نمایش و عدم نمایش) */}
+        {showTopHeader ? (
+          <TopHeader 
+            onOpenFontModal={() => setIsFontModalOpen(true)}
+            onOpenMenuModal={() => setIsMenuModalOpen(true)}
+            onHide={() => db.settings.update(1, { showTopHeader: false })}
+            onToggleDrawer={() => setIsDrawerOpen(prev => !prev)}
+            drawerSide={navLayout === 'drawer_left' ? 'left' : 'right'}
+          />
+        ) : (
+          <div className="bg-slate-900 text-white px-3 sm:px-5 py-1.5 flex items-center justify-between text-xs border-b border-slate-800 transition-all z-10">
+            <div className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+              <span className="font-bold text-slate-200">{agencyName}</span>
+              <span className="text-slate-500">|</span>
+              <span className="text-slate-400 text-[11px] hidden sm:inline">منوی بالایی پنهان شده است</span>
+            </div>
+            <div className="flex items-center gap-2">
+              {(navLayout === 'drawer_left' || navLayout === 'drawer_right') && (
+                <button
+                  type="button"
+                  onClick={() => setIsDrawerOpen(true)}
+                  className="flex items-center gap-1.5 px-3 py-1 bg-slate-800 hover:bg-slate-700 text-emerald-400 rounded-xl text-xs font-bold transition-all border border-slate-700 cursor-pointer"
+                >
+                  <Menu size={13} />
+                  <span>منوی کشویی</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => db.settings.update(1, { showTopHeader: true })}
+                className="flex items-center gap-1.5 px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
+                title="نمایش مجدد منوی بالایی"
+              >
+                <Eye size={13} />
+                <span>نمایش منوی بالایی</span>
+              </button>
+            </div>
+          </div>
+        )}
 
-        {/* Mobile Navigation Bar - Top position if configured */}
-        {mobileNavPosition === 'top' && (
-          <nav className="md:hidden sticky top-0 w-full bg-slate-900/95 backdrop-blur-md border-b border-slate-800 shadow-md flex justify-around items-center z-20 py-2 px-1">
-            {visibleMenuItems.slice(0, 5).map((item) => (
-              <MobileNavItem 
-                key={item.id} 
-                to={item.path} 
-                icon={getMenuIcon(item.iconName, item.color, 17)} 
-                label={item.label}
-              />
-            ))}
+        {/* Requirement 4: منوی بالا (نوار ناوبری افقی بالای صفحه زیر هدر) */}
+        {navLayout === 'top' && (
+          <nav className="bg-slate-900/95 backdrop-blur-md border-b border-slate-800 shadow-md px-3 py-2 flex items-center gap-1.5 overflow-x-auto scrollbar-none z-20 shrink-0">
+            {visibleMenuItems.map((item) => {
+              const isActive = location.pathname === item.path;
+              return (
+                <Link
+                  key={item.id}
+                  to={item.path}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
+                    isActive
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+                  }`}
+                >
+                  {getMenuIcon(item.iconName, isActive ? 'text-white' : item.color, 15)}
+                  <span>{item.label}</span>
+                </Link>
+              );
+            })}
             <button
               type="button"
               onClick={() => setIsMenuModalOpen(true)}
-              className="flex flex-col items-center justify-center py-1 px-1.5 text-slate-400 hover:text-purple-300 transition-colors"
-              title="مدیریت منوها"
+              className="px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 text-purple-300 hover:text-white hover:bg-slate-800/80 border border-purple-500/30 whitespace-nowrap shrink-0 mr-auto cursor-pointer"
+              title="تنظیم منوها"
             >
-              <Sliders size={17} className="text-purple-400" />
-              <span className="text-[10px] mt-0.5 whitespace-nowrap font-medium">منوها</span>
+              <Sliders size={14} />
+              <span>منوها</span>
             </button>
           </nav>
         )}
 
         {/* Page Content with Configurable Page Transition Effects */}
         <main className={`flex-1 overflow-y-auto p-3 sm:p-5 relative ${
-          mobileNavPosition === 'bottom' ? 'pb-24 md:pb-6' : 'pb-6 pt-3 md:pt-5'
+          showBottomNav && navLayout === 'bottom' ? 'pb-24' : 'pb-6 pt-3 md:pt-5'
         }`}>
           <div 
             key={location.pathname}
@@ -404,10 +485,10 @@ const Layout = () => {
           </div>
         </main>
 
-        {/* Mobile Navigation Bar - Bottom position if configured (Default) */}
-        {mobileNavPosition === 'bottom' && (
-          <nav className="md:hidden fixed bottom-0 w-full bg-slate-900/95 backdrop-blur-md border-t border-slate-800 shadow-2xl flex justify-around items-center z-20 py-1.5 px-1">
-            {visibleMenuItems.slice(0, 5).map((item) => (
+        {/* Requirement 4: منوی پایین (Bottom Navigation Bar) */}
+        {showBottomNav && navLayout === 'bottom' && (
+          <nav className="fixed bottom-0 left-0 right-0 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 shadow-2xl flex justify-around items-center z-30 py-1.5 px-1">
+            {visibleMenuItems.slice(0, 6).map((item) => (
               <MobileNavItem 
                 key={item.id} 
                 to={item.path} 
@@ -417,16 +498,126 @@ const Layout = () => {
             ))}
             <button
               type="button"
-              onClick={() => setIsMenuModalOpen(true)}
-              className="flex flex-col items-center justify-center py-1 px-1.5 text-slate-400 hover:text-purple-300 transition-colors"
-              title="مدیریت منوها"
+              onClick={() => setIsDrawerOpen(true)}
+              className="flex flex-col items-center justify-center py-1 px-1.5 text-slate-400 hover:text-purple-300 transition-colors cursor-pointer"
+              title="سایر منوها و امکانات"
             >
-              <Sliders size={18} className="text-purple-400" />
-              <span className="text-[10px] mt-0.5 whitespace-nowrap font-medium">منوها</span>
+              <LayoutGrid size={18} className="text-purple-400" />
+              <span className="text-[10px] mt-0.5 whitespace-nowrap font-medium">سایر منوها</span>
             </button>
           </nav>
         )}
       </div>
+
+      {/* Requirement 4: منوی کشویی چپ و منوی کشویی راست (Sliding Off-Canvas Drawer) */}
+      {(isDrawerOpen || navLayout === 'drawer_left' || navLayout === 'drawer_right') && (
+        <>
+          {/* Backdrop Overlay */}
+          {isDrawerOpen && (
+            <div 
+              className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-50 transition-opacity animate-fade-in"
+              onClick={() => setIsDrawerOpen(false)}
+            />
+          )}
+
+          {/* Sliding Drawer Container */}
+          <div 
+            className={`fixed top-0 bottom-0 w-72 max-w-[85vw] bg-slate-900 text-white shadow-2xl z-50 flex flex-col transition-transform duration-300 ease-in-out ${
+              navLayout === 'drawer_left'
+                ? `left-0 border-r border-slate-800 ${isDrawerOpen ? 'translate-x-0' : '-translate-x-full'}`
+                : `right-0 border-l border-slate-800 ${isDrawerOpen ? 'translate-x-0' : 'translate-x-full'}`
+            }`}
+          >
+            {/* Drawer Header */}
+            <div className="p-4 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 bg-emerald-600 rounded-xl flex items-center justify-center font-bold text-white shadow-xs">
+                  {agencyName.charAt(0)}
+                </div>
+                <div className="truncate">
+                  <h3 className="font-bold text-sm text-white truncate max-w-[150px]">{agencyName}</h3>
+                  <span className="text-[10px] text-emerald-400 font-bold">
+                    {navLayout === 'drawer_left' ? 'منوی کشویی چپ' : 'منوی کشویی راست'}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsDrawerOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                title="بستن منو"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Drawer Navigation List */}
+            <nav className="flex-1 overflow-y-auto p-3 space-y-1 text-xs">
+              {visibleMenuItems.map((item) => {
+                const isActive = location.pathname === item.path;
+                return (
+                  <Link
+                    key={item.id}
+                    to={item.path}
+                    onClick={() => setIsDrawerOpen(false)}
+                    className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl font-bold transition-all ${
+                      isActive
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+                    }`}
+                  >
+                    {getMenuIcon(item.iconName, isActive ? 'text-white' : item.color, 18)}
+                    <span>{item.label}</span>
+                  </Link>
+                );
+              })}
+            </nav>
+
+            {/* Drawer Footer Actions */}
+            <div className="p-3 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsDrawerOpen(false);
+                  setIsMenuModalOpen(true);
+                }}
+                className="flex items-center gap-1.5 text-purple-300 hover:text-purple-200 transition-colors cursor-pointer"
+              >
+                <Sliders size={14} />
+                <span>پنهان/نمایش منوها</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsDrawerOpen(false);
+                  setIsFontModalOpen(true);
+                }}
+                className="flex items-center gap-1.5 text-emerald-300 hover:text-emerald-200 transition-colors cursor-pointer"
+              >
+                <Type size={14} />
+                <span>فونت‌ها</span>
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Floating Trigger Button for Drawer (when drawer is closed) */}
+      {(navLayout === 'drawer_left' || navLayout === 'drawer_right') && !isDrawerOpen && (
+        <button
+          type="button"
+          onClick={() => setIsDrawerOpen(true)}
+          className={`fixed bottom-5 z-40 p-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl shadow-xl flex items-center gap-2 cursor-pointer transition-all hover:scale-105 active:scale-95 ${
+            navLayout === 'drawer_left' ? 'left-5' : 'right-5'
+          }`}
+          title={navLayout === 'drawer_left' ? 'باز کردن منوی کشویی چپ' : 'باز کردن منوی کشویی راست'}
+        >
+          <Menu size={20} />
+          <span className="text-xs font-black hidden sm:inline">
+            {navLayout === 'drawer_left' ? 'منوی کشویی چپ' : 'منوی کشویی راست'}
+          </span>
+        </button>
+      )}
 
       {/* Modals for Customization */}
       <MenuVisibilityModal
