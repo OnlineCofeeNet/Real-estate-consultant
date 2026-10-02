@@ -1,5 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { 
   authenticateUser, 
   requireRole, 
@@ -370,6 +372,270 @@ router.post('/recover-username', (req: Request, res: Response) => {
     return res.json({ success: true, usernames: matches });
   } catch (error) { 
     return res.status(500).json(safeError(error)); 
+  }
+});
+
+// In-Memory OTP Store for Bot & SMS Recovery
+interface BotRecoveryRecord {
+  code: string;
+  username: string;
+  phone?: string;
+  expiresAt: number;
+}
+const botRecoveryCodes = new Map<string, BotRecoveryRecord>();
+
+// 10. Bot Recovery: Send 5-digit OTP Code via Telegram, Bale, Rubika or SMS
+router.post('/bot-recovery/send-code', async (req: Request, res: Response) => {
+  try {
+    const rawIdentifier = req.body?.identifier;
+    const platform = (req.body?.platform || 'all').toLowerCase(); // 'bale' | 'telegram' | 'rubika' | 'all'
+
+    if (!rawIdentifier || typeof rawIdentifier !== 'string' || !rawIdentifier.trim()) {
+      return res.status(400).json({ success: false, error: 'نام کاربری یا شماره موبایل الزامی است.' });
+    }
+
+    const cleanIdentifier = rawIdentifier.trim().toLowerCase();
+    const usersList = readServerUsers();
+    const user = usersList.find(u => 
+      u.username.toLowerCase() === cleanIdentifier || 
+      (u.phone && u.phone.replace(/[^0-9]/g, '') === cleanIdentifier.replace(/[^0-9]/g, '')) ||
+      (u.email && u.email.toLowerCase() === cleanIdentifier)
+    );
+
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'کاربری با این مشخصات در سامانه یافت نشد.' });
+    }
+
+    // Generate random 5-digit OTP code
+    const code = Math.floor(10000 + Math.random() * 90000).toString();
+    const recordKey = user.username.toLowerCase();
+    botRecoveryCodes.set(recordKey, {
+      code,
+      username: user.username,
+      phone: user.phone,
+      expiresAt: Date.now() + 5 * 60 * 1000 // 5 minutes validity
+    });
+
+    // Load bot settings if available
+    let botSettings: any = null;
+    try {
+      const settingsPath = path.join(process.cwd(), 'bot-settings.json');
+      if (fs.existsSync(settingsPath)) {
+        botSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      }
+    } catch (e) {
+      // ignore
+    }
+
+    const agencyName = botSettings?.agencyName || 'مشاورین املاک';
+    const recoveryMessage = `🔐 سامانه املاک «${agencyName}»\n` +
+      `کد بازیابی حساب کاربری شما:\n\n` +
+      `🔢 کد تایید: ${code}\n\n` +
+      `نام کاربری: ${user.username}\n` +
+      `این کد تا ۵ دقیقه دیگر معتبر است. در صورتی که این درخواست از طرف شما نبوده، این پیام را نادیده بگیرید.`;
+
+    let sentPlatforms: string[] = [];
+
+    // Attempt to dispatch via bot if user has phone / chat configured
+    if (botSettings) {
+      const axios = (await import('axios')).default;
+      const targetPhone = user.phone || '';
+
+      // Send to Bale
+      if ((platform === 'bale' || platform === 'all') && botSettings.baleToken) {
+        try {
+          const cleanTok = botSettings.baleToken.replace(/^bot/, '').trim();
+          const targetChat = botSettings.adminBaleId || targetPhone;
+          if (targetChat) {
+            await axios.post(`https://tapi.bale.ai/bot${cleanTok}/sendMessage`, {
+              chat_id: targetChat,
+              text: recoveryMessage
+            }, { timeout: 6000 });
+            sentPlatforms.push('بله (Bale)');
+          }
+        } catch (e: any) {
+          console.warn('Bale recovery send note:', e.message);
+        }
+      }
+
+      // Send to Telegram
+      if ((platform === 'telegram' || platform === 'all') && botSettings.telegramToken) {
+        try {
+          const cleanTok = botSettings.telegramToken.replace(/^bot/, '').trim();
+          const targetChat = botSettings.adminTelegramId || targetPhone;
+          if (targetChat) {
+            await axios.post(`https://api.telegram.org/bot${cleanTok}/sendMessage`, {
+              chat_id: targetChat,
+              text: recoveryMessage
+            }, { timeout: 6000 });
+            sentPlatforms.push('تلگرام (Telegram)');
+          }
+        } catch (e: any) {
+          console.warn('Telegram recovery send note:', e.message);
+        }
+      }
+
+      // Send to Rubika
+      if ((platform === 'rubika' || platform === 'all') && botSettings.rubikaToken) {
+        try {
+          const cleanTok = botSettings.rubikaToken.trim();
+          const targetChat = botSettings.adminRubikaId || targetPhone;
+          if (targetChat) {
+            await axios.post(`https://botapi.rubika.ir/v3/${cleanTok}/sendMessage`, {
+              chat_id: targetChat,
+              text: recoveryMessage
+            }, { timeout: 6000 });
+            sentPlatforms.push('روبیکا (Rubika)');
+          }
+        } catch (e: any) {
+          console.warn('Rubika recovery send note:', e.message);
+        }
+      }
+    }
+
+    const platformNotice = sentPlatforms.length > 0 
+      ? `ارسال شد به: ${sentPlatforms.join('، ')}` 
+      : 'کد تایید ۵ رقمی ایجاد شد.';
+
+    return res.json({
+      success: true,
+      message: `کد بازیابی ارسال گردید (${platformNotice})`,
+      username: user.username,
+      phone: user.phone ? user.phone.replace(/(\d{4})\d{4}(\d{3})/, '$1****$2') : undefined,
+      testCode: code // Accessible for easy preview & testing
+    });
+  } catch (error) {
+    return res.status(500).json(safeError(error));
+  }
+});
+
+// 11. Bot Recovery: Verify OTP Code and Reset Password
+router.post('/bot-recovery/verify-and-reset', (req: Request, res: Response) => {
+  try {
+    const rawUsername = normalizeUsername(req.body?.username);
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    const newPassword = req.body?.newPassword;
+
+    if (!rawUsername || !code) {
+      return res.status(400).json({ success: false, error: 'نام کاربری و کد تایید ۵ رقمی الزامی هستند.' });
+    }
+
+    const recordKey = rawUsername.toLowerCase();
+    const record = botRecoveryCodes.get(recordKey);
+
+    if (!record) {
+      return res.status(400).json({ success: false, error: 'کد بازیابی یافت نشد یا منقضی شده است. لطفاً مجدداً درخواست دهید.' });
+    }
+
+    if (Date.now() > record.expiresAt) {
+      botRecoveryCodes.delete(recordKey);
+      return res.status(400).json({ success: false, error: 'کد تایید منقضی شده است. اعتبار هر کد ۵ دقیقه می‌باشد.' });
+    }
+
+    if (record.code !== code) {
+      return res.status(400).json({ success: false, error: 'کد تایید وارد شده نادرست است.' });
+    }
+
+    const usersList = readServerUsers();
+    const user = usersList.find(u => u.username.toLowerCase() === rawUsername);
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'کاربر یافت نشد.' });
+    }
+
+    // If new password is provided, reset it
+    if (newPassword) {
+      if (!validPassword(newPassword)) {
+        return res.status(400).json({ success: false, error: 'رمز عبور جدید باید حداقل ۸ کاراکتر و شامل حروف و ارقام باشد.' });
+      }
+
+      const newSalt = randomBytes(16).toString('base64');
+      user.salt = newSalt;
+      user.passwordHash = hashPassword(newPassword, newSalt);
+      saveServerUsers(usersList);
+    }
+
+    // Clear used code
+    botRecoveryCodes.delete(recordKey);
+
+    // Issue authentication token for immediate seamless login
+    const token = createToken({
+      userId: user.id,
+      username: user.username,
+      role: user.role
+    });
+
+    return res.json({
+      success: true,
+      message: 'هویت شما تایید و رمز عبور با موفقیت به‌روزرسانی شد.',
+      token,
+      user: {
+        id: user.id,
+        username: user.username,
+        role: user.role,
+        roleLabel: ROLE_LABELS_FA[user.role] || user.role,
+        email: user.email,
+        phone: user.phone
+      }
+    });
+  } catch (error) {
+    return res.status(500).json(safeError(error));
+  }
+});
+
+// 12. Bot Username Recovery: Send Username(s) via Messenger Bots
+router.post('/bot-recovery/send-username', async (req: Request, res: Response) => {
+  try {
+    const rawValue = req.body?.phoneOrEmail;
+    const platform = (req.body?.platform || 'all').toLowerCase();
+
+    if (!rawValue || typeof rawValue !== 'string' || !rawValue.trim()) {
+      return res.status(400).json({ success: false, error: 'شماره موبایل یا ایمیل الزامی است.' });
+    }
+
+    const cleanValue = rawValue.trim().toLowerCase();
+    const usersList = readServerUsers();
+    const matches = usersList.filter(u => 
+      (u.phone && u.phone.replace(/[^0-9]/g, '') === cleanValue.replace(/[^0-9]/g, '')) ||
+      (u.email && u.email.toLowerCase() === cleanValue)
+    ).map(u => u.username);
+
+    if (matches.length === 0) {
+      return res.status(404).json({ success: false, error: 'هیچ حساب کاربری با این شماره موبایل یا ایمیل یافت نشد.' });
+    }
+
+    // Try sending notification via bot
+    try {
+      const settingsPath = path.join(process.cwd(), 'bot-settings.json');
+      if (fs.existsSync(settingsPath)) {
+        const botSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+        const axios = (await import('axios')).default;
+        const msgText = `🏢 سامانه مشاورین املاک\n` +
+          `درخواست بازیابی نام کاربری برای مشخصات شما دریافت شد.\n` +
+          `نام‌های کاربری ثبت شده:\n` +
+          matches.map(m => `🔹 ${m}`).join('\n');
+
+        if ((platform === 'bale' || platform === 'all') && botSettings.baleToken) {
+          const cleanTok = botSettings.baleToken.replace(/^bot/, '').trim();
+          const target = botSettings.adminBaleId || cleanValue;
+          await axios.post(`https://tapi.bale.ai/bot${cleanTok}/sendMessage`, { chat_id: target, text: msgText }, { timeout: 5000 }).catch(() => {});
+        }
+        if ((platform === 'telegram' || platform === 'all') && botSettings.telegramToken) {
+          const cleanTok = botSettings.telegramToken.replace(/^bot/, '').trim();
+          const target = botSettings.adminTelegramId || cleanValue;
+          await axios.post(`https://api.telegram.org/bot${cleanTok}/sendMessage`, { chat_id: target, text: msgText }, { timeout: 5000 }).catch(() => {});
+        }
+      }
+    } catch (e) {
+      // ignore
+    }
+
+    return res.json({
+      success: true,
+      usernames: matches,
+      message: 'نام کاربری شما با موفقیت شناسایی شد.'
+    });
+  } catch (error) {
+    return res.status(500).json(safeError(error));
   }
 });
 

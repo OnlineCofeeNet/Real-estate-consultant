@@ -582,3 +582,38 @@ export async function createUserByAdmin(
   await db.users.add(user);
 }
 
+// Bot & Messenger Recovery Services (Bale, Telegram, Rubika, SMS)
+export async function sendBotRecoveryOtp(identifier: string, platform: 'bale' | 'telegram' | 'rubika' | 'all' = 'all') {
+  const { data } = await axios.post('/api/auth/bot-recovery/send-code', { identifier, platform });
+  if (!data.success) {
+    throw new Error(data.error || 'خطا در ارسال کد به پیام‌رسان');
+  }
+  return data;
+}
+
+export async function verifyBotRecoveryAndResetPassword(username: string, code: string, newPassword?: string) {
+  const { data } = await axios.post('/api/auth/bot-recovery/verify-and-reset', { username, code, newPassword });
+  if (!data.success) {
+    throw new Error(data.error || 'کد تایید نامعتبر است');
+  }
+  if (data.token) {
+    setAuthToken(data.token);
+    establishSession({
+      id: data.user.id,
+      username: data.user.username,
+      role: data.user.role,
+      roleLabel: data.user.roleLabel,
+      token: data.token
+    });
+  }
+  return data;
+}
+
+export async function recoverUsernameViaBot(phoneOrEmail: string, platform: 'bale' | 'telegram' | 'rubika' | 'all' = 'all') {
+  const { data } = await axios.post('/api/auth/bot-recovery/send-username', { phoneOrEmail, platform });
+  if (!data.success) {
+    throw new Error(data.error || 'حساب کاربری یافت نشد');
+  }
+  return data;
+}
+

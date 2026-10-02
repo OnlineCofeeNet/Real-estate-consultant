@@ -117,12 +117,35 @@ export function readServerUsers(): StoredServerUser[] {
   try {
     if (fs.existsSync(USERS_STORE_FILE)) {
       const data = fs.readFileSync(USERS_STORE_FILE, 'utf8');
-      return JSON.parse(data) as StoredServerUser[];
+      const list = JSON.parse(data) as StoredServerUser[];
+      if (Array.isArray(list) && list.length > 0) {
+        return list;
+      }
     }
   } catch (e) {
     console.warn('Could not read users-store.json:', e);
   }
-  return [];
+
+  // Seed default administrator account if empty
+  const defaultSalt = randomBytes(16).toString('base64');
+  const defaultAdmin: StoredServerUser = {
+    id: 1,
+    username: 'admin',
+    passwordHash: hashPassword('Admin@1234', defaultSalt),
+    salt: defaultSalt,
+    role: 'admin',
+    phone: '09120000000',
+    email: 'admin@amlak.ir',
+    securityQuestion1: 'شهر تولد شما چیست؟',
+    securityAnswer1Hash: hashPassword('تهران', defaultSalt),
+    securityQuestion2: 'نام اولین مشاور املاک شما چیست؟',
+    securityAnswer2Hash: hashPassword('فراز', defaultSalt),
+    createdAt: Date.now()
+  };
+
+  const initialList = [defaultAdmin];
+  saveServerUsers(initialList);
+  return initialList;
 }
 
 export function saveServerUsers(usersList: StoredServerUser[]): void {

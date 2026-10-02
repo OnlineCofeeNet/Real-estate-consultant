@@ -1,1 +1,17 @@
-[]
+[
+  {
+    "id": 1,
+    "username": "admin",
+    "passwordHash": "RI+i6Zs92E2ei2r8At5as+gYQnlmOYH3eDeDWOIefbg=",
+    "salt": "9h12YhFRvEKYbdFUP2girg==",
+    "role": "admin",
+    "phone": "09120000000",
+    "email": "admin@amlak.ir",
+    "securityQuestion1": "شهر تولد شما چیست؟",
+    "securityAnswer1Hash": "/s+hK0YNOU9Ow3pqkqWP+3qGaafXqjwgf0k7JMGs7jA=",
+    "securityQuestion2": "نام اولین مشاور املاک شما چیست؟",
+    "securityAnswer2Hash": "8hwOgxa6hHebry805f68LdqdmFucwUlBqDUoJb27vDk=",
+    "createdAt": 1790960831572,
+    "lastLoginAt": 1790960835588
+  }
+]
