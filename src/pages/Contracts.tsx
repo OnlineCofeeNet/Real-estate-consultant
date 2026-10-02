@@ -22,7 +22,7 @@ import {
   Search, Filter, Building2, User, Check, CreditCard, Banknote,
   Send, RotateCw, RefreshCw, X, AlertCircle, Share2, CalendarPlus, Download,
   UserCheck, Percent, HelpCircle, ChevronDown, ChevronUp, RotateCcw,
-  Camera, Image as ImageIcon
+  Camera, Image as ImageIcon, Sparkles
 } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
@@ -32,6 +32,7 @@ import { RealEstateCalculatorWidget } from '../components/RealEstateCalculatorWi
 import { PersianDatePicker } from '../components/PersianDatePicker';
 import { ContractDocumentScannerModal } from '../components/ContractDocumentScannerModal';
 import { CalendarSyncModal } from '../components/CalendarSyncModal';
+import { DeepSeekAiAssistantModal } from '../components/DeepSeekAiAssistantModal';
 
 import DatePicker from 'react-multi-date-picker';
 import persian from 'react-date-object/calendars/persian';
@@ -82,6 +83,7 @@ const Contracts = () => {
   const [activeTab, setActiveTab] = useState<'new' | 'list'>('new');
   const [step, setStep] = useState(1);
   const [contractData, setContractData] = useState<Partial<Contract>>(initialContractState);
+  const [isDeepSeekOpen, setIsDeepSeekOpen] = useState(false);
 
   
   const [selectedContracts, setSelectedContracts] = useState<Set<number>>(new Set());
@@ -719,6 +721,15 @@ const Contracts = () => {
           >
             <CalendarPlus size={15} />
             <span>همگام‌سازی تقویم (Google / Outlook)</span>
+          </button>
+
+          <button
+            onClick={() => setIsDeepSeekOpen(true)}
+            className="px-3 py-2 rounded-lg transition-all flex items-center gap-1.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-800 text-white font-bold text-xs shadow-2xs cursor-pointer ring-1 ring-blue-400/30"
+            title="مشاوره حقوقی شروط قرارداد، اسقاط خیارات و حل اختلاف با هوش مصنوعی DeepSeek"
+          >
+            <Sparkles size={15} className="text-yellow-300" />
+            <span>مشاوره قرارداد با DeepSeek</span>
           </button>
         </div>
       </div>
@@ -2561,6 +2572,14 @@ const Contracts = () => {
           setCalendarTargetContractId(undefined);
         }}
         targetContractId={calendarTargetContractId}
+      />
+
+      {/* DeepSeek AI Legal & Contract Advisor Modal */}
+      <DeepSeekAiAssistantModal
+        isOpen={isDeepSeekOpen}
+        onClose={() => setIsDeepSeekOpen(false)}
+        initialPrompt={contractData.type ? `لطفاً بندها و شروط ضروری، ضمانت اجرای تاخیر روزانه (وجه التزام) و شرایط فسخ را برای قرارداد ${contractData.type === 'rent' ? 'اجاره مسکونی' : 'فروش و مبایعه‌نامه'} با مبلغ ${formatCurrency(contractData.price || 0)} تومان بر اساس قوانین جاری املاک در ایران بررسی و پیشنهاد بده.` : undefined}
+        initialContext={contractData.contractNumber ? `شماره قرارداد: ${contractData.contractNumber} | نوع: ${contractData.type === 'rent' ? 'رهن و اجاره' : 'خرید و فروش'} | طرف اول: ${contractData.party1?.fullName || 'نامشخص'} | طرف دوم: ${contractData.party2?.fullName || 'نامشخص'}` : undefined}
       />
     </div>
   );

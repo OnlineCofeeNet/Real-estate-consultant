@@ -62,6 +62,7 @@ import { SYSTEM_FONTS, PREVIEW_TEXTS, applyAppFont } from '../utils/fontManager'
 import { ALL_MENU_ITEMS, DEFAULT_MENU_VISIBILITY, isMenuVisible } from '../utils/menuConfig';
 import { FontManagerModal } from '../components/FontManagerModal';
 import { MenuVisibilityModal } from '../components/MenuVisibilityModal';
+import { DeepSeekAiAssistantModal } from '../components/DeepSeekAiAssistantModal';
 
 const defaultSettings: SettingsType = {
   agencyName: 'مشاورین املاک من',
@@ -178,6 +179,8 @@ const Settings = () => {
   const [isClearingWebhook, setIsClearingWebhook] = useState(false);
   const [testPlatform, setTestPlatform] = useState<'telegram' | 'bale' | 'rubika'>('bale');
   const [testChatId, setTestChatId] = useState('');
+  const [showDeepSeekKey, setShowDeepSeekKey] = useState(false);
+  const [isDeepSeekAssistantOpen, setIsDeepSeekAssistantOpen] = useState(false);
   const [isTestingBot, setIsTestingBot] = useState(false);
   const [botInfo, setBotInfo] = useState<{ configured: boolean; bot?: any; webhook?: any; pollingActive?: boolean } | null>(null);
   const [baleBotInfo, setBaleBotInfo] = useState<{ configured: boolean; bot?: any; pollingActive?: boolean } | null>(null);
@@ -2173,7 +2176,8 @@ const Settings = () => {
                     value={formData.aiProvider || 'gemini'}
                     onChange={e => setFormData({ ...formData, aiProvider: e.target.value as any })}
                   >
-                    <option value="gemini">Google Gemini (پیش‌فرض هوشمند و پرسرعت)</option>
+                    <option value="gemini">Google Gemini (پیش‌فرض هوشمند و پرسرعت گوگل)</option>
+                    <option value="deepseek">DeepSeek AI (دیپ‌سیک - مدل‌های V3 و R1 استدلال عمیق)</option>
                     <option value="openai">OpenAI (ChatGPT / GPT-4o)</option>
                     <option value="claude">Anthropic Claude (کلود ۳.۵ سونات)</option>
                     <option value="custom">سرور اختصاصی / مدل سفارشی (Custom API Endpoint)</option>
@@ -2193,6 +2197,172 @@ const Settings = () => {
                     onChange={e => setFormData({ ...formData, geminiApiKey: e.target.value })}
                   />
                   <span className="text-[10px] text-slate-400 mt-1 block">در صورت خالی بودن، از کلید پیش‌فرض سرور استفاده می‌شود.</span>
+                </div>
+              </div>
+
+              {/* کارت اختصاصی هوش مصنوعی دیپ‌سیک (DeepSeek AI Configuration) */}
+              <div className={`p-5 rounded-2xl border transition-all ${
+                formData.aiProvider === 'deepseek'
+                  ? 'bg-gradient-to-br from-blue-50/80 via-indigo-50/50 to-slate-50 border-blue-300 shadow-sm ring-1 ring-blue-400/20'
+                  : 'bg-slate-50/70 border-slate-200'
+              }`}>
+                <div className="flex items-center justify-between pb-3 mb-4 border-b border-blue-100 flex-wrap gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center font-black text-xs shadow-xs tracking-tighter">
+                      DS
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h4 className="font-bold text-slate-900 text-sm">پیکربندی هوش مصنوعی دیپ‌سیک (DeepSeek AI)</h4>
+                        {formData.aiProvider === 'deepseek' ? (
+                          <span className="text-[10px] bg-blue-600 text-white font-bold px-2 py-0.5 rounded-full shadow-2xs">
+                            سرویس فعال سیستم
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setFormData({ ...formData, aiProvider: 'deepseek' })}
+                            className="text-[10px] bg-slate-200 hover:bg-blue-100 text-slate-700 hover:text-blue-800 font-bold px-2 py-0.5 rounded-full transition-colors cursor-pointer"
+                          >
+                            فعال‌سازی به عنوان پیش‌فرض
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        هوش مصنوعی اقتصادی، فوق‌سریع و مسلط به زبان فارسی با قابلیت استدلال عمیق حقوقی و نگارش آگهی
+                      </p>
+                    </div>
+                  </div>
+                  <a
+                    href="https://platform.deepseek.com"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-xs text-blue-700 hover:text-blue-900 font-bold flex items-center gap-1 bg-white px-3 py-1.5 rounded-xl border border-blue-200 shadow-2xs hover:bg-blue-50 transition-colors"
+                  >
+                    <span>دریافت API Key دیپ‌سیک</span>
+                    <ExternalLink size={12} />
+                  </a>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {/* DeepSeek API Key */}
+                  <div className="md:col-span-1">
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center justify-between">
+                      <span>کلید API دیپ‌سیک (DeepSeek Key)</span>
+                      <span className="text-[10px] font-mono text-blue-600">sk-...</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showDeepSeekKey ? 'text' : 'password'}
+                        placeholder="sk-..."
+                        dir="ltr"
+                        className="w-full border border-slate-200 bg-white rounded-xl p-2.5 pr-3 pl-9 focus:ring-2 focus:ring-blue-500 outline-none transition-all font-mono text-xs text-left"
+                        value={formData.deepseekApiKey || ''}
+                        onChange={e => setFormData({ ...formData, deepseekApiKey: e.target.value })}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowDeepSeekKey(!showDeepSeekKey)}
+                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
+                        title={showDeepSeekKey ? 'مخفی کردن کلید' : 'نمایش کلید'}
+                      >
+                        {showDeepSeekKey ? <EyeOff size={15} /> : <Eye size={15} />}
+                      </button>
+                    </div>
+                    <span className="text-[10px] text-slate-400 mt-1 block">کلید دسترسی از داشبورد platform.deepseek.com</span>
+                  </div>
+
+                  {/* DeepSeek Model Selector */}
+                  <div className="md:col-span-1">
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      مدل منتخب DeepSeek
+                    </label>
+                    <select
+                      className="w-full border border-slate-200 bg-white rounded-xl p-2.5 focus:ring-2 focus:ring-blue-500 outline-none transition-all text-xs font-medium text-slate-800"
+                      value={formData.deepseekModel || 'deepseek-chat'}
+                      onChange={e => setFormData({ ...formData, deepseekModel: e.target.value as any })}
+                    >
+                      <option value="deepseek-chat">deepseek-chat (دیپ‌سیک V3 - پرسرعت و خلاق، ایده‌آل آگهی و پیام‌ها)</option>
+                      <option value="deepseek-reasoner">deepseek-reasoner (دیپ‌سیک R1 - استدلال عمیق، تحلیل حقوقی و قراردادها)</option>
+                    </select>
+                    <span className="text-[10px] text-slate-400 mt-1 block">
+                      {formData.deepseekModel === 'deepseek-reasoner'
+                        ? 'مدل R1 دارای زنجیره تفکر منطقی (Chain-of-Thought) برای تحلیل‌های حقوقی است.'
+                        : 'مدل V3 بسیار سریع و ارزان با درک بی‌نظیر ادبیات فارسی است.'}
+                    </span>
+                  </div>
+
+                  {/* DeepSeek Base URL / Proxy */}
+                  <div className="md:col-span-1">
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      آدرس سرور API (Base URL)
+                    </label>
+                    <input
+                      type="url"
+                      placeholder="https://api.deepseek.com"
+                      dir="ltr"
+                      className="w-full border border-slate-200 bg-white rounded-xl p-2.5 focus:ring-2 focus:ring-blue-500 outline-none transition-all font-mono text-xs text-left"
+                      value={formData.deepseekApiUrl || ''}
+                      onChange={e => setFormData({ ...formData, deepseekApiUrl: e.target.value })}
+                    />
+                    <span className="text-[10px] text-slate-400 mt-1 block">در صورت خالی بودن، https://api.deepseek.com پیش‌فرض خواهد بود.</span>
+                  </div>
+                </div>
+
+                {/* مزایای هوش مصنوعی دیپ‌سیک و دکمه تست */}
+                <div className="mt-4 pt-3 border-t border-blue-100 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+                  <div className="flex items-center gap-2.5 flex-wrap text-[11px]">
+                    <span className="flex items-center gap-1 text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
+                      <CheckCircle2 size={12} />
+                      استدلال عمیق فارسی
+                    </span>
+                    <span className="flex items-center gap-1 text-blue-700 font-bold bg-blue-50 px-2 py-0.5 rounded-md border border-blue-200">
+                      <CheckCircle2 size={12} />
+                      هزینه کمتر از یک‌دهم مدل‌های خارجی
+                    </span>
+                    <span className="flex items-center gap-1 text-purple-700 font-bold bg-purple-50 px-2 py-0.5 rounded-md border border-purple-200">
+                      <CheckCircle2 size={12} />
+                      تولید خودکار آگهی برای دیوار، شیپور، تلگرام و بله
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsDeepSeekAssistantOpen(true)}
+                      className="px-3.5 py-1.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white rounded-xl text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer ring-1 ring-indigo-400/30"
+                      title="باز کردن پنجره تعاملی هوش مصنوعی DeepSeek"
+                    >
+                      <Bot size={14} />
+                      <span>دستیار چت DeepSeek</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const toastId = toast.loading('در حال تست اتصال به هوش مصنوعی DeepSeek...');
+                        try {
+                          const res = await axios.post('/api/ai/test-connection', {
+                            provider: 'deepseek',
+                            apiKey: formData.deepseekApiKey,
+                            model: formData.deepseekModel || 'deepseek-chat',
+                            apiUrl: formData.deepseekApiUrl
+                          });
+                          if (res.data?.success) {
+                            toast.success(`اتصال به DeepSeek (${res.data.model}) برقرار شد! (${res.data.latencyMs}ms)`, { id: toastId });
+                          } else {
+                            toast.error(res.data?.error || 'خطا در ارتباط با DeepSeek', { id: toastId });
+                          }
+                        } catch (e: any) {
+                          toast.error(e.response?.data?.error || e.message || 'خطا در ارسال درخواست تست', { id: toastId });
+                        }
+                      }}
+                      className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Sparkles size={13} />
+                      <span>تست اختصاصی DeepSeek</span>
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -2298,16 +2468,17 @@ const Settings = () => {
                 <button
                   type="button"
                   onClick={async () => {
-                    const toastId = toast.loading('در حال تست اتصال به سرویس هوش مصنوعی...');
+                    const activeProvider = formData.aiProvider || 'gemini';
+                    const toastId = toast.loading(`در حال تست اتصال به سرویس هوش مصنوعی (${activeProvider})...`);
                     try {
-                      const res = await axios.post('/api/ai/analyze-ticket', {
-                        ticketNumber: 'TEST-001',
-                        senderName: 'کاربر آزمایشی',
-                        category: 'general',
-                        message: 'سلام، این یک پیام آزمایشی جهت اعتبارسنجی اتصال به مدل هوش مصنوعی است.'
+                      const res = await axios.post('/api/ai/test-connection', {
+                        provider: activeProvider,
+                        apiKey: activeProvider === 'deepseek' ? formData.deepseekApiKey : formData.geminiApiKey,
+                        model: activeProvider === 'deepseek' ? formData.deepseekModel : undefined,
+                        apiUrl: activeProvider === 'deepseek' ? formData.deepseekApiUrl : undefined
                       });
                       if (res.data?.success) {
-                        toast.success(`اتصال به مدل هوش مصنوعی (${res.data?.model || 'Gemini'}) با موفقیت برقرار است!`, { id: toastId });
+                        toast.success(`اتصال به مدل ${res.data.provider || activeProvider} (${res.data.model || ''}) با موفقیت برقرار است! زمان پاسخ: ${res.data.latencyMs || 0}ms`, { id: toastId });
                       } else {
                         toast.error(res.data?.error || 'خطا در برقراری ارتباط با مدل هوش مصنوعی', { id: toastId });
                       }
@@ -2318,7 +2489,7 @@ const Settings = () => {
                   className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-2 cursor-pointer"
                 >
                   <Sparkles size={15} />
-                  <span>تست اتصال به هوش مصنوعی</span>
+                  <span>تست اتصال به هوش مصنوعی ({formData.aiProvider || 'gemini'})</span>
                 </button>
 
                 <Link
@@ -3113,6 +3284,12 @@ const Settings = () => {
         isOpen={isMenuModalOpen}
         onClose={() => setIsMenuModalOpen(false)}
         currentVisibility={formData.menuVisibility}
+      />
+
+      {/* DeepSeek AI Real Estate Assistant Modal */}
+      <DeepSeekAiAssistantModal
+        isOpen={isDeepSeekAssistantOpen}
+        onClose={() => setIsDeepSeekAssistantOpen(false)}
       />
     </div>
   );

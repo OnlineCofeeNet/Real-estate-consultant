@@ -26,6 +26,7 @@ import { db } from '../db/db';
 import { toPersianDigits } from '../utils/format';
 import { InAppNotificationCenter } from './InAppNotificationCenter';
 import { RealEstateCalculatorWidget } from './RealEstateCalculatorWidget';
+import { DeepSeekAiAssistantModal } from './DeepSeekAiAssistantModal';
 import { UserMenu } from './AuthGate';
 
 interface TopHeaderProps {
@@ -51,6 +52,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const customersCount = useLiveQuery(() => db.customers.count()) || 0;
 
   const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
+  const [isDeepSeekOpen, setIsDeepSeekOpen] = useState(false);
 
   const [currentDateTime, setCurrentDateTime] = useState<{
     dateStr: string;
@@ -222,6 +224,18 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               </Link>
             </div>
 
+            {/* دکمه دستیار هوش مصنوعی DeepSeek */}
+            <button
+              type="button"
+              onClick={() => setIsDeepSeekOpen(true)}
+              className="px-2.5 py-1.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-800 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-xs transition-all cursor-pointer ring-1 ring-blue-400/40"
+              title="دستیار هوش مصنوعی DeepSeek (نگارش آگهی، استدلال حقوقی و قراردادها)"
+            >
+              <Sparkles size={14} className="text-yellow-300 animate-pulse" />
+              <span className="hidden sm:inline">هوش مصنوعی DeepSeek</span>
+              <span className="sm:hidden font-mono text-[10px]">DeepSeek</span>
+            </button>
+
             {/* دکمه ابزارک ماشین‌حساب تخصصی املاک */}
             <button
               type="button"
@@ -313,6 +327,12 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       <RealEstateCalculatorWidget
         isOpen={isCalculatorOpen}
         onClose={() => setIsCalculatorOpen(false)}
+      />
+
+      {/* DeepSeek AI Real Estate Assistant Modal */}
+      <DeepSeekAiAssistantModal
+        isOpen={isDeepSeekOpen}
+        onClose={() => setIsDeepSeekOpen(false)}
       />
     </>
   );

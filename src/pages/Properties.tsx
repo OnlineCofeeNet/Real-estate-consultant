@@ -25,6 +25,7 @@ import { PropertyLocationPicker } from '../components/PropertyLocationPicker';
 import { VoiceSpeechToTextButton } from '../components/VoiceSpeechToTextButton';
 import { checkDuplicateProperty, type DuplicateDetectionResult } from '../utils/propertyDuplicateChecker';
 import { getActiveUser, setActiveUser, ensureDefaultAgents, type ActiveUserState } from '../utils/activeUserManager';
+import { DeepSeekAiAssistantModal } from '../components/DeepSeekAiAssistantModal';
 
 const DOCUMENT_TYPES = [
   'تک‌برگ',
@@ -179,6 +180,7 @@ export default function Properties() {
   const [instagramModalProperty, setInstagramModalProperty] = useState<Property | null>(null);
   const [isExcelModalOpen, setIsExcelModalOpen] = useState(false);
   const [visibilityModalProperty, setVisibilityModalProperty] = useState<Property | null>(null);
+  const [isDeepSeekAssistantOpen, setIsDeepSeekAssistantOpen] = useState(false);
   const settings = useLiveQuery(() => db.settings.get(1));
 
   // Active User / Agent State (Requirement 5)
@@ -422,6 +424,16 @@ export default function Properties() {
           <span>تطبیق هوشمند املاک با متقاضیان</span>
           <span className="text-[10px] bg-purple-100 text-purple-800 px-2 py-0.5 rounded-full font-bold">هوش مصنوعی</span>
         </Link>
+        <button
+          type="button"
+          onClick={() => setIsDeepSeekAssistantOpen(true)}
+          className="px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-800 text-white shadow-2xs flex items-center gap-2 transition-all shrink-0 cursor-pointer ring-1 ring-blue-400/30"
+          title="دستیار هوش مصنوعی DeepSeek: نگارش متن آگهی ملک و تحلیل قیمت"
+        >
+          <Sparkles size={15} className="text-yellow-300" />
+          <span>هوش مصنوعی DeepSeek</span>
+          <span className="text-[10px] bg-white/20 text-white px-2 py-0.5 rounded-full font-bold">DeepSeek V3 / R1</span>
+        </button>
       </div>
 
       {/* نوار وضعیت دسترسی نقش مباشر / مدیریت (Requirement 5) */}
@@ -1099,6 +1111,12 @@ export default function Properties() {
         </div>
       )}
 
+      {/* DeepSeek AI Real Estate Assistant Modal */}
+      <DeepSeekAiAssistantModal
+        isOpen={isDeepSeekAssistantOpen}
+        onClose={() => setIsDeepSeekAssistantOpen(false)}
+      />
+
       <style>{`
         .input { width: 100%; padding: 0.55rem 0.75rem; border: 1px solid #e2e8f0; border-radius: 0.5rem; background: white; font-size: 0.9rem; outline: none; }
         .input:focus { border-color: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.12); }
@@ -1642,24 +1660,62 @@ function PropertyForm({
             {/* توضیحات */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <div className="flex items-center justify-between mb-1.5">
+                <div className="flex items-center justify-between mb-1.5 flex-wrap gap-1">
                   <label className="text-xs font-medium text-slate-700">توضیحات عمومی ملک</label>
-                  <VoiceSpeechToTextButton
-                    mode="text"
-                    buttonLabel="🎙️ دیکته صوتی توضیحات"
-                    onTranscript={(spokenText) => {
-                      setForm((prev) => ({
-                        ...prev,
-                        description: prev.description ? `${prev.description} ${spokenText}` : spokenText
-                      }));
-                    }}
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const toastId = toast.loading('در حال نگارش متن آگهی با هوش مصنوعی DeepSeek...');
+                        try {
+                          const res = await axios.post('/api/ai/generate-property-ad', {
+                            title: form.title || 'ملک ویژه',
+                            propertyType: form.propertyType,
+                            dealType: form.transactionType === 'sale' ? 'sale' : 'rent',
+                            area: form.area || 100,
+                            rooms: form.bedrooms || 2,
+                            floor: form.floor || 1,
+                            neighborhood: form.neighborhood || form.address || 'منطقه',
+                            price: form.price,
+                            deposit: form.deposit,
+                            monthlyRent: form.rent,
+                            features: form.features || [],
+                            tone: 'luxury'
+                          });
+                          if (res.data?.success && res.data.description) {
+                            setForm((prev) => ({ ...prev, description: res.data.description }));
+                            toast.success(`متن آگهی با موفقیت توسط هوش مصنوعی (${res.data.source || 'DeepSeek'}) تولید شد ✨`, { id: toastId });
+                          } else {
+                            toast.error('خطا در تولید متن آگهی', { id: toastId });
+                          }
+                        } catch (err: any) {
+                          toast.error(`خطا: ${err.message}`, { id: toastId });
+                        }
+                      }}
+                      className="px-2.5 py-1 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 shadow-2xs transition-all cursor-pointer ring-1 ring-blue-400/30"
+                      title="نگارش خودکار متن تبلیغاتی آگهی برای دیوار و پیام‌رسان‌ها با هوش مصنوعی DeepSeek"
+                    >
+                      <Sparkles size={12} className="text-yellow-300" />
+                      <span>نگارش آگهی با DeepSeek</span>
+                    </button>
+
+                    <VoiceSpeechToTextButton
+                      mode="text"
+                      buttonLabel="🎙️ دیکته صوتی توضیحات"
+                      onTranscript={(spokenText) => {
+                        setForm((prev) => ({
+                          ...prev,
+                          description: prev.description ? `${prev.description} ${spokenText}` : spokenText
+                        }));
+                      }}
+                    />
+                  </div>
                 </div>
                 <textarea 
                   className="input min-h-[90px] text-xs leading-relaxed" 
                   value={form.description || ''} 
                   onChange={(e) => update('description', e.target.value)} 
-                  placeholder="توضیحات ملک را بنویسید یا با دکمه دیکته صوتی بگویید..."
+                  placeholder="توضیحات ملک را بنویسید یا با دکمه نگارش DeepSeek و دیکته صوتی ایجاد نمایید..."
                 />
               </div>
 

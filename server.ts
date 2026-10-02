@@ -9,6 +9,7 @@ import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { GoogleGenAI } from '@google/genai';
+import { generateAiCompletion } from './src/server/aiService.ts';
 import authRouter from './src/routes/auth.ts';
 import { authenticateUser, requireRole, requirePermission } from './src/server/rbac.ts';
 
@@ -1329,7 +1330,164 @@ async function startServer() {
     }
   });
 
-  // API Route: AI-Powered Real Estate Ad Description Generator
+  // API Route: Test AI Connection Endpoint (Supports DeepSeek, Gemini, OpenAI, Claude)
+  app.post('/api/ai/test-connection', async (req, res) => {
+    try {
+      const { provider, apiKey, model, apiUrl } = req.body || {};
+      const testSettings = {
+        ...cachedSettings,
+        aiProvider: provider || cachedSettings?.aiProvider || 'deepseek',
+        deepseekApiKey: apiKey || cachedSettings?.deepseekApiKey,
+        deepseekModel: model || cachedSettings?.deepseekModel || 'deepseek-chat',
+        deepseekApiUrl: apiUrl || cachedSettings?.deepseekApiUrl,
+        geminiApiKey: apiKey || cachedSettings?.geminiApiKey,
+        openaiApiKey: apiKey || cachedSettings?.openaiApiKey,
+        openaiModel: model || cachedSettings?.openaiModel
+      };
+
+      const result = await generateAiCompletion({
+        prompt: 'سلام! یک جمله کوتاه و حرفه‌ای به زبان فارسی در رابطه با اتصال موفقیت‌آمیز به سامانه هوشمند مشاورین املاک بگو.',
+        settings: testSettings
+      });
+
+      return res.json({
+        success: true,
+        provider: result.provider,
+        model: result.model,
+        latencyMs: result.latencyMs,
+        reply: result.text,
+        reasoning: result.reasoning
+      });
+    } catch (err: any) {
+      console.warn('AI test connection error:', err.message);
+      const errMsg = err.response?.data?.error?.message || err.response?.data?.error || err.message;
+      return res.status(200).json({
+        success: false,
+        error: errMsg || 'خطا در برقراری ارتباط با مدل هوش مصنوعی'
+      });
+    }
+  });
+
+  // API Route: Interactive AI Chat Copilot (DeepSeek V3 / R1 Reasoner & Multi-Provider)
+  app.post('/api/ai/chat', async (req, res) => {
+    try {
+      const {
+        prompt,
+        messages,
+        provider,
+        model,
+        apiKey,
+        apiUrl,
+        systemPrompt,
+        temperature
+      } = req.body || {};
+
+      if (!prompt && (!messages || messages.length === 0)) {
+        return res.status(400).json({ success: false, error: 'متن پیام الزامی است.' });
+      }
+
+      const effectiveAgencyName = cachedSettings?.agencyName || 'مشاورین املاک فراز';
+      const defaultSystemPrompt = `شما «دستیار هوش مصنوعی فوق‌حرفه‌ای و تخصصی مشاورین املاک در ایران» (قدرت‌گرفته از هوش مصنوعی DeepSeek) هستید که برای مدیریت و کادر مشاور املاک «${effectiveAgencyName}» فعالیت می‌کنید.
+تخصص‌های اصلی شما:
+۱. تحلیل، ویرایش و نگارش بندها و شروط تخصصی قراردادهای اجاره، رهن، مبایعه‌نامه، صلح، سرقفلی و پیش‌فروش مطابق قوانین جاری کشور (قانون مدنی و روابط موجر و مستأجر سال‌های ۱۳۵۶ و ۱۳۷۶ و قانون الزام به ثبت رسمی معاملات اموال غیرمنقول).
+۲. نگارش متن‌های جذاب، استاندارد و متقاعدکننده آگهی ملک برای دیوار، شیپور، تلگرام، بله، روبیکا و اینستاگرام همراه با ایموجی‌های گیرا و کال‌تواکشن قوی.
+۳. فرمول‌ها و محاسبات املاک: تبدیل رهن و اجاره بر اساس عرف بازار (نرخ تبدیل عرفی یا مصوب)، محاسبه کمیسیون و تعرفه مصوب اتحادیه به همراه ۹ درصد مالیات ارزش افزوده.
+۴. تحلیل نیاز مشتریان و تطبیق هوشمند بودجه و متراژ با فایل‌های منطقه.
+۵. نگارش پاسخ‌های اداری، پیامک‌های رسمی، اخطاریه‌های تخلیه یا تمدید و پیام‌های خوشامدگویی.
+
+لحن شما کاملاً حرفه‌ای، محترمانه، دقیق و مسلط به اصطلاحات صنفی املاک در ایران (کافه خیارات، وجه التزام، سرقفلی، حق کسب و پیشه، عرصه و اعیان، سند تک‌برگ، مفاصاحساب و...) باشد.`;
+
+      const aiResult = await generateAiCompletion({
+        prompt,
+        messages,
+        systemPrompt: systemPrompt || defaultSystemPrompt,
+        provider: provider || cachedSettings?.aiProvider || 'deepseek',
+        model: model || (provider === 'deepseek' ? (cachedSettings?.deepseekModel || 'deepseek-chat') : undefined),
+        apiKey: apiKey || (provider === 'deepseek' ? cachedSettings?.deepseekApiKey : undefined),
+        apiUrl: apiUrl || (provider === 'deepseek' ? cachedSettings?.deepseekApiUrl : undefined),
+        temperature: typeof temperature === 'number' ? temperature : 0.7,
+        settings: cachedSettings
+      });
+
+      return res.json({
+        success: true,
+        text: aiResult.text,
+        reasoning: aiResult.reasoning,
+        model: aiResult.model,
+        provider: aiResult.provider,
+        latencyMs: aiResult.latencyMs
+      });
+    } catch (err: any) {
+      console.warn('AI chat error:', err.message);
+      const errMsg = err.response?.data?.error?.message || err.response?.data?.error || err.message;
+      return res.status(200).json({
+        success: false,
+        error: errMsg || 'خطا در برقراری ارتباط با مدل هوش مصنوعی'
+      });
+    }
+  });
+
+  // API Route: AI Contract & Legal Clause Advisor (DeepSeek Reasoner R1 / Chat)
+  app.post('/api/ai/contract-advisor', async (req, res) => {
+    try {
+      const {
+        contractType = 'اجاره‌نامه مسکونی',
+        title,
+        propertyDetails,
+        parties,
+        financialTerms,
+        existingClauses = [],
+        userQuery,
+        preferredModel
+      } = req.body || {};
+
+      const effectiveAgencyName = cachedSettings?.agencyName || 'مشاور املاک';
+      const prompt = `یک قرارداد در سامانه املاک «${effectiveAgencyName}» در حال تنظیم یا بررسی است.
+مشخصات قرارداد:
+- نوع قرارداد: ${contractType}
+- عنوان: ${title || 'ثبت قرارداد جدید'}
+- مشخصات ملک: ${propertyDetails || 'مشخص نشده'}
+- طرفین قرارداد: ${parties || 'موجر و مستأجر'}
+- شرایط مالی (مبلغ، رهن و اجاره): ${financialTerms || 'ثبت نشده'}
+- شروط و بندهای ثبت‌شده تاکنون:
+${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${i + 1}. ${c}`).join('\n') : 'هنوز شرط خاصی ثبت نشده است.'}
+
+پرسش یا درخواست ویژه مشاور:
+«${userQuery || 'لطفاً شروط ضروری، بندهای اطمینان‌بخش حقوقی، شرایط فسخ، تاخیر، و توصیه‌های پیشگیرانه از دعاوی قضایی را پیشنهاد دهید.'}»
+
+وظایف شما:
+۱. تحلیل حقوقی ریسک‌های احتمالی قرارداد بر اساس قوانین روابط موجر و مستأجر سال ۷۶ و قانون الزام به ثبت معاملات غیرمنقول.
+۲. پیشنهاد دقیق ۳ الی ۵ بند و شرط طلایی و محکم جهت درج در قرارداد (با شماره‌گذاری و متن آماده کپی).
+۳. تعیین وجه التزام و خسارت تاخیر روزانه متناسب با عرف.
+۴. پاسخ مستقیم به پرسش یا دغدغه مطروحه مشاور املاک.`;
+
+      const aiResult = await generateAiCompletion({
+        prompt,
+        systemPrompt: 'شما کارشناس ارشد حقوق املاک و مشاور حقوقی اتحادیه مشاورین املاک در ایران هستید. متن خروجی باید کاملاً ساختاریافته، دقیق و مبتنی بر قوانین و آرای قضایی جاری ایران باشد.',
+        provider: 'deepseek',
+        model: preferredModel || cachedSettings?.deepseekModel || 'deepseek-reasoner',
+        settings: cachedSettings
+      });
+
+      return res.json({
+        success: true,
+        advice: aiResult.text,
+        reasoning: aiResult.reasoning,
+        model: aiResult.model,
+        provider: aiResult.provider,
+        latencyMs: aiResult.latencyMs
+      });
+    } catch (err: any) {
+      console.warn('AI contract advisor error:', err.message);
+      const errMsg = err.response?.data?.error?.message || err.response?.data?.error || err.message;
+      return res.status(200).json({
+        success: false,
+        error: errMsg || 'خطا در دریافت مشاوره حقوقی قرارداد'
+      });
+    }
+  });
+
+  // API Route: AI-Powered Real Estate Ad Description Generator (DeepSeek / Gemini / Multi-Provider)
   app.post('/api/ai/generate-property-ad', async (req, res) => {
     try {
       const validation = generateDescriptionSchema.safeParse(req.body);
@@ -1359,7 +1517,7 @@ async function startServer() {
 
         return `${toneHeader}\n\n` +
           `🏷️ مشخصات کلی: ${dealStr} ${typeStr} در بهترین لوکیشن ${data.neighborhood}\n` +
-          `📐 متراژ بنا: ${data.area} متر مربع ${data.rooms ? `| ${data.rooms} خواب استاندار با نورگیر عالی` : ''}\n` +
+          `📐 متراژ بنا: ${data.area} متر مربع ${data.rooms ? `| ${data.rooms} خواب استاندارد با نورگیر عالی` : ''}\n` +
           `🏢 موقعیت و طبقه: ${data.floor ? `طبقه ${data.floor}` : 'ساختمان شیک و خوش‌ساخت'}\n` +
           `📍 دسترسی آسان به شریان‌های اصلی، مراکز خرید و امکانات شهری منطقه` +
           featStr + priceStr + rentStr +
@@ -1367,21 +1525,12 @@ async function startServer() {
           `📞 جهت بازدید اختصاصی و دریافت اطلاعات تکمیلی تماس بگیرید.`;
       };
 
-      const apiKey = process.env.GEMINI_API_KEY;
-      if (!apiKey) {
-        return res.json({
-          success: true,
-          description: buildFallbackText(),
-          source: 'template'
-        });
-      }
-
       const prompt = `شما یک مشاور املاک فوق‌حرفه‌ای و متخصص تولید محتوای بازاریابی املاک در ایران هستید.
 بر اساس مشخصات زیر یک متن آگهی تبلیغاتی بسیار جذاب، شیوا، معتبر و ترغیب‌کننده برای کانال‌های تلگرام، بله، روبیکا، دیوار و شیپور بنویسید.
 مشخصات ملک:
 - عنوان: ${data.title || 'ملک برتر'}
-- نوع معامله: ${data.dealType === 'rent' ? 'اجاره/رهن' : data.dealType === 'presale' ? 'پیش‌فروش' : 'فروش'}
-- نوع ملک: ${data.propertyType}
+- نوع معامله: ${dealStr}
+- نوع ملک: ${typeStr}
 - متراژ: ${data.area} متر مربع
 - تعداد خواب: ${data.rooms || 'مشخص نشده'}
 - طبقه: ${data.floor || 'مشخص نشده'}
@@ -1396,53 +1545,31 @@ async function startServer() {
 در پایان کال تو اکشن (دعوت به اقدام برای تماس و هماهنگی بازدید) بگذار.
 فقط متن آگهی نهایی را خروجی بده بدون مقدمه یا توضیح اضافی.`;
 
-      const ai = new GoogleGenAI();
-      let generatedText = '';
-      let usedModel = 'gemini-3.8-flash';
-
-      // 1. Try primary model: gemini-3.8-flash
       try {
-        const response = await ai.models.generateContent({
-          model: 'gemini-3.8-flash',
-          contents: prompt
+        const aiResult = await generateAiCompletion({
+          prompt,
+          systemPrompt: 'شما دستیار هوش مصنوعی متخصص بازاریابی و نگارش آگهی‌های املاک در ایران هستید.',
+          settings: cachedSettings
         });
-        generatedText = response.text?.trim() || '';
+
+        return res.json({
+          success: true,
+          description: aiResult.text || buildFallbackText(),
+          source: aiResult.provider,
+          model: aiResult.model,
+          latencyMs: aiResult.latencyMs
+        });
       } catch (primaryErr: any) {
-        console.warn('Primary Gemini model (gemini-3.8-flash) unavailable or busy, switching to fallback model:', primaryErr.message);
-        
-        // 2. Try fallback lightweight model: gemini-3.1-flash-lite
-        try {
-          usedModel = 'gemini-3.1-flash-lite';
-          const fallbackRes = await ai.models.generateContent({
-            model: 'gemini-3.1-flash-lite',
-            contents: prompt
-          });
-          generatedText = fallbackRes.text?.trim() || '';
-        } catch (secondaryErr: any) {
-          console.warn('Secondary Gemini model unavailable as well:', secondaryErr.message);
-          // 3. Gracefully use professional real estate template so user flow is never interrupted
-          return res.json({
-            success: true,
-            description: buildFallbackText(),
-            source: 'template',
-            notice: 'به علت ترافیک موقت سرور هوش مصنوعی، متن حرفه‌ای بر اساس مشخصات ملک ایجاد شد.'
-          });
-        }
+        console.warn('AI ad generation warning, falling back to template:', primaryErr.message);
+        return res.json({
+          success: true,
+          description: buildFallbackText(),
+          source: 'template',
+          notice: `از الگوی آماده استفاده شد (${primaryErr.message})`
+        });
       }
-
-      if (!generatedText) {
-        generatedText = buildFallbackText();
-      }
-
-      return res.json({
-        success: true,
-        description: generatedText,
-        source: 'gemini',
-        model: usedModel
-      });
     } catch (err: any) {
       console.warn('AI ad generation notice:', err.message);
-      // Even on general error, return a rich fallback ad so the user never faces a blocking failure
       const fallback = `✨ فرصت استثنایی ملک در ${req.body?.neighborhood || 'منطقه'}\n` +
         `📐 متراژ: ${req.body?.area || '۱۰۰'} متر مربع\n` +
         `📞 جهت هماهنگی بازدید و اطلاعات کامل با مشاور تماس حاصل فرمایید.`;
@@ -1657,19 +1784,6 @@ async function startServer() {
         model: 'template'
       };
 
-      if (!apiKey) {
-        return res.json(fallbackTicketResponse);
-      }
-
-      const ai = new GoogleGenAI({
-        apiKey: process.env.GEMINI_API_KEY,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build'
-          }
-        }
-      });
-
       const prompt = `شما دستیار هوش مصنوعی ویژه «مدیریت مشاور املاک ${effectiveAgencyName}» هستید.
 یک کاربر یا مشتری در سامانه تیکت یا از طریق ربات‌های پیام‌رسان (تلگرام/بله/روبیکا) پیامی ارسال کرده است.
 مشخصات پیام کاربر:
@@ -1701,37 +1815,21 @@ async function startServer() {
   "aiSuggestedReply": "متن رسمی پیش‌فرض"
 }`;
 
-      let resultText = '';
-      let usedModel = 'gemini-3.8-flash';
-
       try {
-        const aiRes = await ai.models.generateContent({
-          model: 'gemini-3.8-flash',
-          contents: prompt
+        const aiResult = await generateAiCompletion({
+          prompt,
+          systemPrompt: 'شما دستیار هوش مصنوعی تحلیل تیکت‌ها و پیام‌های مراجعین برای مدیریت مشاور املاک هستید. خروجی باید حتماً به صورت یک آبجکت JSON معتبر باشد.',
+          jsonMode: true,
+          settings: cachedSettings
         });
-        resultText = aiRes.text?.trim() || '';
-      } catch (err: any) {
-        console.warn('Gemini 3.8 flash ticket analysis fallback:', err.message);
-        try {
-          usedModel = 'gemini-3.1-flash-lite';
-          const fallbackRes = await ai.models.generateContent({
-            model: 'gemini-3.1-flash-lite',
-            contents: prompt
-          });
-          resultText = fallbackRes.text?.trim() || '';
-        } catch {
-          return res.json(fallbackTicketResponse);
+
+        let cleaned = aiResult.text;
+        if (cleaned.includes('```json')) {
+          cleaned = cleaned.split('```json')[1].split('```')[0].trim();
+        } else if (cleaned.includes('```')) {
+          cleaned = cleaned.split('```')[1].split('```')[0].trim();
         }
-      }
 
-      let cleaned = resultText;
-      if (cleaned.includes('```json')) {
-        cleaned = cleaned.split('```json')[1].split('```')[0].trim();
-      } else if (cleaned.includes('```')) {
-        cleaned = cleaned.split('```')[1].split('```')[0].trim();
-      }
-
-      try {
         const parsed = JSON.parse(cleaned);
         return res.json({
           success: true,
@@ -1740,9 +1838,13 @@ async function startServer() {
           actionRecommendations: Array.isArray(parsed.actionRecommendations) ? parsed.actionRecommendations : fallbackTicketResponse.actionRecommendations,
           aiDraftOptions: parsed.aiDraftOptions || fallbackTicketResponse.aiDraftOptions,
           aiSuggestedReply: parsed.aiSuggestedReply || parsed.aiDraftOptions?.formal || fallbackTicketResponse.aiSuggestedReply,
-          model: usedModel
+          model: aiResult.model,
+          provider: aiResult.provider,
+          reasoning: aiResult.reasoning,
+          latencyMs: aiResult.latencyMs
         });
-      } catch {
+      } catch (err: any) {
+        console.warn('AI ticket analysis fallback notice:', err.message);
         return res.json(fallbackTicketResponse);
       }
     } catch (e: any) {

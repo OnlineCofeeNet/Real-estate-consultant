@@ -214,8 +214,11 @@ export interface Settings {
   agents?: AgentProfile[]; // فهرست مباشرین املاک (تنظیم شده در تنظیمات)
 
   // AI Configuration (API Keys & Manager-First Approval)
-  aiProvider?: 'gemini' | 'openai' | 'claude' | 'custom';
+  aiProvider?: 'gemini' | 'deepseek' | 'openai' | 'claude' | 'custom';
   geminiApiKey?: string;
+  deepseekApiKey?: string;
+  deepseekModel?: 'deepseek-chat' | 'deepseek-reasoner' | string;
+  deepseekApiUrl?: string;
   openaiApiKey?: string;
   openaiModel?: string;
   claudeApiKey?: string;
