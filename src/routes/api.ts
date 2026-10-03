@@ -124,7 +124,7 @@ createCrudRoutes('users', users, [authenticateUser, requireRole('admin')]);
 // Global Settings - strictly admin only for write operations
 router.get('/settings', authenticateUser, requireRole('admin'), async (req: AuthenticatedRequest, res) => { 
   try { 
-    const result = await db.select().from(settings).where(and(eq(settings.id, 1), eq(settings.agencyId, req.user!.agencyId))); 
+    const result = await db.select().from(settings).where(eq(settings.agencyId, req.user!.agencyId)); 
     res.json(result.length > 0 ? result[0].data : null); 
   } catch (e: any) { 
     res.status(500).json({ error: e.message }); 
@@ -134,8 +134,8 @@ router.get('/settings', authenticateUser, requireRole('admin'), async (req: Auth
 router.post('/settings', authenticateUser, requireRole('admin'), async (req: AuthenticatedRequest, res) => { 
   try { 
     const result = await db.insert(settings)
-      .values({ id: 1, agencyId: req.user!.agencyId, data: req.body })
-      .onConflictDoUpdate({ target: settings.id, set: { data: req.body } })
+      .values({ agencyId: req.user!.agencyId, data: req.body })
+      .onConflictDoUpdate({ target: settings.agencyId, set: { data: req.body } })
       .returning(); 
     await addAuditLog('create/update', 'settings', 'Updated agency settings', req.user?.username, req.user!.agencyId); 
     res.json(result[0]?.id); 
@@ -146,7 +146,7 @@ router.post('/settings', authenticateUser, requireRole('admin'), async (req: Aut
 
 router.put('/settings/1', authenticateUser, requireRole('admin'), async (req: AuthenticatedRequest, res) => { 
   try { 
-    await db.update(settings).set({ data: req.body }).where(and(eq(settings.id, 1), eq(settings.agencyId, req.user!.agencyId))); 
+    await db.update(settings).set({ data: req.body }).where(eq(settings.agencyId, req.user!.agencyId)); 
     await addAuditLog('update', 'settings', 'Updated agency settings', req.user?.username, req.user!.agencyId); 
     res.json({ success: true }); 
   } catch (e: any) { 
