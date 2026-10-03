@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from 'express';
-import { randomBytes } from 'node:crypto';
+import rateLimit from 'express-rate-limit';
+import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { 
@@ -23,6 +24,9 @@ const router = Router();
 const USERNAME_RE = /^[a-z0-9._-]{3,40}$/;
 const PASSWORD_RE = /[A-Za-z]/;
 const DIGIT_RE = /\d/;
+
+const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 12, standardHeaders: true, legacyHeaders: false, message: { success: false, error: 'تعداد تلاش‌های ورود بیش از حد مجاز است. لطفاً بعداً دوباره تلاش کنید.' } });
+const recoveryLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 8, standardHeaders: true, legacyHeaders: false, message: { success: false, error: 'تعداد درخواست‌های بازیابی بیش از حد مجاز است. لطفاً بعداً دوباره تلاش کنید.' } });
 
 function normalizeUsername(value: unknown): string { 
   return typeof value === 'string' ? value.trim().toLowerCase() : ''; 
@@ -108,7 +112,7 @@ router.post('/first-admin', (req: Request, res: Response) => {
 });
 
 // 3. User Login with Server-Side Verification and Token Issuance
-router.post('/login', (req: Request, res: Response) => {
+router.post('/login', loginLimiter, (req: Request, res: Response) => {
   const username = normalizeUsername(req.body?.username);
   const password = req.body?.password;
 
@@ -330,7 +334,7 @@ router.get('/security-questions/:username', (req: Request, res: Response) => {
   }
 });
 
-router.post('/recover-password', (req: Request, res: Response) => {
+router.post('/recover-password', recoveryLimiter, (req: Request, res: Response) => {
   const username = normalizeUsername(req.body?.username);
   const a1 = typeof req.body?.a1 === 'string' ? req.body.a1.trim().toLowerCase() : '';
   const a2 = typeof req.body?.a2 === 'string' ? req.body.a2.trim().toLowerCase() : '';
@@ -362,7 +366,7 @@ router.post('/recover-password', (req: Request, res: Response) => {
   }
 });
 
-router.post('/recover-username', (req: Request, res: Response) => {
+router.post('/recover-username', recoveryLimiter, (req: Request, res: Response) => {
   const value = typeof req.body?.emailOrPhone === 'string' ? req.body.emailOrPhone.trim().toLowerCase() : '';
   if (!value) return res.status(400).json({ success: false, error: 'ایمیل یا شماره تلفن الزامی است.' });
   try {
@@ -381,11 +385,12 @@ interface BotRecoveryRecord {
   username: string;
   phone?: string;
   expiresAt: number;
+  attempts: number;
 }
 const botRecoveryCodes = new Map<string, BotRecoveryRecord>();
 
 // 10. Bot Recovery: Send 5-digit OTP Code via Telegram, Bale, Rubika or SMS
-router.post('/bot-recovery/send-code', async (req: Request, res: Response) => {
+router.post('/bot-recovery/send-code', recoveryLimiter, async (req: Request, res: Response) => {
   try {
     const rawIdentifier = req.body?.identifier;
     const platform = (req.body?.platform || 'all').toLowerCase(); // 'bale' | 'telegram' | 'rubika' | 'all'
@@ -407,13 +412,14 @@ router.post('/bot-recovery/send-code', async (req: Request, res: Response) => {
     }
 
     // Generate random 5-digit OTP code
-    const code = Math.floor(10000 + Math.random() * 90000).toString();
+    const code = randomInt(10000, 100000).toString();
     const recordKey = user.username.toLowerCase();
     botRecoveryCodes.set(recordKey, {
       code,
       username: user.username,
       phone: user.phone,
-      expiresAt: Date.now() + 5 * 60 * 1000 // 5 minutes validity
+      expiresAt: Date.now() + 5 * 60 * 1000,
+      attempts: 0
     });
 
     // Load bot settings if available
@@ -500,9 +506,7 @@ router.post('/bot-recovery/send-code', async (req: Request, res: Response) => {
     return res.json({
       success: true,
       message: `کد بازیابی ارسال گردید (${platformNotice})`,
-      username: user.username,
-      phone: user.phone ? user.phone.replace(/(\d{4})\d{4}(\d{3})/, '$1****$2') : undefined,
-      testCode: code // Accessible for easy preview & testing
+      message: 'اگر مشخصات واردشده معتبر باشد، کد بازیابی به کانال ثبت‌شده ارسال می‌شود.'
     });
   } catch (error) {
     return res.status(500).json(safeError(error));
@@ -510,7 +514,7 @@ router.post('/bot-recovery/send-code', async (req: Request, res: Response) => {
 });
 
 // 11. Bot Recovery: Verify OTP Code and Reset Password
-router.post('/bot-recovery/verify-and-reset', (req: Request, res: Response) => {
+router.post('/bot-recovery/verify-and-reset', recoveryLimiter, (req: Request, res: Response) => {
   try {
     const rawUsername = normalizeUsername(req.body?.username);
     const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
@@ -532,7 +536,11 @@ router.post('/bot-recovery/verify-and-reset', (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'کد تایید منقضی شده است. اعتبار هر کد ۵ دقیقه می‌باشد.' });
     }
 
-    if (record.code !== code) {
+    const expected = Buffer.from(record.code, 'utf8');
+    const provided = Buffer.from(code, 'utf8');
+    record.attempts += 1;
+    if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+      if (record.attempts >= 5) botRecoveryCodes.delete(recordKey);
       return res.status(400).json({ success: false, error: 'کد تایید وارد شده نادرست است.' });
     }
 
@@ -583,7 +591,7 @@ router.post('/bot-recovery/verify-and-reset', (req: Request, res: Response) => {
 });
 
 // 12. Bot Username Recovery: Send Username(s) via Messenger Bots
-router.post('/bot-recovery/send-username', async (req: Request, res: Response) => {
+router.post('/bot-recovery/send-username', recoveryLimiter, async (req: Request, res: Response) => {
   try {
     const rawValue = req.body?.phoneOrEmail;
     const platform = (req.body?.platform || 'all').toLowerCase();
@@ -631,8 +639,7 @@ router.post('/bot-recovery/send-username', async (req: Request, res: Response) =
 
     return res.json({
       success: true,
-      usernames: matches,
-      message: 'نام کاربری شما با موفقیت شناسایی شد.'
+      message: 'اگر حسابی با این مشخصات وجود داشته باشد، اطلاعات بازیابی ارسال خواهد شد.'
     });
   } catch (error) {
     return res.status(500).json(safeError(error));
