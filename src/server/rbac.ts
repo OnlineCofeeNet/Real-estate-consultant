@@ -1,7 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { createHmac, randomBytes, pbkdf2Sync, timingSafeEqual } from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
+import { findUserById } from '../db/user-repository.ts';
 
 export type UserRole = 'admin' | 'manager' | 'agent' | 'accountant' | 'read_only' | 'pending';
 
@@ -32,12 +31,14 @@ export interface StoredServerUser {
   securityAnswer2Hash?: string;
   createdAt: number;
   lastLoginAt?: number;
+  agencyId?: string;
 }
 
 export interface TokenPayload {
   userId: number;
   username: string;
   role: UserRole;
+  agencyId: string;
   iat: number;
   exp: number;
 }
@@ -49,6 +50,7 @@ export interface AuthenticatedRequest extends Request {
     role: UserRole;
     email?: string | null;
     phone?: string | null;
+    agencyId: string;
   };
 }
 
@@ -58,7 +60,6 @@ if (process.env.NODE_ENV === 'production' && !AUTH_SECRET) {
 }
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const PBKDF2_ITERATIONS = 310_000;
-const USERS_STORE_FILE = path.join(process.cwd(), 'users-store.json');
 
 export const ROLE_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
   admin: [
@@ -115,39 +116,7 @@ export const ROLE_LABELS_FA: Record<UserRole, string> = {
   pending: 'در انتظار تأیید مدیر'
 };
 
-// Users File Store operations (Server-side persistent storage)
-export function readServerUsers(): StoredServerUser[] {
-  try {
-    if (fs.existsSync(USERS_STORE_FILE)) {
-      const data = fs.readFileSync(USERS_STORE_FILE, 'utf8');
-      const list = JSON.parse(data) as StoredServerUser[];
-      if (Array.isArray(list) && list.length > 0) {
-        return list;
-      }
-    }
-  } catch (e) {
-    console.warn('Could not read users-store.json:', e);
-  }
-
-  // Never seed a known/default administrator. A first administrator must be created explicitly.
-  return [];
-}
-
-export function saveServerUsers(usersList: StoredServerUser[]): void {
-  try {
-    fs.writeFileSync(USERS_STORE_FILE, JSON.stringify(usersList, null, 2), 'utf8');
-  } catch (e) {
-    console.error('Could not save users-store.json:', e);
-  }
-}
-
-export function hasPermission(role: UserRole, permission: PermissionKey): boolean {
-  if (role === 'admin') return true;
-  const allowed = ROLE_PERMISSIONS[role];
-  return allowed ? allowed.includes(permission) : false;
-}
-
-// Cryptographic token handling
+// User persistence is PostgreSQL-only. The legacy JSON store is intentionally unsupported.\n// Cryptographic token handling
 function base64UrlEncode(str: string): string {
   return Buffer.from(str)
     .toString('base64')
@@ -164,12 +133,13 @@ function base64UrlDecode(str: string): string {
   return Buffer.from(base64, 'base64').toString('utf8');
 }
 
-export function createToken(payload: { userId: number; username: string; role: UserRole }): string {
+export function createToken(payload: { userId: number; username: string; role: UserRole; agencyId?: string }): string {
   const now = Date.now();
   const tokenPayload: TokenPayload = {
     userId: payload.userId,
     username: payload.username.trim().toLowerCase(),
     role: payload.role,
+    agencyId: payload.agencyId || 'default',
     iat: now,
     exp: now + TOKEN_TTL_MS
   };
@@ -203,7 +173,7 @@ export function verifyToken(token: string): TokenPayload | null {
     const jsonStr = base64UrlDecode(encodedPayload);
     const payload = JSON.parse(jsonStr) as TokenPayload;
     const validRoles: UserRole[] = ['admin', 'manager', 'agent', 'accountant', 'read_only', 'pending'];
-    if (!payload.userId || !payload.username || !validRoles.includes(payload.role) || !payload.iat || !payload.exp) {
+    if (!payload.userId || !payload.username || !validRoles.includes(payload.role) || !payload.agencyId || !payload.iat || !payload.exp) {
       return null;
     }
     if (payload.exp <= payload.iat || Date.now() > payload.exp) {
@@ -243,50 +213,37 @@ export function extractToken(req: Request): string | null {
 }
 
 // Server-side Authentication Middleware
-export function authenticateUser(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+export async function authenticateUser(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   const token = extractToken(req);
   if (!token) {
-    return res.status(401).json({
-      success: false,
-      error: 'احراز هویت انجام نشده است. لطفاً ابتدا وارد سامانه شوید.',
-      code: 'UNAUTHORIZED'
-    });
+    return res.status(401).json({ success: false, error: 'احراز هویت انجام نشده است. لطفاً ابتدا وارد سامانه شوید.', code: 'UNAUTHORIZED' });
   }
 
   const payload = verifyToken(token);
   if (!payload) {
-    return res.status(401).json({
-      success: false,
-      error: 'توکن امنیتی نامعتبر یا منقضی شده است. لطفاً مجدداً وارد شوید.',
-      code: 'INVALID_TOKEN'
-    });
+    return res.status(401).json({ success: false, error: 'توکن امنیتی نامعتبر یا منقضی شده است. لطفاً مجدداً وارد شوید.', code: 'INVALID_TOKEN' });
   }
 
   try {
-    const serverUsers = readServerUsers();
-    const userRecord = serverUsers.find(u => u.id === payload.userId);
-    if (!userRecord || userRecord.username !== payload.username || userRecord.role !== payload.role) {
-      return res.status(401).json({ success: false, error: 'حساب کاربری یا نقش شما تغییر کرده است. لطفاً مجدداً وارد شوید.', code: 'SESSION_REVOKED' });
+    const userRecord = await findUserById(payload.userId);
+    if (!userRecord || userRecord.username !== payload.username || userRecord.role !== payload.role || userRecord.agencyId !== payload.agencyId) {
+      return res.status(401).json({ success: false, error: 'حساب کاربری، نقش یا آژانس شما تغییر کرده است. لطفاً مجدداً وارد شوید.', code: 'SESSION_REVOKED' });
     }
-    const currentRole = userRecord.role;
 
-    if (currentRole === 'pending') {
-      return res.status(403).json({
-        success: false,
-        error: 'حساب کاربری شما در انتظار تأیید مدیر سیستم است و اجازه دسترسی ندارد.',
-        code: 'ACCOUNT_PENDING'
-      });
+    if (userRecord.role === 'pending') {
+      return res.status(403).json({ success: false, error: 'حساب کاربری شما در انتظار تأیید مدیر سیستم است و اجازه دسترسی ندارد.', code: 'ACCOUNT_PENDING' });
     }
 
     req.user = {
-      id: payload.userId,
-      username: payload.username,
-      role: currentRole,
-      email: userRecord?.email || null,
-      phone: userRecord?.phone || null
+      id: userRecord.id,
+      username: userRecord.username,
+      role: userRecord.role,
+      email: userRecord.email || null,
+      phone: userRecord.phone || null,
+      agencyId: userRecord.agencyId
     };
 
-    next();
+    return next();
   } catch (error) {
     console.error('Authentication verification error:', error);
     return res.status(500).json({ success: false, error: 'خطا در ارزیابی احراز هویت سرور.' });
