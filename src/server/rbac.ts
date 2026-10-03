@@ -53,6 +53,9 @@ export interface AuthenticatedRequest extends Request {
 }
 
 const AUTH_SECRET = process.env.AUTH_SECRET || (process.env.NODE_ENV === 'production' ? '' : randomBytes(32).toString('base64url'));
+if (process.env.NODE_ENV === 'production' && !AUTH_SECRET) {
+  throw new Error('AUTH_SECRET must be configured in production.');
+}
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const PBKDF2_ITERATIONS = 310_000;
 const USERS_STORE_FILE = path.join(process.cwd(), 'users-store.json');
@@ -171,6 +174,7 @@ export function createToken(payload: { userId: number; username: string; role: U
     exp: now + TOKEN_TTL_MS
   };
 
+  if (!AUTH_SECRET) throw new Error('AUTH_SECRET is not configured.');
   const payloadString = JSON.stringify(tokenPayload);
   const encodedPayload = base64UrlEncode(payloadString);
   const signature = createHmac('sha256', AUTH_SECRET)
