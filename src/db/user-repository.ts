@@ -46,13 +46,13 @@ export async function findUsersByContact(value: string): Promise<DbUser[]> {
   return rows.map(toUser);
 }
 
-export async function listUsers(): Promise<DbUser[]> {
-  const rows = await db.select().from(users);
+export async function listUsers(agencyId?: string): Promise<DbUser[]> {
+  const rows = await db.select().from(users).where(agencyId ? eq(users.agencyId, agencyId) : undefined as any);
   return rows.map(toUser);
 }
 
-export async function countUsers(): Promise<number> {
-  const rows = await db.select({ id: users.id }).from(users);
+export async function countUsers(agencyId?: string): Promise<number> {
+  const rows = await db.select({ id: users.id }).from(users).where(agencyId ? eq(users.agencyId, agencyId) : undefined as any);
   return rows.length;
 }
 
