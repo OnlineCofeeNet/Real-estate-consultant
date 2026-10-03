@@ -45,7 +45,7 @@ axios.interceptors.request.use((config) => {
 
 export function getAuthToken(): string | null {
   try {
-    return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || null;
+    return sessionStorage.getItem(TOKEN_KEY) || null;
   } catch {
     return null;
   }
@@ -54,14 +54,12 @@ export function getAuthToken(): string | null {
 export function setAuthToken(token: string): void {
   try {
     sessionStorage.setItem(TOKEN_KEY, token);
-    localStorage.setItem(TOKEN_KEY, token);
   } catch {}
 }
 
 export function clearAuthToken(): void {
   try {
     sessionStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(TOKEN_KEY);
   } catch {}
 }
 
@@ -152,7 +150,7 @@ async function writeAuthAudit(description: string, entityId?: string): Promise<v
 
 export function hasActiveSession(): boolean {
   try {
-    const raw = sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY);
+    const raw = sessionStorage.getItem(SESSION_KEY);
     if (!raw) return false;
     const session = JSON.parse(raw) as StoredSession;
     const now = Date.now();
@@ -173,7 +171,7 @@ export function hasActiveSession(): boolean {
 export function getSession(): StoredSession | null {
   if (!hasActiveSession()) return null;
   try {
-    const raw = sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY);
+    const raw = sessionStorage.getItem(SESSION_KEY);
     return raw ? (JSON.parse(raw) as StoredSession) : null;
   } catch {
     return null;
@@ -185,14 +183,14 @@ export function touchSession(): boolean {
   if (!session) return false;
   session.lastActivityAt = Date.now();
   sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
-  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  // Session is intentionally session-scoped; do not persist credentials across browser restarts.
   return true;
 }
 
 export function clearSession(): void {
   const session = getSession();
   sessionStorage.removeItem(SESSION_KEY);
-  localStorage.removeItem(SESSION_KEY);
+  // Session is intentionally session-scoped.
   clearAuthToken();
   clearFailedAttempts();
   if (session) void writeAuthAudit(`خروج کاربر ${session.username}`, String(session.userId));
@@ -326,7 +324,6 @@ function establishSession(user: { id: number; username: string; role: UserRole; 
     lastActivityAt: now,
   };
   sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
-  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
   return session;
 }
 
@@ -351,7 +348,7 @@ export async function verifyServerAccess(permission: AppPermission): Promise<{ a
       if (session && session.role !== data.role) {
         session.role = data.role;
         sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
-        localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
       }
       return { allowed: true, role: data.role };
     } else {
