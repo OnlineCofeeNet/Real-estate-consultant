@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { authenticateUser, requirePermission } from '../server/rbac.ts';
 import axios from 'axios';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   customers,
@@ -12,6 +12,7 @@ import {
 } from '../db/schema.ts';
 import { rankMatches, buildPublicPropertyMessage, scorePropertyAgainstRequest } from '../services/matching.ts';
 import type { Property, PropertyRequest } from '../types.ts';
+import type { AuthenticatedRequest } from '../server/rbac.ts';
 
 const router = Router();
 router.use(authenticateUser, requirePermission('properties'));
@@ -55,16 +56,16 @@ async function getAgencySettings(): Promise<any> {
   }
 }
 
-router.get('/requests', async (_req, res) => {
+router.get('/requests', async (req: AuthenticatedRequest, res) => {
   try {
-    const rows = await db.select().from(propertyRequests);
+    const rows = await db.select().from(propertyRequests).where(eq(propertyRequests.agencyId, req.user!.agencyId));
     res.json(rows.map(mapRequest));
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
 });
 
-router.post('/requests', async (req, res) => {
+router.post('/requests', async (req: AuthenticatedRequest, res) => {
   try {
     const body = req.body || {};
     if (!body.customerId || !body.transactionType) {
@@ -83,29 +84,29 @@ router.post('/requests', async (req, res) => {
   }
 });
 
-router.put('/requests/:id', async (req, res) => {
+router.put('/requests/:id', async (req: AuthenticatedRequest, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     await db.update(propertyRequests)
       .set({ ...req.body, updatedAt: Date.now() })
-      .where(eq(propertyRequests.id, id));
+      .where(and(eq(propertyRequests.id, id), eq(propertyRequests.agencyId, req.user!.agencyId)));
     res.json({ success: true });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
 });
 
-router.delete('/requests/:id', async (req, res) => {
+router.delete('/requests/:id', async (req: AuthenticatedRequest, res) => {
   try {
     const id = parseInt(req.params.id, 10);
-    await db.delete(propertyRequests).where(eq(propertyRequests.id, id));
+    await db.delete(propertyRequests).where(and(eq(propertyRequests.id, id), eq(propertyRequests.agencyId, req.user!.agencyId)));
     res.json({ success: true });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
 });
 
-router.get('/requests/:id/matches', async (req, res) => {
+router.get('/requests/:id/matches', async (req: AuthenticatedRequest, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     const minScore = parseInt(String(req.query.minScore || '35'), 10);
@@ -113,7 +114,7 @@ router.get('/requests/:id/matches', async (req, res) => {
     const request = reqRows[0];
     if (!request) return res.status(404).json({ error: 'درخواست یافت نشد' });
 
-    const allProps = await db.select().from(properties);
+    const allProps = await db.select().from(properties).where(eq(properties.agencyId, req.user!.agencyId));
     const mappedProps = allProps as unknown as Property[];
     const matches = rankMatches(mappedProps, mapRequest(request), minScore);
 
@@ -132,15 +133,15 @@ router.get('/requests/:id/matches', async (req, res) => {
   }
 });
 
-router.get('/properties/:propertyId/matches', async (req, res) => {
+router.get('/properties/:propertyId/matches', async (req: AuthenticatedRequest, res) => {
   try {
     const propertyId = parseInt(req.params.propertyId, 10);
     const minScore = parseInt(String(req.query.minScore || '35'), 10);
-    const propRows = await db.select().from(properties).where(eq(properties.id, propertyId));
+    const propRows = await db.select().from(properties).where(and(eq(properties.id, propertyId), eq(properties.agencyId, req.user!.agencyId)));
     const property = propRows[0] as unknown as Property;
     if (!property) return res.status(404).json({ error: 'فایل یافت نشد' });
 
-    const reqs = await db.select().from(propertyRequests);
+    const reqs = await db.select().from(propertyRequests).where(eq(propertyRequests.agencyId, req.user!.agencyId));
     const openReqs = reqs.filter((r) => r.status === 'open' || r.status === 'matched');
 
     const results = openReqs
@@ -171,7 +172,7 @@ router.get('/properties/:propertyId/matches', async (req, res) => {
  * درخواست‌های باز را با این فایل امتیاز می‌دهد
  * و درخواست‌های با امتیاز ≥ markMatchedScore را به matched تغییر می‌دهد
  */
-router.post('/auto-match/:propertyId', async (req, res) => {
+router.post('/auto-match/:propertyId', async (req: AuthenticatedRequest, res) => {
   try {
     const propertyId = parseInt(req.params.propertyId, 10);
     const minScore = parseInt(String(req.body?.minScore ?? req.query.minScore ?? '50'), 10);
@@ -181,7 +182,7 @@ router.post('/auto-match/:propertyId', async (req, res) => {
     const property = propRows[0] as unknown as Property;
     if (!property) return res.status(404).json({ error: 'فایل یافت نشد' });
 
-    const reqs = await db.select().from(propertyRequests);
+    const reqs = await db.select().from(propertyRequests).where(eq(propertyRequests.agencyId, req.user!.agencyId));
     const openReqs = reqs.filter((r) => r.status === 'open' || r.status === 'matched');
 
     const matches: any[] = [];
@@ -222,7 +223,7 @@ router.post('/auto-match/:propertyId', async (req, res) => {
   }
 });
 
-router.post('/share', async (req, res) => {
+router.post('/share', async (req: AuthenticatedRequest, res) => {
   try {
     const { propertyId, customerId, requestId, preferredChannel } = req.body || {};
     if (!propertyId || !customerId) {
@@ -233,7 +234,7 @@ router.post('/share', async (req, res) => {
     const property = propRows[0] as unknown as Property;
     if (!property) return res.status(404).json({ error: 'فایل یافت نشد' });
 
-    const custRows = await db.select().from(customers).where(eq(customers.id, customerId));
+    const custRows = await db.select().from(customers).where(and(eq(customers.id, customerId), eq(customers.agencyId, req.user!.agencyId)));
     const customer = custRows[0];
     if (!customer) return res.status(404).json({ error: 'مشتری یافت نشد' });
 
@@ -330,6 +331,7 @@ router.post('/share', async (req, res) => {
     }
 
     const shareRows = await db.insert(propertyShares).values({
+      agencyId: req.user!.agencyId,
       propertyId,
       customerId,
       requestId: requestId || null,
@@ -351,9 +353,9 @@ router.post('/share', async (req, res) => {
   }
 });
 
-router.get('/shares', async (_req, res) => {
+router.get('/shares', async (req: AuthenticatedRequest, res) => {
   try {
-    const rows = await db.select().from(propertyShares);
+    const rows = await db.select().from(propertyShares).where(eq(propertyShares.agencyId, req.user!.agencyId));
     res.json(rows);
   } catch (e: any) {
     res.status(500).json({ error: e.message });
