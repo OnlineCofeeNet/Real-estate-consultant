@@ -858,7 +858,7 @@ async function startServer() {
   }));
 
   app.use(cors({ origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',').map(v => v.trim()).filter(Boolean) : false, credentials: false }));
-  app.use(express.json({ limit: '10mb' }));
+  app.use(express.json({ limit: '20mb' }));
 
   // Security: Rate limiting for API endpoints to prevent abuse / brute force
   const apiLimiter = rateLimit({
