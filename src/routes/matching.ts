@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { authenticateUser, requirePermission } from '../server/rbac.ts';
 import axios from 'axios';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
@@ -13,6 +14,7 @@ import { rankMatches, buildPublicPropertyMessage, scorePropertyAgainstRequest } 
 import type { Property, PropertyRequest } from '../types.ts';
 
 const router = Router();
+router.use(authenticateUser, requirePermission('properties'));
 
 function mapRequest(row: any): PropertyRequest {
   return {
