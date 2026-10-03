@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { authenticateUser, requirePermission } from '../server/rbac.ts';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
@@ -64,7 +65,7 @@ async function getUsedBytes(): Promise<number> {
 }
 
 /** وضعیت فضای ذخیره‌سازی آژانس */
-router.get('/quota', async (_req, res) => {
+router.get('/quota', authenticateUser, requirePermission('properties'), async (_req, res) => {
   try {
     const used = await getUsedBytes();
     const quota = getQuotaBytes();
@@ -88,7 +89,7 @@ router.get('/file/:filename', (req, res) => {
 });
 
 /** آپلود چند فایل */
-router.post('/upload', upload.array('files', 12), async (req, res) => {
+router.post('/upload', authenticateUser, requirePermission('properties'), upload.array('files', 12), async (req, res) => {
   const files = (req.files as Express.Multer.File[]) || [];
   try {
     const propertyId = parseInt(String(req.body.propertyId || ''), 10);
@@ -213,7 +214,7 @@ router.post('/upload', upload.array('files', 12), async (req, res) => {
   }
 });
 
-router.get('/property/:propertyId', async (req, res) => {
+router.get('/property/:propertyId', authenticateUser, requirePermission('properties'), async (req, res) => {
   try {
     const propertyId = parseInt(req.params.propertyId, 10);
     const rows = await db.select().from(propertyMedia).where(eq(propertyMedia.propertyId, propertyId));
@@ -224,7 +225,7 @@ router.get('/property/:propertyId', async (req, res) => {
   }
 });
 
-router.patch('/:id/primary', async (req, res) => {
+router.patch('/:id/primary', authenticateUser, requirePermission('properties'), async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     const rows = await db.select().from(propertyMedia).where(eq(propertyMedia.id, id));
@@ -244,7 +245,7 @@ router.patch('/:id/primary', async (req, res) => {
   }
 });
 
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', authenticateUser, requirePermission('properties'), async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     const rows = await db.select().from(propertyMedia).where(eq(propertyMedia.id, id));
