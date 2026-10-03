@@ -86,23 +86,23 @@ const createCrudRoutes = (tableName: string, tableSchema: any, middlewares: any[
 };
 
 // Standard CRUD tables
-createCrudRoutes('customers', customers);
-createCrudRoutes('contracts', contracts);
+createCrudRoutes('customers', customers, [authenticateUser, requirePermission('customers')]);
+createCrudRoutes('contracts', contracts, [authenticateUser, requirePermission('contracts')]);
 createCrudRoutes('invoices', invoices, [authenticateUser, requirePermission('finance')]);
 createCrudRoutes('payments', payments, [authenticateUser, requirePermission('finance')]);
-createCrudRoutes('messageLogs', messageLogs);
+createCrudRoutes('messageLogs', messageLogs, [authenticateUser, requirePermission('correspondence')]);
 createCrudRoutes('auditLogs', auditLogs, [authenticateUser, requireRole('admin')]);
-createCrudRoutes('properties', properties);
-createCrudRoutes('areas', areas);
-createCrudRoutes('propertyImages', propertyImages);
-createCrudRoutes('propertyMedia', propertyMedia);
-createCrudRoutes('propertyRequests', propertyRequests);
+createCrudRoutes('properties', properties, [authenticateUser, requirePermission('properties')]);
+createCrudRoutes('areas', areas, [authenticateUser, requirePermission('properties')]);
+createCrudRoutes('propertyImages', propertyImages, [authenticateUser, requirePermission('properties')]);
+createCrudRoutes('propertyMedia', propertyMedia, [authenticateUser, requirePermission('properties')]);
+createCrudRoutes('propertyRequests', propertyRequests, [authenticateUser, requirePermission('properties')]);
 
 // Sensitive User Management - strictly admin only
 createCrudRoutes('users', users, [authenticateUser, requireRole('admin')]);
 
 // Global Settings - strictly admin only for write operations
-router.get('/settings', async (_req, res) => { 
+router.get('/settings', authenticateUser, requireRole('admin'), async (_req, res) => { 
   try { 
     const result = await db.select().from(settings).where(eq(settings.id, 1)); 
     res.json(result.length > 0 ? result[0].data : null); 
