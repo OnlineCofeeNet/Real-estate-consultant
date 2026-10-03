@@ -82,7 +82,7 @@ router.get('/quota', authenticateUser, requirePermission('properties'), async (r
 });
 
 /** سرو فایل محلی (وقتی CDN/S3 نیست) */
-router.get('/file/:filename', (req, res) => {
+router.get('/file/:filename', authenticateUser, requirePermission('properties'), async (req: any, res) => {
   const fp = localFilePath(req.params.filename);
   if (!fp) return res.status(404).json({ error: 'فایل یافت نشد' });
   res.sendFile(fp);
