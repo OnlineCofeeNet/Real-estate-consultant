@@ -505,7 +505,6 @@ router.post('/bot-recovery/send-code', recoveryLimiter, async (req: Request, res
 
     return res.json({
       success: true,
-      message: `کد بازیابی ارسال گردید (${platformNotice})`,
       message: 'اگر مشخصات واردشده معتبر باشد، کد بازیابی به کانال ثبت‌شده ارسال می‌شود.'
     });
   } catch (error) {
@@ -608,7 +607,7 @@ router.post('/bot-recovery/send-username', recoveryLimiter, async (req: Request,
     ).map(u => u.username);
 
     if (matches.length === 0) {
-      return res.status(404).json({ success: false, error: 'هیچ حساب کاربری با این شماره موبایل یا ایمیل یافت نشد.' });
+      return res.json({ success: true, message: 'اگر حسابی با این مشخصات وجود داشته باشد، اطلاعات بازیابی ارسال خواهد شد.' });
     }
 
     // Try sending notification via bot
