@@ -17,7 +17,7 @@ import {
   propertyMedia, 
   propertyRequests 
 } from '../db/schema.ts';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { 
   authenticateUser, 
   requireRole, 
@@ -27,7 +27,7 @@ import {
 
 const router = Router();
 
-const addAuditLog = async (action: string, entity: string, details: string, user: string = 'System') => { 
+const addAuditLog = async (action: string, entity: string, details: string, user: string = 'System', agencyId: string = 'default') => { 
   try { 
     await db.insert(auditLogs).values({ 
       createdAt: Date.now(), 
@@ -43,68 +43,88 @@ const addAuditLog = async (action: string, entity: string, details: string, user
 
 // Generic CRUD helper with optional RBAC guards
 const createCrudRoutes = (tableName: string, tableSchema: any, middlewares: any[] = []) => {
-  router.get(`/${tableName}`, ...middlewares, async (_req, res) => { 
-    try { 
-      res.json(await db.select().from(tableSchema)); 
-    } catch (e: any) { 
-      res.status(500).json({ error: e.message }); 
-    } 
+  const scoped = (req: AuthenticatedRequest) => Boolean(req.user?.agencyId && Object.prototype.hasOwnProperty.call(tableSchema, 'agencyId'));
+  const agencyFilter = (req: AuthenticatedRequest) =>
+    scoped(req) ? eq(tableSchema.agencyId, req.user!.agencyId) : undefined;
+
+  router.get(`/${tableName}`, ...middlewares, async (req: AuthenticatedRequest, res) => {
+    try {
+      const rows = agencyFilter(req)
+        ? await db.select().from(tableSchema).where(agencyFilter(req))
+        : await db.select().from(tableSchema);
+      res.json(rows);
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
   });
 
-  router.post(`/${tableName}`, ...middlewares, async (req: AuthenticatedRequest, res) => { 
-    try { 
-      const result = await db.insert(tableSchema).values(req.body).returning(); 
+  router.post(`/${tableName}`, ...middlewares, async (req: AuthenticatedRequest, res) => {
+    try {
+      const body = { ...(req.body || {}) };
+      if (scoped(req)) body.agencyId = req.user!.agencyId;
+      const result = await db.insert(tableSchema).values(body).returning();
       const actor = req.user?.username || 'Unknown';
-      await addAuditLog('create', tableName, `Created record ID: ${result[0]?.id}`, actor); 
-      res.json(result[0]?.id); 
-    } catch (e: any) { 
-      res.status(500).json({ error: e.message }); 
-    } 
+      await addAuditLog('create', tableName, `Created record ID: ${result[0]?.id}`, actor, req.user?.agencyId);
+      res.json(result[0]?.id);
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
   });
 
-  router.put(`/${tableName}/:id`, ...middlewares, async (req: AuthenticatedRequest, res) => { 
-    try { 
-      await db.update(tableSchema).set(req.body).where(eq(tableSchema.id, parseInt(req.params.id))); 
+  router.put(`/${tableName}/:id`, ...middlewares, async (req: AuthenticatedRequest, res) => {
+    try {
+      const id = parseInt(req.params.id, 10);
+      const body = { ...(req.body || {}) };
+      if (scoped(req)) delete body.agencyId;
+      const result = await db.update(tableSchema)
+        .set(body)
+        .where(scoped(req) ? and(eq(tableSchema.id, id), agencyFilter(req)) : eq(tableSchema.id, id))
+        .returning();
+      if (!result.length) return res.status(404).json({ success: false, error: 'رکورد یافت نشد.' });
       const actor = req.user?.username || 'Unknown';
-      await addAuditLog('update', tableName, `Updated record ID: ${req.params.id}`, actor); 
-      res.json({ success: true }); 
-    } catch (e: any) { 
-      res.status(500).json({ error: e.message }); 
-    } 
+      await addAuditLog('update', tableName, `Updated record ID: ${req.params.id}`, actor, req.user?.agencyId);
+      res.json({ success: true });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
   });
 
-  router.delete(`/${tableName}/:id`, ...middlewares, async (req: AuthenticatedRequest, res) => { 
-    try { 
-      await db.delete(tableSchema).where(eq(tableSchema.id, parseInt(req.params.id))); 
+  router.delete(`/${tableName}/:id`, ...middlewares, async (req: AuthenticatedRequest, res) => {
+    try {
+      const id = parseInt(req.params.id, 10);
+      const result = await db.delete(tableSchema)
+        .where(scoped(req) ? and(eq(tableSchema.id, id), agencyFilter(req)) : eq(tableSchema.id, id))
+        .returning({ id: tableSchema.id });
+      if (!result.length) return res.status(404).json({ success: false, error: 'رکورد یافت نشد.' });
       const actor = req.user?.username || 'Unknown';
-      await addAuditLog('delete', tableName, `Deleted record ID: ${req.params.id}`, actor); 
-      res.json({ success: true }); 
-    } catch (e: any) { 
-      res.status(500).json({ error: e.message }); 
-    } 
+      await addAuditLog('delete', tableName, `Deleted record ID: ${req.params.id}`, actor, req.user?.agencyId);
+      res.json({ success: true });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
   });
 };
 
 // Standard CRUD tables
-createCrudRoutes('customers', customers);
-createCrudRoutes('contracts', contracts);
+createCrudRoutes('customers', customers, [authenticateUser, requirePermission('customers')]);
+createCrudRoutes('contracts', contracts, [authenticateUser, requirePermission('contracts')]);
 createCrudRoutes('invoices', invoices, [authenticateUser, requirePermission('finance')]);
 createCrudRoutes('payments', payments, [authenticateUser, requirePermission('finance')]);
-createCrudRoutes('messageLogs', messageLogs);
+createCrudRoutes('messageLogs', messageLogs, [authenticateUser, requirePermission('correspondence')]);
 createCrudRoutes('auditLogs', auditLogs, [authenticateUser, requireRole('admin')]);
-createCrudRoutes('properties', properties);
-createCrudRoutes('areas', areas);
-createCrudRoutes('propertyImages', propertyImages);
-createCrudRoutes('propertyMedia', propertyMedia);
-createCrudRoutes('propertyRequests', propertyRequests);
+createCrudRoutes('properties', properties, [authenticateUser, requirePermission('properties')]);
+createCrudRoutes('areas', areas, [authenticateUser, requirePermission('properties')]);
+createCrudRoutes('propertyImages', propertyImages, [authenticateUser, requirePermission('properties')]);
+createCrudRoutes('propertyMedia', propertyMedia, [authenticateUser, requirePermission('properties')]);
+createCrudRoutes('propertyRequests', propertyRequests, [authenticateUser, requirePermission('properties')]);
 
 // Sensitive User Management - strictly admin only
 createCrudRoutes('users', users, [authenticateUser, requireRole('admin')]);
 
 // Global Settings - strictly admin only for write operations
-router.get('/settings', async (_req, res) => { 
+router.get('/settings', authenticateUser, requireRole('admin'), async (req: AuthenticatedRequest, res) => { 
   try { 
-    const result = await db.select().from(settings).where(eq(settings.id, 1)); 
+    const result = await db.select().from(settings).where(eq(settings.agencyId, req.user!.agencyId)); 
     res.json(result.length > 0 ? result[0].data : null); 
   } catch (e: any) { 
     res.status(500).json({ error: e.message }); 
@@ -114,10 +134,10 @@ router.get('/settings', async (_req, res) => {
 router.post('/settings', authenticateUser, requireRole('admin'), async (req: AuthenticatedRequest, res) => { 
   try { 
     const result = await db.insert(settings)
-      .values({ id: 1, data: req.body })
-      .onConflictDoUpdate({ target: settings.id, set: { data: req.body } })
+      .values({ agencyId: req.user!.agencyId, data: req.body })
+      .onConflictDoUpdate({ target: settings.agencyId, set: { data: req.body } })
       .returning(); 
-    await addAuditLog('create/update', 'settings', 'Updated global settings', req.user?.username); 
+    await addAuditLog('create/update', 'settings', 'Updated agency settings', req.user?.username, req.user!.agencyId); 
     res.json(result[0]?.id); 
   } catch (e: any) { 
     res.status(500).json({ error: e.message }); 
@@ -126,8 +146,8 @@ router.post('/settings', authenticateUser, requireRole('admin'), async (req: Aut
 
 router.put('/settings/1', authenticateUser, requireRole('admin'), async (req: AuthenticatedRequest, res) => { 
   try { 
-    await db.update(settings).set({ data: req.body }).where(eq(settings.id, 1)); 
-    await addAuditLog('update', 'settings', 'Updated global settings', req.user?.username); 
+    await db.update(settings).set({ data: req.body }).where(eq(settings.agencyId, req.user!.agencyId)); 
+    await addAuditLog('update', 'settings', 'Updated agency settings', req.user?.username, req.user!.agencyId); 
     res.json({ success: true }); 
   } catch (e: any) { 
     res.status(500).json({ error: e.message }); 

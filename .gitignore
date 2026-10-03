@@ -15,3 +15,5 @@ firebase-applet-config.json
 .env
 .env.*
 uploads/
+
+users-store.json

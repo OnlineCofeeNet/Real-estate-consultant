@@ -857,13 +857,13 @@ async function startServer() {
     crossOriginEmbedderPolicy: false
   }));
 
-  app.use(cors());
-  app.use(express.json({ limit: '50mb' }));
+  app.use(cors({ origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',').map(v => v.trim()).filter(Boolean) : false, credentials: false }));
+  app.use(express.json({ limit: '20mb' }));
 
   // Security: Rate limiting for API endpoints to prevent abuse / brute force
   const apiLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 300, // Limit each IP to 300 requests per 15 minutes
+    windowMs: 15 * 60 * 1000,
+    max: 300,
     standardHeaders: true,
     legacyHeaders: false,
     validate: { xForwardedForHeader: false, forwardedHeader: false },
@@ -898,7 +898,7 @@ async function startServer() {
   }
 
   // API Route: Send message (Push from App to Client)
-  app.post('/api/send-message', async (req, res) => {
+  app.post('/api/send-message', authenticateUser, requirePermission('correspondence'), async (req, res) => {
     // Validate request with Zod
     const validation = sendMessageSchema.safeParse(req.body);
     if (!validation.success) {
@@ -1059,7 +1059,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/bot/connected-users', (req, res) => {
+  app.get('/api/bot/connected-users', authenticateUser, requirePermission('correspondence'), (req, res) => {
     res.json({
       success: true,
       users: botUsers.slice(0, 50)
@@ -1067,7 +1067,7 @@ async function startServer() {
   });
 
   // API Route: Register or link a Bot User manually
-  app.post('/api/bot/register-user', (req, res) => {
+  app.post('/api/bot/register-user', authenticateUser, requirePermission('correspondence'), (req, res) => {
     try {
       const validation = registerUserSchema.safeParse(req.body);
       if (!validation.success) {
@@ -1751,7 +1751,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
 
   // API Route: AI Support Ticket & Bot Inquiries Analysis for Agency Manager
   // NOTE: AI analysis is strictly for the Agency Manager's review and is NEVER sent directly to the client!
-  app.post('/api/ai/analyze-ticket', async (req, res) => {
+  app.post('/api/ai/analyze-ticket', authenticateUser, requirePermission('correspondence'), async (req, res) => {
     try {
       const { 
         ticketNumber = `TICK-${Math.floor(1000 + Math.random() * 9000)}`,
@@ -1923,7 +1923,6 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
     try {
       const { 
         platform = 'telegram', 
-        token, 
         recipientContact, 
         letterTitle, 
         letterNumber, 
@@ -1957,7 +1956,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
         });
       }
 
-      let cleanTok = cleanToken(token);
+      let cleanTok = '';
       let targetPlat = platform as 'telegram' | 'bale' | 'rubika';
       if (!cleanTok) {
         if (targetPlat === 'telegram' && cachedSettings?.telegramToken) cleanTok = cleanToken(cachedSettings.telegramToken);

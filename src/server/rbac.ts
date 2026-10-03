@@ -1,7 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
-import { createHmac, randomBytes, pbkdf2Sync } from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
+import { createHmac, randomBytes, pbkdf2Sync, timingSafeEqual } from 'node:crypto';
+import { findUserById } from '../db/user-repository.ts';
 
 export type UserRole = 'admin' | 'manager' | 'agent' | 'accountant' | 'read_only' | 'pending';
 
@@ -32,12 +31,14 @@ export interface StoredServerUser {
   securityAnswer2Hash?: string;
   createdAt: number;
   lastLoginAt?: number;
+  agencyId?: string;
 }
 
 export interface TokenPayload {
   userId: number;
   username: string;
   role: UserRole;
+  agencyId: string;
   iat: number;
   exp: number;
 }
@@ -49,13 +50,16 @@ export interface AuthenticatedRequest extends Request {
     role: UserRole;
     email?: string | null;
     phone?: string | null;
+    agencyId: string;
   };
 }
 
-const AUTH_SECRET = process.env.AUTH_SECRET || 'real-estate-crm-super-secret-key-2026-secure';
+const AUTH_SECRET = process.env.AUTH_SECRET || (process.env.NODE_ENV === 'production' ? '' : randomBytes(32).toString('base64url'));
+if (process.env.NODE_ENV === 'production' && !AUTH_SECRET) {
+  throw new Error('AUTH_SECRET must be configured in production.');
+}
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const PBKDF2_ITERATIONS = 310_000;
-const USERS_STORE_FILE = path.join(process.cwd(), 'users-store.json');
 
 export const ROLE_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
   admin: [
@@ -112,57 +116,7 @@ export const ROLE_LABELS_FA: Record<UserRole, string> = {
   pending: 'در انتظار تأیید مدیر'
 };
 
-// Users File Store operations (Server-side persistent storage)
-export function readServerUsers(): StoredServerUser[] {
-  try {
-    if (fs.existsSync(USERS_STORE_FILE)) {
-      const data = fs.readFileSync(USERS_STORE_FILE, 'utf8');
-      const list = JSON.parse(data) as StoredServerUser[];
-      if (Array.isArray(list) && list.length > 0) {
-        return list;
-      }
-    }
-  } catch (e) {
-    console.warn('Could not read users-store.json:', e);
-  }
-
-  // Seed default administrator account if empty
-  const defaultSalt = randomBytes(16).toString('base64');
-  const defaultAdmin: StoredServerUser = {
-    id: 1,
-    username: 'admin',
-    passwordHash: hashPassword('Admin@1234', defaultSalt),
-    salt: defaultSalt,
-    role: 'admin',
-    phone: '09120000000',
-    email: 'admin@amlak.ir',
-    securityQuestion1: 'شهر تولد شما چیست؟',
-    securityAnswer1Hash: hashPassword('تهران', defaultSalt),
-    securityQuestion2: 'نام اولین مشاور املاک شما چیست؟',
-    securityAnswer2Hash: hashPassword('فراز', defaultSalt),
-    createdAt: Date.now()
-  };
-
-  const initialList = [defaultAdmin];
-  saveServerUsers(initialList);
-  return initialList;
-}
-
-export function saveServerUsers(usersList: StoredServerUser[]): void {
-  try {
-    fs.writeFileSync(USERS_STORE_FILE, JSON.stringify(usersList, null, 2), 'utf8');
-  } catch (e) {
-    console.error('Could not save users-store.json:', e);
-  }
-}
-
-export function hasPermission(role: UserRole, permission: PermissionKey): boolean {
-  if (role === 'admin') return true;
-  const allowed = ROLE_PERMISSIONS[role];
-  return allowed ? allowed.includes(permission) : false;
-}
-
-// Cryptographic token handling
+// User persistence is PostgreSQL-only. The legacy JSON store is intentionally unsupported.\n// Cryptographic token handling
 function base64UrlEncode(str: string): string {
   return Buffer.from(str)
     .toString('base64')
@@ -179,16 +133,18 @@ function base64UrlDecode(str: string): string {
   return Buffer.from(base64, 'base64').toString('utf8');
 }
 
-export function createToken(payload: { userId: number; username: string; role: UserRole }): string {
+export function createToken(payload: { userId: number; username: string; role: UserRole; agencyId?: string }): string {
   const now = Date.now();
   const tokenPayload: TokenPayload = {
     userId: payload.userId,
     username: payload.username.trim().toLowerCase(),
     role: payload.role,
+    agencyId: payload.agencyId || 'default',
     iat: now,
     exp: now + TOKEN_TTL_MS
   };
 
+  if (!AUTH_SECRET) throw new Error('AUTH_SECRET is not configured.');
   const payloadString = JSON.stringify(tokenPayload);
   const encodedPayload = base64UrlEncode(payloadString);
   const signature = createHmac('sha256', AUTH_SECRET)
@@ -204,24 +160,23 @@ export function verifyToken(token: string): TokenPayload | null {
   if (parts.length !== 2) return null;
 
   const [encodedPayload, signature] = parts;
+  if (!AUTH_SECRET) return null;
   const expectedSig = createHmac('sha256', AUTH_SECRET)
     .update(encodedPayload)
     .digest('base64url');
 
-  if (signature.length !== expectedSig.length) return null;
-  
-  // Constant time comparison
-  const sigMatch = createHmac('sha256', 'compare').update(signature).digest('hex') ===
-                   createHmac('sha256', 'compare').update(expectedSig).digest('hex');
-  if (!sigMatch) return null;
+  const provided = Buffer.from(signature, 'utf8');
+  const expected = Buffer.from(expectedSig, 'utf8');
+  if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) return null;
 
   try {
     const jsonStr = base64UrlDecode(encodedPayload);
     const payload = JSON.parse(jsonStr) as TokenPayload;
-    if (!payload.userId || !payload.username || !payload.role || !payload.exp) {
+    const validRoles: UserRole[] = ['admin', 'manager', 'agent', 'accountant', 'read_only', 'pending'];
+    if (!payload.userId || !payload.username || !validRoles.includes(payload.role) || !payload.agencyId || !payload.iat || !payload.exp) {
       return null;
     }
-    if (Date.now() > payload.exp) {
+    if (payload.exp <= payload.iat || Date.now() > payload.exp) {
       return null; // Expired
     }
     return payload;
@@ -231,14 +186,18 @@ export function verifyToken(token: string): TokenPayload | null {
 }
 
 export function hashPassword(password: string, salt: string): string {
+  if (!password || !salt) throw new Error('Password salt is required');
   return pbkdf2Sync(password, Buffer.from(salt, 'base64'), PBKDF2_ITERATIONS, 32, 'sha256').toString('base64');
 }
 
 export function verifyPassword(password: string, salt: string, expectedHash: string): boolean {
-  const calculated = hashPassword(password, salt);
-  if (calculated.length !== expectedHash.length) return false;
-  return createHmac('sha256', 'compare').update(calculated).digest('hex') ===
-         createHmac('sha256', 'compare').update(expectedHash).digest('hex');
+  try {
+    const calculated = Buffer.from(hashPassword(password, salt), 'base64');
+    const expected = Buffer.from(expectedHash, 'base64');
+    return calculated.length === expected.length && timingSafeEqual(calculated, expected);
+  } catch {
+    return false;
+  }
 }
 
 export function extractToken(req: Request): string | null {
@@ -254,47 +213,37 @@ export function extractToken(req: Request): string | null {
 }
 
 // Server-side Authentication Middleware
-export function authenticateUser(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+export async function authenticateUser(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   const token = extractToken(req);
   if (!token) {
-    return res.status(401).json({
-      success: false,
-      error: 'احراز هویت انجام نشده است. لطفاً ابتدا وارد سامانه شوید.',
-      code: 'UNAUTHORIZED'
-    });
+    return res.status(401).json({ success: false, error: 'احراز هویت انجام نشده است. لطفاً ابتدا وارد سامانه شوید.', code: 'UNAUTHORIZED' });
   }
 
   const payload = verifyToken(token);
   if (!payload) {
-    return res.status(401).json({
-      success: false,
-      error: 'توکن امنیتی نامعتبر یا منقضی شده است. لطفاً مجدداً وارد شوید.',
-      code: 'INVALID_TOKEN'
-    });
+    return res.status(401).json({ success: false, error: 'توکن امنیتی نامعتبر یا منقضی شده است. لطفاً مجدداً وارد شوید.', code: 'INVALID_TOKEN' });
   }
 
   try {
-    const serverUsers = readServerUsers();
-    const userRecord = serverUsers.find(u => u.id === payload.userId || u.username === payload.username);
-    const currentRole = (userRecord?.role as UserRole) || payload.role;
+    const userRecord = await findUserById(payload.userId);
+    if (!userRecord || userRecord.username !== payload.username || userRecord.role !== payload.role || userRecord.agencyId !== payload.agencyId) {
+      return res.status(401).json({ success: false, error: 'حساب کاربری، نقش یا آژانس شما تغییر کرده است. لطفاً مجدداً وارد شوید.', code: 'SESSION_REVOKED' });
+    }
 
-    if (currentRole === 'pending') {
-      return res.status(403).json({
-        success: false,
-        error: 'حساب کاربری شما در انتظار تأیید مدیر سیستم است و اجازه دسترسی ندارد.',
-        code: 'ACCOUNT_PENDING'
-      });
+    if (userRecord.role === 'pending') {
+      return res.status(403).json({ success: false, error: 'حساب کاربری شما در انتظار تأیید مدیر سیستم است و اجازه دسترسی ندارد.', code: 'ACCOUNT_PENDING' });
     }
 
     req.user = {
-      id: payload.userId,
-      username: payload.username,
-      role: currentRole,
-      email: userRecord?.email || null,
-      phone: userRecord?.phone || null
+      id: userRecord.id,
+      username: userRecord.username,
+      role: userRecord.role,
+      email: userRecord.email || null,
+      phone: userRecord.phone || null,
+      agencyId: userRecord.agencyId
     };
 
-    next();
+    return next();
   } catch (error) {
     console.error('Authentication verification error:', error);
     return res.status(500).json({ success: false, error: 'خطا در ارزیابی احراز هویت سرور.' });

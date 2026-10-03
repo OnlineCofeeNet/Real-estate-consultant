@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "typecheck": "tsc --noEmit",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "db:integrity": "tsx scripts/check-relational-integrity.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
