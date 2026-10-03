@@ -6,7 +6,7 @@ import fs from 'fs';
 import { randomUUID } from 'crypto';
 import { db } from '../db/index.ts';
 import { propertyMedia } from '../db/schema.ts';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   getLocalRoot,
   localFilePath,
@@ -53,11 +53,11 @@ const upload = multer({
   },
 });
 
-async function getUsedBytes(): Promise<number> {
+async function getUsedBytes(agencyId: string): Promise<number> {
   try {
     const result = await db
       .select({ total: sql<number>`coalesce(sum(${propertyMedia.sizeBytes}), 0)` })
-      .from(propertyMedia);
+      .from(propertyMedia).where(eq(propertyMedia.agencyId, agencyId));
     return Number(result[0]?.total || 0);
   } catch {
     return 0;
@@ -65,9 +65,9 @@ async function getUsedBytes(): Promise<number> {
 }
 
 /** وضعیت فضای ذخیره‌سازی آژانس */
-router.get('/quota', authenticateUser, requirePermission('properties'), async (_req, res) => {
+router.get('/quota', authenticateUser, requirePermission('properties'), async (req: any, res) => {
   try {
-    const used = await getUsedBytes();
+    const used = await getUsedBytes(req.user.agencyId);
     const quota = getQuotaBytes();
     res.json({
       usedBytes: used,
@@ -89,7 +89,7 @@ router.get('/file/:filename', (req, res) => {
 });
 
 /** آپلود چند فایل */
-router.post('/upload', authenticateUser, requirePermission('properties'), upload.array('files', 12), async (req, res) => {
+router.post('/upload', authenticateUser, requirePermission('properties'), upload.array('files', 12), async (req: any, res) => {
   const files = (req.files as Express.Multer.File[]) || [];
   try {
     const propertyId = parseInt(String(req.body.propertyId || ''), 10);
@@ -106,7 +106,7 @@ router.post('/upload', authenticateUser, requirePermission('properties'), upload
     }
 
     // بررسی سهمیه
-    const used = await getUsedBytes();
+    const used = await getUsedBytes(req.user.agencyId);
     const quota = getQuotaBytes();
     const incoming = files.reduce((s, f) => s + f.size, 0);
     if (used + incoming > quota) {
@@ -177,6 +177,7 @@ router.post('/upload', authenticateUser, requirePermission('properties'), upload
       }
 
       const rows = await db.insert(propertyMedia).values({
+        agencyId: req.user.agencyId,
         propertyId,
         type: kind,
         url: finalUrl,
@@ -194,7 +195,7 @@ router.post('/upload', authenticateUser, requirePermission('properties'), upload
       created.push(rows[0]);
     }
 
-    const usedAfter = await getUsedBytes();
+    const usedAfter = await getUsedBytes(req.user.agencyId);
     res.json({
       success: true,
       items: created,
@@ -214,10 +215,10 @@ router.post('/upload', authenticateUser, requirePermission('properties'), upload
   }
 });
 
-router.get('/property/:propertyId', authenticateUser, requirePermission('properties'), async (req, res) => {
+router.get('/property/:propertyId', authenticateUser, requirePermission('properties'), async (req: any, res) => {
   try {
     const propertyId = parseInt(req.params.propertyId, 10);
-    const rows = await db.select().from(propertyMedia).where(eq(propertyMedia.propertyId, propertyId));
+    const rows = await db.select().from(propertyMedia).where(and(eq(propertyMedia.propertyId, propertyId), eq(propertyMedia.agencyId, req.user.agencyId)));
     rows.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || ((a.id ?? 0) - (b.id ?? 0)));
     res.json(rows);
   } catch (e: any) {
@@ -225,14 +226,14 @@ router.get('/property/:propertyId', authenticateUser, requirePermission('propert
   }
 });
 
-router.patch('/:id/primary', authenticateUser, requirePermission('properties'), async (req, res) => {
+router.patch('/:id/primary', authenticateUser, requirePermission('properties'), async (req: any, res) => {
   try {
     const id = parseInt(req.params.id, 10);
-    const rows = await db.select().from(propertyMedia).where(eq(propertyMedia.id, id));
+    const rows = await db.select().from(propertyMedia).where(and(eq(propertyMedia.id, id), eq(propertyMedia.agencyId, req.user.agencyId)));
     const item = rows[0];
     if (!item) return res.status(404).json({ error: 'یافت نشد' });
 
-    const all = await db.select().from(propertyMedia).where(eq(propertyMedia.propertyId, item.propertyId));
+    const all = await db.select().from(propertyMedia).where(and(eq(propertyMedia.propertyId, item.propertyId), eq(propertyMedia.agencyId, req.user.agencyId)));
     for (const m of all) {
       if (m.isPrimary && m.id !== id) {
         await db.update(propertyMedia).set({ isPrimary: false }).where(eq(propertyMedia.id, m.id));
@@ -245,14 +246,14 @@ router.patch('/:id/primary', authenticateUser, requirePermission('properties'), 
   }
 });
 
-router.delete('/:id', authenticateUser, requirePermission('properties'), async (req, res) => {
+router.delete('/:id', authenticateUser, requirePermission('properties'), async (req: any, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     const rows = await db.select().from(propertyMedia).where(eq(propertyMedia.id, id));
     const item = rows[0];
     if (!item) return res.status(404).json({ error: 'یافت نشد' });
 
-    await db.delete(propertyMedia).where(eq(propertyMedia.id, id));
+    await db.delete(propertyMedia).where(and(eq(propertyMedia.id, id), eq(propertyMedia.agencyId, req.user.agencyId)));
 
     if (item.url) await deleteByKeyOrUrl(item.url);
     if (item.thumbnailUrl) await deleteByKeyOrUrl(item.thumbnailUrl);
