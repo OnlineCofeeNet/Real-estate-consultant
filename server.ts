@@ -1589,7 +1589,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
   });
 
   // API Route: AI OCR Text Extraction, Smart Tagging & Draft Response for Letters
-  app.post('/api/ai/analyze-letter', async (req, res) => {
+  app.post('/api/ai/analyze-letter', authenticateUser, requirePermission('correspondence'), async (req, res) => {
     try {
       const { imageBase64, mimeType = 'image/jpeg', letterText, agencyName } = req.body;
 
@@ -1758,7 +1758,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
 
   // API Route: AI Support Ticket & Bot Inquiries Analysis for Agency Manager
   // NOTE: AI analysis is strictly for the Agency Manager's review and is NEVER sent directly to the client!
-  app.post('/api/ai/analyze-ticket', async (req, res) => {
+  app.post('/api/ai/analyze-ticket', authenticateUser, requireRole('admin', 'manager'), async (req, res) => {
     try {
       const { 
         ticketNumber = `TICK-${Math.floor(1000 + Math.random() * 9000)}`,
