@@ -45,24 +45,62 @@ axios.interceptors.request.use((config) => {
 
 export function formatAuthError(err: unknown, fallback = 'خطایی در پردازش اطلاعات رخ داد'): string {
   if (!err) return fallback;
-  if (typeof err === 'string') return err;
+
+  if (typeof err === 'string') {
+    const trimmed = err.trim();
+    if (!trimmed || trimmed === '[object Object]' || trimmed === 'null' || trimmed === 'undefined') {
+      return fallback;
+    }
+    return trimmed;
+  }
+
   if (typeof err === 'object') {
     const obj = err as any;
     const resData = obj.response?.data;
-    if (typeof resData === 'string' && resData.trim() && !resData.startsWith('<')) {
-      return resData;
+
+    if (typeof resData === 'string' && resData.trim() && !resData.startsWith('<') && resData !== '[object Object]') {
+      return resData.trim();
     }
+
     if (resData && typeof resData === 'object') {
-      if (typeof resData.error === 'string' && resData.error) return resData.error;
-      if (typeof resData.message === 'string' && resData.message) return resData.message;
-      if (resData.error && typeof resData.error.message === 'string') return resData.error.message;
-      if (typeof resData.detail === 'string') return resData.detail;
-      if (typeof resData.details === 'string') return resData.details;
+      if (typeof resData.error === 'string' && resData.error && resData.error !== '[object Object]') {
+        return resData.error.trim();
+      }
+      if (typeof resData.message === 'string' && resData.message && resData.message !== '[object Object]') {
+        return resData.message.trim();
+      }
+      if (resData.error && typeof resData.error === 'object') {
+        if (typeof resData.error.message === 'string' && resData.error.message && resData.error.message !== '[object Object]') {
+          return resData.error.message.trim();
+        }
+      }
+      if (typeof resData.detail === 'string' && resData.detail) return resData.detail.trim();
+      if (typeof resData.details === 'string' && resData.details) return resData.details.trim();
     }
-    if (typeof obj.error === 'string' && obj.error) return obj.error;
-    if (typeof obj.message === 'string' && obj.message && obj.message !== '[object Object]') return obj.message;
-    if (obj.error && typeof obj.error.message === 'string') return obj.error.message;
+
+    if (typeof obj.error === 'string' && obj.error && obj.error !== '[object Object]') {
+      return obj.error.trim();
+    }
+    if (obj.error && typeof obj.error === 'object' && typeof obj.error.message === 'string' && obj.error.message !== '[object Object]') {
+      return obj.error.message.trim();
+    }
+    if (typeof obj.message === 'string' && obj.message && obj.message !== '[object Object]') {
+      if (obj.message.includes('Network Error')) {
+        return 'خطا در برقراری ارتباط با سرور. لطفاً اتصال اینترنت خود را بررسی فرمایید.';
+      }
+      if (obj.message.includes('401')) {
+        return 'نام کاربری یا رمز عبور اشتباه است.';
+      }
+      if (obj.message.includes('403')) {
+        return 'دسترسی غیرمجاز یا حساب در انتظار تأیید است.';
+      }
+      return obj.message.trim();
+    }
+    if (obj.message && typeof obj.message === 'object' && typeof obj.message.message === 'string') {
+      return obj.message.message.trim();
+    }
   }
+
   return fallback;
 }
 

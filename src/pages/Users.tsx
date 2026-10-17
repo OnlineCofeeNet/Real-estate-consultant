@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { db, useLiveQuery } from '../db/db';
-import { createUserByAdmin, updateServerUserRole } from '../services/auth';
+import { createUserByAdmin, updateServerUserRole, fetchServerUsers, formatAuthError } from '../services/auth';
 import { UserPlus, X } from 'lucide-react';
-import { Shield, ShieldAlert, Check, UserCheck, Search, ShieldCheck } from 'lucide-react';
+import { Shield, ShieldAlert, Check, UserCheck, Search, ShieldCheck, RefreshCw } from 'lucide-react';
 import type { AuthUser, UserRole } from '../types';
 import toast from 'react-hot-toast';
 
@@ -11,7 +11,46 @@ export default function Users() {
   const [search, setSearch] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
   const [newUser, setNewUser] = useState({ username: '', password: '', email: '', phone: '', role: 'agent' });
-  
+  const [syncing, setSyncing] = useState(false);
+
+  const syncUsersFromServer = async () => {
+    try {
+      setSyncing(true);
+      const serverUsers = await fetchServerUsers();
+      for (const su of serverUsers) {
+        const existing = await db.users.where('username').equals(su.username).first();
+        if (existing) {
+          await db.users.update(existing.id!, {
+            role: su.role,
+            phone: su.phone || existing.phone,
+            email: su.email || existing.email,
+            lastLoginAt: su.lastLoginAt || existing.lastLoginAt
+          });
+        } else {
+          await db.users.add({
+            id: su.id,
+            username: su.username,
+            role: su.role,
+            phone: su.phone,
+            email: su.email,
+            passwordHash: '',
+            salt: '',
+            createdAt: su.createdAt || Date.now(),
+            lastLoginAt: su.lastLoginAt
+          });
+        }
+      }
+    } catch {
+      // Offline fallback
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  useEffect(() => {
+    syncUsersFromServer();
+  }, []);
+
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -19,11 +58,11 @@ export default function Users() {
       toast.success('کاربر با موفقیت اضافه شد');
       setShowAddModal(false);
       setNewUser({ username: '', password: '', email: '', phone: '', role: 'agent' });
+      await syncUsersFromServer();
     } catch(err: any) {
-      toast.error(err.message || 'خطا در افزودن کاربر');
+      toast.error(formatAuthError(err, 'خطا در افزودن کاربر'));
     }
   };
-
 
   const filteredUsers = users.filter(u => u.username.includes(search.toLowerCase()) || (u.email && u.email.includes(search)) || (u.phone && u.phone.includes(search)));
 
@@ -33,7 +72,7 @@ export default function Users() {
       await db.users.update(userId, { role: newRole });
       toast.success('سطح دسترسی کاربر تغییر کرد.');
     } catch (e: any) {
-      toast.error(e?.message || 'تغییر سطح دسترسی ناموفق بود.');
+      toast.error(formatAuthError(e, 'تغییر سطح دسترسی ناموفق بود.'));
     }
   };
 

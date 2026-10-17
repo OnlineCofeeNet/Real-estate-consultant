@@ -46,9 +46,9 @@ export const useAutoMessages = () => {
           if (alreadySentToday) return;
 
           const activePlatforms = [];
-          const tgTarget = customer.telegramId?.trim() || customer.messengerId?.trim() || customer.phone;
-          const baleTarget = customer.baleId?.trim() || customer.messengerId?.trim() || customer.phone;
-          const rubikaTarget = customer.rubikaId?.trim() || customer.messengerId?.trim() || customer.phone;
+          const tgTarget = customer.telegramId?.trim() || customer.messengerId?.trim();
+          const baleTarget = customer.baleId?.trim() || customer.messengerId?.trim();
+          const rubikaTarget = customer.rubikaId?.trim() || customer.messengerId?.trim();
 
           if (settings.telegramToken && tgTarget) activePlatforms.push({ name: 'telegram', token: settings.telegramToken, id: tgTarget });
           if (settings.baleToken && baleTarget) activePlatforms.push({ name: 'bale', token: settings.baleToken, id: baleTarget });

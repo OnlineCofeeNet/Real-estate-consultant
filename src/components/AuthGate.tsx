@@ -498,7 +498,7 @@ const BotRecoveryCenter = ({ onBack }: { onBack: () => void }) => {
       setStep(2);
       toast.success(res.message || 'کد بازیابی ارسال گردید.');
     } catch (err: any) {
-      setError(err.message || 'خطا در ارسال کد بازیابی');
+      setError(formatAuthError(err, 'خطا در ارسال کد بازیابی'));
     } finally {
       setBusy(false);
     }
@@ -523,7 +523,7 @@ const BotRecoveryCenter = ({ onBack }: { onBack: () => void }) => {
         window.location.reload();
       }, 500);
     } catch (err: any) {
-      setError(err.message || 'کد تایید نامعتبر یا منقضی شده است.');
+      setError(formatAuthError(err, 'کد تایید نامعتبر یا منقضی شده است.'));
     } finally {
       setBusy(false);
     }
@@ -766,7 +766,7 @@ const RecoverUsername = ({ onBack, onGoToBot }: { onBack: () => void; onGoToBot:
       setResult(matches);
       toast.success('نام کاربری با موفقیت شناسایی شد.');
     } catch (e: any) {
-      setError(e.message || 'حسابی با این مشخصات یافت نشد.');
+      setError(formatAuthError(e, 'حسابی با این مشخصات یافت نشد.'));
     } finally {
       setBusy(false);
     }
@@ -888,7 +888,7 @@ const RecoverPassword = ({ onBack, onGoToBot }: { onBack: () => void; onGoToBot:
       setQ2(qs.q2);
       setStep(2);
     } catch (e: any) {
-      setError(e.message || 'نام کاربری یافت نشد.');
+      setError(formatAuthError(e, 'نام کاربری یافت نشد.'));
     } finally {
       setBusy(false);
     }
@@ -912,7 +912,7 @@ const RecoverPassword = ({ onBack, onGoToBot }: { onBack: () => void; onGoToBot:
       toast.success('رمز عبور شما با موفقیت تغییر کرد ✨ اکنون می‌توانید وارد شوید.');
       onBack();
     } catch (e: any) {
-      setError(e.message || 'پاسخ سوالات امنیتی نادرست است.');
+      setError(formatAuthError(e, 'پاسخ سوالات امنیتی نادرست است.'));
     } finally {
       setBusy(false);
     }
