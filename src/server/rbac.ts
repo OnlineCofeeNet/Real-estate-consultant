@@ -1,5 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
-import { createHmac, randomBytes, pbkdf2Sync } from 'node:crypto';
+import { createHmac, pbkdf2Sync, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -52,7 +52,10 @@ export interface AuthenticatedRequest extends Request {
   };
 }
 
-const AUTH_SECRET = process.env.AUTH_SECRET || 'real-estate-crm-super-secret-key-2026-secure';
+const AUTH_SECRET = process.env.AUTH_SECRET || (process.env.NODE_ENV === 'production' ? '' : 'development-only-insecure-secret-change-before-deploy');
+if (!AUTH_SECRET) {
+  throw new Error('AUTH_SECRET must be set to a strong random value in production.');
+}
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const PBKDF2_ITERATIONS = 310_000;
 const USERS_STORE_FILE = path.join(process.cwd(), 'users-store.json');
@@ -114,46 +117,26 @@ export const ROLE_LABELS_FA: Record<UserRole, string> = {
 
 // Users File Store operations (Server-side persistent storage)
 export function readServerUsers(): StoredServerUser[] {
+  if (!fs.existsSync(USERS_STORE_FILE)) {
+    return [];
+  }
+
   try {
-    if (fs.existsSync(USERS_STORE_FILE)) {
-      const data = fs.readFileSync(USERS_STORE_FILE, 'utf8');
-      const list = JSON.parse(data) as StoredServerUser[];
-      if (Array.isArray(list) && list.length > 0) {
-        return list;
-      }
+    const data = fs.readFileSync(USERS_STORE_FILE, 'utf8');
+    const list: unknown = JSON.parse(data);
+    if (!Array.isArray(list)) {
+      throw new Error('users-store.json must contain a JSON array.');
     }
-  } catch (e) {
-    console.warn('Could not read users-store.json:', e);
+    return list as StoredServerUser[];
+  } catch (error) {
+    console.error('Could not read users-store.json:', error);
+    // Fail closed: a corrupt store must never trigger default-account creation.
+    throw new Error('User store is unavailable; authentication is disabled until it is repaired.');
   }
-
-  // Seed default administrator account if empty
-  const defaultSalt = randomBytes(16).toString('base64');
-  const defaultAdmin: StoredServerUser = {
-    id: 1,
-    username: 'admin',
-    passwordHash: hashPassword('Admin@1234', defaultSalt),
-    salt: defaultSalt,
-    role: 'admin',
-    phone: '09120000000',
-    email: 'admin@amlak.ir',
-    securityQuestion1: 'شهر تولد شما چیست؟',
-    securityAnswer1Hash: hashPassword('تهران', defaultSalt),
-    securityQuestion2: 'نام اولین مشاور املاک شما چیست؟',
-    securityAnswer2Hash: hashPassword('فراز', defaultSalt),
-    createdAt: Date.now()
-  };
-
-  const initialList = [defaultAdmin];
-  saveServerUsers(initialList);
-  return initialList;
 }
-
 export function saveServerUsers(usersList: StoredServerUser[]): void {
-  try {
-    fs.writeFileSync(USERS_STORE_FILE, JSON.stringify(usersList, null, 2), 'utf8');
-  } catch (e) {
-    console.error('Could not save users-store.json:', e);
-  }
+  // Do not report success when persistence failed.
+  fs.writeFileSync(USERS_STORE_FILE, JSON.stringify(usersList, null, 2), 'utf8');
 }
 
 export function hasPermission(role: UserRole, permission: PermissionKey): boolean {
@@ -210,15 +193,22 @@ export function verifyToken(token: string): TokenPayload | null {
 
   if (signature.length !== expectedSig.length) return null;
   
-  // Constant time comparison
-  const sigMatch = createHmac('sha256', 'compare').update(signature).digest('hex') ===
-                   createHmac('sha256', 'compare').update(expectedSig).digest('hex');
-  if (!sigMatch) return null;
+  // Compare equal-length byte arrays in constant time.
+  const providedSignature = Buffer.from(signature);
+  const expectedSignature = Buffer.from(expectedSig);
+  if (providedSignature.length !== expectedSignature.length ||
+      !timingSafeEqual(providedSignature, expectedSignature)) {
+    return null;
+  }
 
   try {
     const jsonStr = base64UrlDecode(encodedPayload);
     const payload = JSON.parse(jsonStr) as TokenPayload;
-    if (!payload.userId || !payload.username || !payload.role || !payload.exp) {
+    const validRoles: UserRole[] = ['admin', 'manager', 'agent', 'accountant', 'read_only', 'pending'];
+    if (!Number.isSafeInteger(payload.userId) || payload.userId <= 0 ||
+        typeof payload.username !== 'string' || !payload.username ||
+        !validRoles.includes(payload.role) ||
+        !Number.isFinite(payload.exp) || !Number.isFinite(payload.iat)) {
       return null;
     }
     if (Date.now() > payload.exp) {
@@ -275,8 +265,22 @@ export function authenticateUser(req: AuthenticatedRequest, res: Response, next:
 
   try {
     const serverUsers = readServerUsers();
-    const userRecord = serverUsers.find(u => u.id === payload.userId || u.username === payload.username);
-    const currentRole = (userRecord?.role as UserRole) || payload.role;
+    const userRecord = serverUsers.find(u => u.id === payload.userId && u.username === payload.username);
+
+    // A valid signature is not enough: the account must still exist on the server.
+    if (!userRecord) {
+      return res.status(401).json({
+        success: false,
+        error: 'حساب کاربری معتبر نیست یا غیرفعال شده است. لطفاً دوباره وارد شوید.',
+        code: 'ACCOUNT_NOT_FOUND'
+      });
+    }
+
+    const validRoles: UserRole[] = ['admin', 'manager', 'agent', 'accountant', 'read_only', 'pending'];
+    if (!validRoles.includes(userRecord.role)) {
+      return res.status(403).json({ success: false, error: 'نقش حساب کاربری معتبر نیست.', code: 'INVALID_ROLE' });
+    }
+    const currentRole = userRecord.role;
 
     if (currentRole === 'pending') {
       return res.status(403).json({
