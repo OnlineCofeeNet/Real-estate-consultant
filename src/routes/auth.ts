@@ -315,6 +315,75 @@ router.put('/users/:id/role', authenticateUser, requireRole('admin'), (req: Auth
   }
 });
 
+// 8.1. Create User by Admin (Admin-Only Server Protected)
+router.post('/create-user', authenticateUser, requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
+  const username = normalizeUsername(req.body?.username);
+  const password = req.body?.password;
+  const role = (req.body?.role || 'agent') as UserRole;
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : undefined;
+  const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : undefined;
+  const q1 = typeof req.body?.q1 === 'string' ? req.body.q1.trim() : undefined;
+  const a1 = typeof req.body?.a1 === 'string' ? req.body.a1.trim() : undefined;
+  const q2 = typeof req.body?.q2 === 'string' ? req.body.q2.trim() : undefined;
+  const a2 = typeof req.body?.a2 === 'string' ? req.body.a2.trim() : undefined;
+
+  if (!validUsername(username)) {
+    return res.status(400).json({ success: false, error: 'نام کاربری باید ۳ الی ۴۰ کاراکتر لاتین و عدد باشد.' });
+  }
+  if (!validPassword(password)) {
+    return res.status(400).json({ success: false, error: 'رمز عبور باید حداقل ۸ کاراکتر و دارای حداقل یک حرف و یک عدد باشد.' });
+  }
+
+  const validRoles: UserRole[] = ['admin', 'manager', 'agent', 'accountant', 'read_only', 'pending'];
+  if (!validRoles.includes(role)) {
+    return res.status(400).json({ success: false, error: 'نقش کاربری نامعتبر است.' });
+  }
+
+  try {
+    const usersList = readServerUsers();
+    if (usersList.some(u => u.username === username)) {
+      return res.status(409).json({ success: false, error: 'این نام کاربری قبلاً در سامانه ثبت شده است.' });
+    }
+
+    const salt = randomBytes(16).toString('base64');
+    const now = Date.now();
+    const nextId = usersList.length > 0 ? Math.max(...usersList.map(u => u.id)) + 1 : 1;
+
+    const newUser: StoredServerUser = {
+      id: nextId,
+      username,
+      passwordHash: hashPassword(password, salt),
+      salt,
+      role,
+      email,
+      phone,
+      securityQuestion1: q1,
+      securityAnswer1Hash: a1 ? hashPassword(a1.toLowerCase(), salt) : undefined,
+      securityQuestion2: q2,
+      securityAnswer2Hash: a2 ? hashPassword(a2.toLowerCase(), salt) : undefined,
+      createdAt: now,
+    };
+
+    usersList.push(newUser);
+    saveServerUsers(usersList);
+
+    return res.status(201).json({
+      success: true,
+      message: 'کاربر با موفقیت در سرور ایجاد شد.',
+      user: {
+        id: newUser.id,
+        username: newUser.username,
+        role: newUser.role,
+        roleLabel: ROLE_LABELS_FA[newUser.role] || newUser.role,
+        email: newUser.email,
+        phone: newUser.phone
+      }
+    });
+  } catch (error) {
+    return res.status(500).json(safeError(error));
+  }
+});
+
 // 9. Password Recovery Support
 router.get('/security-questions/:username', (req: Request, res: Response) => {
   const username = normalizeUsername(req.params.username);

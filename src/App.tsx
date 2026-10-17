@@ -24,6 +24,11 @@ import About from './pages/About';
 import Reports from './pages/Reports';
 import HardwareSettings from './pages/HardwareSettings';
 import Correspondence from './pages/Correspondence';
+import Finance from './pages/Finance';
+import Users from './pages/Users';
+import PropertyIntake from './pages/PropertyIntake';
+import PropertyRequests from './pages/PropertyRequests';
+import Matching from './pages/Matching';
 import { doAutoBackup, checkAndRestoreAutoBackup } from './utils/BackupManager';
 import { useAutoMessages } from './hooks/useAutoMessages';
 import { applyAppFont } from './utils/fontManager';
@@ -76,6 +81,9 @@ export default function App() {
           <Route path="/" element={<Layout />}>
             <Route index element={<Dashboard />} />
             <Route path="properties" element={<Properties />} />
+            <Route path="property-intake" element={<PropertyIntake />} />
+            <Route path="property-requests" element={<PropertyRequests />} />
+            <Route path="matching" element={<Matching />} />
             <Route path="board" element={<Board />} />
             <Route path="contracts" element={<Contracts />} />
             <Route path="customers" element={<Customers />} />
@@ -86,6 +94,7 @@ export default function App() {
             {/* Financial & Accounting Modules - Finance Permission Guard */}
             <Route element={<ProtectedRoute permission="finance" />}>
               <Route path="accounting" element={<Accounting />} />
+              <Route path="finance" element={<Finance />} />
             </Route>
 
             {/* Reports & Analytics - Reports Permission Guard */}
@@ -100,6 +109,7 @@ export default function App() {
 
             {/* User & Agent Management - Strictly Admin Role Guard */}
             <Route element={<ProtectedRoute permission="users" />}>
+              <Route path="users" element={<Users />} />
               <Route path="agents" element={<Agents />} />
             </Route>
 

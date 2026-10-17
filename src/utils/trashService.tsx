@@ -20,25 +20,17 @@ export const moveToTrash = async (
     });
 
     // 2. Remove from active table
-    switch (itemType) {
-      case 'contract':
-        await db.contracts.delete(itemId);
-        break;
-      case 'customer':
-        await db.customers.delete(itemId);
-        break;
-      case 'property':
-        await db.properties.delete(itemId);
-        break;
-      case 'request':
-        await db.propertyRequests.delete(itemId);
-        break;
-      case 'cheque':
-        await db.cheques.delete(itemId);
-        break;
-      case 'expense':
-        await db.expenses.delete(itemId);
-        break;
+    const deleteHandlers: Record<string, () => Promise<any>> = {
+      contract: () => db.contracts.delete(Number(itemId)),
+      customer: () => db.customers.delete(Number(itemId)),
+      property: () => db.properties.delete(Number(itemId)),
+      request: () => db.propertyRequests.delete(Number(itemId)),
+      cheque: () => db.cheques.delete(Number(itemId)),
+      expense: () => db.expenses.delete(Number(itemId)),
+      other: () => Promise.resolve(),
+    };
+    if (deleteHandlers[itemType]) {
+      await deleteHandlers[itemType]();
     }
 
     // 3. Show toast with undo button
@@ -77,25 +69,17 @@ export const restoreFromTrash = async (trashId: number) => {
     const cleanData = { ...data };
 
     // Re-insert into original table
-    switch (itemType) {
-      case 'contract':
-        await db.contracts.put(cleanData);
-        break;
-      case 'customer':
-        await db.customers.put(cleanData);
-        break;
-      case 'property':
-        await db.properties.put(cleanData);
-        break;
-      case 'request':
-        await db.propertyRequests.put(cleanData);
-        break;
-      case 'cheque':
-        await db.cheques.put(cleanData);
-        break;
-      case 'expense':
-        await db.expenses.put(cleanData);
-        break;
+    const restoreHandlers: Record<string, () => Promise<any>> = {
+      contract: () => db.contracts.put(cleanData),
+      customer: () => db.customers.put(cleanData),
+      property: () => db.properties.put(cleanData),
+      request: () => db.propertyRequests.put(cleanData),
+      cheque: () => db.cheques.put(cleanData),
+      expense: () => db.expenses.put(cleanData),
+      other: () => Promise.resolve(),
+    };
+    if (restoreHandlers[itemType]) {
+      await restoreHandlers[itemType]();
     }
 
     // Remove from trash

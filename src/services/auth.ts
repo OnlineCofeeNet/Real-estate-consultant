@@ -43,6 +43,29 @@ axios.interceptors.request.use((config) => {
   return config;
 }, (error) => Promise.reject(error));
 
+export function formatAuthError(err: unknown, fallback = 'خطایی در پردازش اطلاعات رخ داد'): string {
+  if (!err) return fallback;
+  if (typeof err === 'string') return err;
+  if (typeof err === 'object') {
+    const obj = err as any;
+    const resData = obj.response?.data;
+    if (typeof resData === 'string' && resData.trim() && !resData.startsWith('<')) {
+      return resData;
+    }
+    if (resData && typeof resData === 'object') {
+      if (typeof resData.error === 'string' && resData.error) return resData.error;
+      if (typeof resData.message === 'string' && resData.message) return resData.message;
+      if (resData.error && typeof resData.error.message === 'string') return resData.error.message;
+      if (typeof resData.detail === 'string') return resData.detail;
+      if (typeof resData.details === 'string') return resData.details;
+    }
+    if (typeof obj.error === 'string' && obj.error) return obj.error;
+    if (typeof obj.message === 'string' && obj.message && obj.message !== '[object Object]') return obj.message;
+    if (obj.error && typeof obj.error.message === 'string') return obj.error.message;
+  }
+  return fallback;
+}
+
 export function getAuthToken(): string | null {
   try {
     return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || null;
@@ -253,7 +276,7 @@ export async function createFirstAdmin(username: string, password: string): Prom
     await writeAuthAudit(`ایجاد حساب مدیر اولیه: ${normalizedUsername}`, String(data.user.id));
     return session;
   } catch (err: any) {
-    const msg = err.response?.data?.error || err.message || 'خطا در ایجاد حساب مدیر در سرور.';
+    const msg = formatAuthError(err, 'خطا در ایجاد حساب مدیر در سرور.');
     throw new Error(msg);
   }
 }
@@ -309,7 +332,7 @@ export async function login(username: string, password: string): Promise<StoredS
     return session;
   } catch (err: any) {
     recordFailedAttempt();
-    const msg = err.response?.data?.error || err.message || 'نام کاربری یا رمز عبور اشتباه است.';
+    const msg = formatAuthError(err, 'نام کاربری یا رمز عبور اشتباه است.');
     throw new Error(msg);
   }
 }
@@ -479,7 +502,7 @@ export async function registerUser(
       throw new Error(data.error || 'خطا در ثبت‌نام.');
     }
   } catch (err: any) {
-    throw new Error(err.response?.data?.error || err.message || 'خطا در ثبت‌نام کاربر.');
+    throw new Error(formatAuthError(err, 'خطا در ثبت‌نام کاربر.'));
   }
 }
 
@@ -492,7 +515,7 @@ export async function getUserSecurityQuestions(username: string) {
     }
     throw new Error(data.error || 'سوالات امنیتی یافت نشد.');
   } catch (err: any) {
-    throw new Error(err.response?.data?.error || err.message || 'نام کاربری یافت نشد.');
+    throw new Error(formatAuthError(err, 'نام کاربری یافت نشد.'));
   }
 }
 
@@ -512,7 +535,7 @@ export async function recoverPassword(username: string, a1: string, a2: string, 
       throw new Error(data.error || 'پاسخ سؤالات امنیتی نادرست است.');
     }
   } catch (err: any) {
-    throw new Error(err.response?.data?.error || err.message || 'خطا در بازیابی رمز عبور.');
+    throw new Error(formatAuthError(err, 'خطا در بازیابی رمز عبور.'));
   }
 }
 
@@ -524,7 +547,7 @@ export async function recoverUsername(emailOrPhone: string): Promise<string[]> {
     }
     throw new Error(data.error || 'حسابی با این مشخصات یافت نشد.');
   } catch (err: any) {
-    throw new Error(err.response?.data?.error || err.message || 'حسابی با این مشخصات یافت نشد.');
+    throw new Error(formatAuthError(err, 'حسابی با این مشخصات یافت نشد.'));
   }
 }
 
@@ -536,9 +559,13 @@ export async function fetchServerUsers(): Promise<any[]> {
 
 // Admin-only Server RBAC: Change user role on the server
 export async function updateServerUserRole(userId: number, role: UserRole): Promise<void> {
-  const { data } = await axios.put(`/api/auth/users/${userId}/role`, { role });
-  if (!data.success) {
-    throw new Error(data.error || 'خطا در تغییر نقش کاربر.');
+  try {
+    const { data } = await axios.put(`/api/auth/users/${userId}/role`, { role });
+    if (!data.success) {
+      throw new Error(data.error || 'خطا در تغییر نقش کاربر.');
+    }
+  } catch (err: any) {
+    throw new Error(formatAuthError(err, 'خطا در به‌روزرسانی دسترسی کاربر در سرور.'));
   }
 }
 
@@ -557,63 +584,96 @@ export async function createUserByAdmin(
   if (!/^[a-z0-9._-]{3,40}$/.test(normalizedUsername)) throw new Error('نام کاربری نامعتبر است.');
   if (password && !isValidPassword(password)) throw new Error('رمز عبور ضعیف است.');
   
-  const existing = await db.users.where('username').equals(normalizedUsername).first();
-  if (existing) throw new Error('این نام کاربری قبلاً ثبت شده است.');
-  
-  const salt = randomSalt();
-  const passwordHash = password ? await derivePasswordHash(password, salt) : '';
-  const securityAnswer1Hash = a1 ? await derivePasswordHash(a1.trim().toLowerCase(), salt) : '';
-  const securityAnswer2Hash = a2 ? await derivePasswordHash(a2.trim().toLowerCase(), salt) : '';
-  
-  const user: AuthUser = {
-    username: normalizedUsername,
-    passwordHash,
-    salt,
-    role: role as any,
-    phone,
-    email,
-    securityQuestion1: q1,
-    securityAnswer1Hash,
-    securityQuestion2: q2,
-    securityAnswer2Hash,
-    createdAt: Date.now()
-  };
-  
-  await db.users.add(user);
+  try {
+    const { data } = await axios.post('/api/auth/create-user', {
+      username: normalizedUsername,
+      password,
+      email: email.trim().toLowerCase(),
+      phone: phone.trim(),
+      role,
+      q1: q1.trim(),
+      a1: a1.trim(),
+      q2: q2.trim(),
+      a2: a2.trim()
+    });
+
+    if (!data.success) {
+      throw new Error(data.error || 'خطا در ایجاد کاربر در سرور.');
+    }
+
+    // Mirror to Dexie for immediate client-side reactive list
+    try {
+      const salt = randomSalt();
+      const passwordHash = password ? await derivePasswordHash(password, salt) : '';
+      const existing = await db.users.where('username').equals(normalizedUsername).first();
+      if (existing) {
+        await db.users.update(existing.id!, {
+          role: role as any,
+          phone: phone.trim(),
+          email: email.trim()
+        });
+      } else {
+        await db.users.add({
+          id: data.user?.id,
+          username: normalizedUsername,
+          passwordHash,
+          salt,
+          role: role as any,
+          phone: phone.trim(),
+          email: email.trim(),
+          createdAt: Date.now()
+        });
+      }
+    } catch {}
+  } catch (err: any) {
+    throw new Error(formatAuthError(err, 'خطا در ایجاد کاربر در سرور.'));
+  }
 }
 
 // Bot & Messenger Recovery Services (Bale, Telegram, Rubika, SMS)
 export async function sendBotRecoveryOtp(identifier: string, platform: 'bale' | 'telegram' | 'rubika' | 'all' = 'all') {
-  const { data } = await axios.post('/api/auth/bot-recovery/send-code', { identifier, platform });
-  if (!data.success) {
-    throw new Error(data.error || 'خطا در ارسال کد به پیام‌رسان');
+  try {
+    const { data } = await axios.post('/api/auth/bot-recovery/send-code', { identifier, platform });
+    if (!data.success) {
+      throw new Error(data.error || 'خطا در ارسال کد به پیام‌رسان');
+    }
+    return data;
+  } catch (err: any) {
+    throw new Error(formatAuthError(err, 'خطا در ارسال کد بازیابی به بات'));
   }
-  return data;
 }
 
 export async function verifyBotRecoveryAndResetPassword(username: string, code: string, newPassword?: string) {
-  const { data } = await axios.post('/api/auth/bot-recovery/verify-and-reset', { username, code, newPassword });
-  if (!data.success) {
-    throw new Error(data.error || 'کد تایید نامعتبر است');
+  try {
+    const { data } = await axios.post('/api/auth/bot-recovery/verify-and-reset', { username, code, newPassword });
+    if (!data.success) {
+      throw new Error(data.error || 'کد تایید نامعتبر است');
+    }
+    if (data.token) {
+      setAuthToken(data.token);
+      establishSession({
+        id: data.user.id,
+        username: data.user.username,
+        role: data.user.role,
+        roleLabel: data.user.roleLabel,
+        token: data.token
+      });
+    }
+    return data;
+  } catch (err: any) {
+    throw new Error(formatAuthError(err, 'کد تایید نامعتبر یا منقضی شده است'));
   }
-  if (data.token) {
-    setAuthToken(data.token);
-    establishSession({
-      id: data.user.id,
-      username: data.user.username,
-      role: data.user.role,
-      roleLabel: data.user.roleLabel,
-      token: data.token
-    });
-  }
-  return data;
 }
 
 export async function recoverUsernameViaBot(phoneOrEmail: string, platform: 'bale' | 'telegram' | 'rubika' | 'all' = 'all') {
-  const { data } = await axios.post('/api/auth/bot-recovery/send-username', { phoneOrEmail, platform });
-  if (!data.success) {
-    throw new Error(data.error || 'حساب کاربری یافت نشد');
+  try {
+    const { data } = await axios.post('/api/auth/bot-recovery/send-username', { phoneOrEmail, platform });
+    if (!data.success) {
+      throw new Error(data.error || 'حساب کاربری یافت نشد');
+    }
+    return data;
+  } catch (err: any) {
+    throw new Error(formatAuthError(err, 'حساب کاربری یافت نشد'));
   }
-  return data;
 }
 

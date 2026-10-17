@@ -46,9 +46,13 @@ export const useAutoMessages = () => {
           if (alreadySentToday) return;
 
           const activePlatforms = [];
-          if (settings.telegramToken && customer.phone) activePlatforms.push({ name: 'telegram', token: settings.telegramToken, id: customer.phone });
-          if (settings.baleToken && customer.phone) activePlatforms.push({ name: 'bale', token: settings.baleToken, id: customer.phone });
-          if (settings.rubikaToken && customer.phone) activePlatforms.push({ name: 'rubika', token: settings.rubikaToken, id: customer.phone });
+          const tgTarget = customer.telegramId?.trim() || customer.messengerId?.trim() || customer.phone;
+          const baleTarget = customer.baleId?.trim() || customer.messengerId?.trim() || customer.phone;
+          const rubikaTarget = customer.rubikaId?.trim() || customer.messengerId?.trim() || customer.phone;
+
+          if (settings.telegramToken && tgTarget) activePlatforms.push({ name: 'telegram', token: settings.telegramToken, id: tgTarget });
+          if (settings.baleToken && baleTarget) activePlatforms.push({ name: 'bale', token: settings.baleToken, id: baleTarget });
+          if (settings.rubikaToken && rubikaTarget) activePlatforms.push({ name: 'rubika', token: settings.rubikaToken, id: rubikaTarget });
 
           for (const p of activePlatforms) {
             if (!hasActiveSession()) return;

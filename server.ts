@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -857,7 +858,13 @@ async function startServer() {
     crossOriginEmbedderPolicy: false
   }));
 
-  app.use(cors());
+  const allowedOrigins = process.env.ALLOWED_ORIGIN
+    ? process.env.ALLOWED_ORIGIN.split(',').map((o) => o.trim())
+    : true;
+  app.use(cors({
+    origin: allowedOrigins,
+    credentials: true
+  }));
   app.use(express.json({ limit: '50mb' }));
 
   // Security: Rate limiting for API endpoints to prevent abuse / brute force

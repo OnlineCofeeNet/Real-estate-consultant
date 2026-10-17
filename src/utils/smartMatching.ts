@@ -23,32 +23,37 @@ export function calculateMatchScore(
 
   // 1. Neighborhood match (Weight: 25 points)
   const propNeigh = (property.neighborhood || '').trim().toLowerCase();
-  const matchedNeigh = request.preferredNeighborhoods.some(n => {
+  const neighborhoods = request.preferredNeighborhoods || [];
+  const matchedNeigh = neighborhoods.length > 0 && neighborhoods.some(n => {
+    if (!n) return false;
     const cleanReq = n.trim().toLowerCase();
-    return propNeigh.includes(cleanReq) || cleanReq.includes(propNeigh);
+    return (propNeigh && (propNeigh.includes(cleanReq) || cleanReq.includes(propNeigh))) || false;
   });
 
-  if (request.preferredNeighborhoods.length === 0 || matchedNeigh) {
+  if (neighborhoods.length === 0 || matchedNeigh) {
     score += 25;
     if (matchedNeigh) {
-      reasons.push(`محله ${property.neighborhood} در اولویت‌های متقاضی قرار دارد`);
+      reasons.push(`محله ${property.neighborhood || 'مورد نظر'} در اولویت‌های متقاضی قرار دارد`);
     }
   } else {
     // Neighbor not in preferred list, but could be nearby
     score += 5;
-    reasons.push(`محله (${property.neighborhood}) در اولویت اعلامی متقاضی نیست اما نزدیک است`);
+    reasons.push(`محله (${property.neighborhood || 'نامشخص'}) در اولویت اعلامی متقاضی نیست اما نزدیک است`);
   }
 
   // 2. Area match (Weight: 20 points)
+  const propArea = property.area || 0;
   const minArea = request.minArea || 0;
   const maxArea = request.maxArea || Infinity;
 
-  if (property.area >= minArea && property.area <= maxArea) {
+  if (propArea > 0 && propArea >= minArea && propArea <= maxArea) {
     score += 20;
-    reasons.push(`متراژ (${property.area} متر) کاملاً در محدوده مد نظر است`);
-  } else if (property.area >= minArea * 0.85 && property.area <= maxArea * 1.15) {
+    reasons.push(`متراژ (${propArea} متر) کاملاً در محدوده مد نظر است`);
+  } else if (propArea > 0 && propArea >= minArea * 0.85 && propArea <= maxArea * 1.15) {
     score += 10;
     reasons.push(`متراژ با اختلاف اندک نزدیک به سلیقه متقاضی است`);
+  } else if (propArea === 0 && minArea === 0 && maxArea === Infinity) {
+    score += 10;
   }
 
   // 3. Price / Rent match (Weight: 15 points)

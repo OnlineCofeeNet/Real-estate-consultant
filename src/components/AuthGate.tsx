@@ -41,6 +41,7 @@ import {
   recoverUsernameViaBot,
   verifyServerAccess,
   verifyServerSession,
+  formatAuthError,
   type AppPermission
 } from '../services/auth';
 import type { UserRole } from '../types';
@@ -279,7 +280,7 @@ const LoginForm = ({ onSwitch }: { onSwitch: (mode: string) => void }) => {
       toast.success('ورود با موفقیت انجام شد ✨');
       window.location.reload();
     } catch (e: any) {
-      setError(e instanceof Error ? e.message : 'نام کاربری یا رمز عبور اشتباه است.');
+      setError(formatAuthError(e, 'نام کاربری یا رمز عبور اشتباه است.'));
     } finally {
       setBusy(false);
     }
@@ -1077,7 +1078,7 @@ const Register = ({ onBack }: { onBack: () => void }) => {
       toast.success('ثبت‌نام با موفقیت انجام شد. حساب شما پس از تأیید مدیر فعال خواهد شد.');
       onBack();
     } catch (e: any) {
-      setError(e.message || 'خطا در ثبت‌نام.');
+      setError(formatAuthError(e, 'خطا در ثبت‌نام کاربر.'));
     } finally {
       setBusy(false);
     }

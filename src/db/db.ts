@@ -205,6 +205,28 @@ export class AppDatabase extends Dexie {
       correspondences: '++id, letterNumber, letterDate, subject, category, letterType, status, sender, recipient, createdAt',
       tickets: '++id, ticketNumber, senderPlatform, senderPhone, status, createdAt'
     });
+
+    // Version 10: Contract agent indexes for querying
+    this.version(10).stores({
+      customers: '++id, fullName, nationalId, phone, roles, createdAt, agencyId, updatedAt, syncStatus, isStarred',
+      contracts: '++id, contractNumber, date, status, createdAt, agencyId, updatedAt, syncStatus, agentName, propertyCode',
+      settings: '++id, agencyId, updatedAt',
+      messageLogs: '++id, date, phone, status, agencyId, updatedAt, syncStatus',
+      properties: '++id, title, dealType, propertyType, area, rooms, neighborhood, price, deposit, monthlyRent, agencyId, createdAt',
+      propertyRequests: '++id, customerName, customerPhone, dealType, propertyType, minArea, maxArea, maxPrice, agencyId, createdAt',
+      accounts: '++id, code, title, nature, level, parentId, isTrustAccount, agencyId',
+      journalEntries: '++id, voucherNumber, date, status, referenceType, referenceId, agencyId, createdAt',
+      cheques: '++id, chequeNumber, sayadNumber, type, dueDate, status, customerId, contractId, agencyId',
+      expenses: '++id, title, category, amount, date, paidFromAccountId, agencyId, createdAt',
+      users: '++id, username, role, phone, createdAt',
+      invoices: '++id, invoiceNumber, contractNumber, customerId, issuedAt, status',
+      payments: '++id, invoiceId, paymentMethod, status, paidAt',
+      auditLogs: '++id, action, entity, entityId, createdAt',
+      deletedItems: '++id, itemType, itemId, itemTitle, deletedAt',
+      guarantees: '++id, contractId, contractNumber, documentType, purpose, serialNumber, delivererName, receiverName, status, createdAt',
+      correspondences: '++id, letterNumber, letterDate, subject, category, letterType, status, sender, recipient, createdAt',
+      tickets: '++id, ticketNumber, senderPlatform, senderPhone, status, createdAt'
+    });
   }
 }
 

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { db, useLiveQuery } from '../db/db';
-import { createUserByAdmin } from '../services/auth';
+import { createUserByAdmin, updateServerUserRole } from '../services/auth';
 import { UserPlus, X } from 'lucide-react';
 import { Shield, ShieldAlert, Check, UserCheck, Search, ShieldCheck } from 'lucide-react';
 import type { AuthUser, UserRole } from '../types';
@@ -29,10 +29,11 @@ export default function Users() {
 
   const changeRole = async (userId: number, newRole: UserRole) => {
     try {
+      await updateServerUserRole(userId, newRole);
       await db.users.update(userId, { role: newRole });
       toast.success('سطح دسترسی کاربر تغییر کرد.');
-    } catch (e) {
-      toast.error('تغییر سطح دسترسی ناموفق بود.');
+    } catch (e: any) {
+      toast.error(e?.message || 'تغییر سطح دسترسی ناموفق بود.');
     }
   };
 
