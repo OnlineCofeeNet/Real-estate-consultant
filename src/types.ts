@@ -153,7 +153,9 @@ export interface Settings {
   
   // Customization
   theme: string;
-  themeEffect?: string;
+  themeEffect?: 'none' | 'glass' | 'gradient' | string;
+  buttonStyle?: 'default' | 'glass' | 'soft';
+  glassIntensity?: 'subtle' | 'medium' | 'strong';
   pageTransitionEffect?: 'fade' | 'slide' | 'slide-up' | 'zoom' | 'flip' | 'blur' | 'none';
   menuPosition?: 'right' | 'left' | 'top' | 'bottom';
   mobileNavPosition?: 'bottom' | 'top';
@@ -177,6 +179,13 @@ export interface Settings {
     backupOnExit?: boolean;
     retentionCount?: number;
   };
+  // Authentication & Security Settings
+  authEnabled?: boolean; // فعال‌سازی الزام ورود با نام کاربری و رمز عبور (پیش‌فرض: غیرفعال)
+  biometricLoginEnabled?: boolean; // فعال‌سازی ورود با اثر انگشت (بیومتریک)
+  biometricCredentialId?: string; // شناسه اعتبارسنجی اثر انگشت
+  patternLockEnabled?: boolean; // فعال‌سازی ورود با رسم الگو (Pattern Lock)
+  patternLockCode?: string; // کد الگوی ذخیره شده (رشته نقاط متصل)
+
   darkMode: boolean;
   invoiceLayout?: 'standard' | 'modern' | 'compact';
   paperSize?: '57mm' | '80mm' | 'a4' | 'a5';
@@ -222,8 +231,10 @@ export interface Settings {
   openaiApiKey?: string;
   openaiModel?: string;
   claudeApiKey?: string;
+  claudeModel?: string;
   customAiEndpoint?: string;
   customAiToken?: string;
+  customAiModel?: string;
   aiManagerApprovalOnly?: boolean;
 
   defaultMessages?: {
@@ -603,7 +614,7 @@ export interface ExpenseRecord {
 // AUTH & USER TYPES
 // =======================
 
-export type UserRole = 'admin' | 'manager' | 'agent' | 'accountant' | 'read_only' | 'pending';
+export type UserRole = 'developer' | 'admin' | 'user' | 'manager' | 'agent' | 'accountant' | 'read_only' | 'pending';
 
 export interface AuthUser {
   id?: number;

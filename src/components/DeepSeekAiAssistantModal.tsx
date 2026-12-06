@@ -28,6 +28,7 @@ import axios from 'axios';
 import { toast } from 'react-hot-toast';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
+import { getSession } from '../services/auth';
 
 interface Message {
   id: string;
@@ -130,6 +131,7 @@ export const DeepSeekAiAssistantModal: React.FC<DeepSeekAiAssistantModalProps> =
 
   if (!isOpen) return null;
 
+  const isDeveloper = getSession()?.role === 'developer';
   const hasApiKey = Boolean(settings?.deepseekApiKey && settings.deepseekApiKey.trim());
 
   const handleSendMessage = async (customText?: string) => {
@@ -137,7 +139,7 @@ export const DeepSeekAiAssistantModal: React.FC<DeepSeekAiAssistantModalProps> =
     if (!textToSend || isLoading) return;
 
     // Check if API key is missing
-    if (!hasApiKey && !apiKeyInput.trim()) {
+    if (isDeveloper && !hasApiKey && !apiKeyInput.trim()) {
       setShowConfig(true);
       toast.error('لطفاً ابتدا کلید API هوش مصنوعی DeepSeek را وارد کنید.');
       return;
@@ -381,19 +383,21 @@ export const DeepSeekAiAssistantModal: React.FC<DeepSeekAiAssistantModalProps> =
               </button>
             </div>
 
-            {/* Config Button */}
-            <button
-              type="button"
-              onClick={() => setShowConfig(!showConfig)}
-              className={`p-2 rounded-xl transition-all ${
-                showConfig || !hasApiKey
-                  ? 'bg-amber-500 text-white shadow-sm'
-                  : 'bg-white/10 hover:bg-white/20 text-white'
-              }`}
-              title="تنظیمات کلید API دیپ‌سیک"
-            >
-              <Sliders size={18} />
-            </button>
+            {/* Config Button (Developer only) */}
+            {isDeveloper && (
+              <button
+                type="button"
+                onClick={() => setShowConfig(!showConfig)}
+                className={`p-2 rounded-xl transition-all ${
+                  showConfig || !hasApiKey
+                    ? 'bg-amber-500 text-white shadow-sm'
+                    : 'bg-white/10 hover:bg-white/20 text-white'
+                }`}
+                title="تنظیمات کلید API دیپ‌سیک"
+              >
+                <Sliders size={18} />
+              </button>
+            )}
 
             {/* Clear Chat */}
             <button
@@ -417,8 +421,8 @@ export const DeepSeekAiAssistantModal: React.FC<DeepSeekAiAssistantModalProps> =
           </div>
         </div>
 
-        {/* Missing API Key Alert or Configuration Drawer */}
-        {(showConfig || !hasApiKey) && (
+        {/* Missing API Key Alert or Configuration Drawer (Developer only) */}
+        {isDeveloper && (showConfig || !hasApiKey) && (
           <div className="bg-gradient-to-r from-amber-50 via-blue-50 to-indigo-50 border-b border-amber-200/80 p-4 transition-all animate-fade-in shrink-0">
             <div className="max-w-3xl mx-auto space-y-3">
               <div className="flex items-center justify-between">

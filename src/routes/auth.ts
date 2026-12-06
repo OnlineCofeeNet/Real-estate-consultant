@@ -149,6 +149,113 @@ router.post('/login', (req: Request, res: Response) => {
       user: {
         id: user.id,
         username: user.username,
+        displayName: user.displayName || user.username,
+        role,
+        roleLabel: ROLE_LABELS_FA[role] || role,
+        email: user.email,
+        phone: user.phone
+      },
+      permissions: ROLE_PERMISSIONS[role] || []
+    });
+  } catch (error) {
+    return res.status(500).json(safeError(error));
+  }
+});
+
+// 3.1. Get Available Users for Passwordless Selection Mode
+router.get('/available-users', (_req: Request, res: Response) => {
+  try {
+    let authEnabled = false;
+    try {
+      const settingsPath = path.join(process.cwd(), 'bot-settings.json');
+      if (fs.existsSync(settingsPath)) {
+        const botSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+        authEnabled = botSettings?.authEnabled === true;
+      }
+    } catch {}
+
+    const list = readServerUsers();
+    const coreOrder = ['development', 'management', 'user'];
+    const selectable = list
+      .filter(u => u.role !== 'pending')
+      .filter(u => coreOrder.includes(u.username.toLowerCase()) || u.role === 'developer' || u.role === 'user')
+      .sort((a, b) => {
+        const ia = coreOrder.indexOf(a.username.toLowerCase());
+        const ib = coreOrder.indexOf(b.username.toLowerCase());
+        const oa = ia === -1 ? 99 : ia;
+        const ob = ib === -1 ? 99 : ib;
+        return oa - ob || a.id - b.id;
+      })
+      .map(u => ({
+        id: u.id,
+        username: u.username,
+        displayName: u.displayName || (u.username === 'management' ? 'management/admin' : u.username),
+        role: u.role,
+        roleLabel: ROLE_LABELS_FA[u.role] || u.role,
+        description: u.description || '',
+        permissions: ROLE_PERMISSIONS[u.role] || []
+      }));
+
+    return res.json({
+      success: true,
+      authEnabled,
+      users: selectable
+    });
+  } catch (error) {
+    return res.status(500).json(safeError(error));
+  }
+});
+
+// 3.2. Passwordless User Selection Login (Active when authEnabled is false)
+router.post('/select-user', (req: Request, res: Response) => {
+  const username = normalizeUsername(req.body?.username);
+  if (!username) {
+    return res.status(400).json({ success: false, error: 'انتخاب نام کاربری الزامی است.' });
+  }
+
+  try {
+    // Check if password login is explicitly enforced in server settings
+    try {
+      const settingsPath = path.join(process.cwd(), 'bot-settings.json');
+      if (fs.existsSync(settingsPath)) {
+        const botSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+        if (botSettings?.authEnabled === true) {
+          return res.status(403).json({
+            success: false,
+            error: 'ورود با نام کاربری و رمز عبور در تنظیمات فعال شده است. لطفاً با رمز عبور وارد شوید.'
+          });
+        }
+      }
+    } catch {}
+
+    const usersList = readServerUsers();
+    const user = usersList.find(u => u.username.toLowerCase() === username);
+
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'کاربر انتخاب‌شده در سامانه یافت نشد.' });
+    }
+
+    const role = user.role || 'pending';
+    if (role === 'pending') {
+      return res.status(403).json({
+        success: false,
+        error: 'این حساب کاربری در انتظار تأیید است.',
+        code: 'ACCOUNT_PENDING'
+      });
+    }
+
+    user.lastLoginAt = Date.now();
+    saveServerUsers(usersList);
+
+    const token = createToken({ userId: user.id, username: user.username, role });
+
+    return res.json({
+      success: true,
+      token,
+      user: {
+        id: user.id,
+        username: user.username,
+        displayName: user.displayName || user.username,
         role,
         roleLabel: ROLE_LABELS_FA[role] || role,
         email: user.email,
@@ -286,7 +393,7 @@ router.put('/users/:id/role', authenticateUser, requireRole('admin'), (req: Auth
   const targetId = parseInt(req.params.id);
   const newRole = req.body?.role as UserRole;
 
-  const validRoles: UserRole[] = ['admin', 'manager', 'agent', 'accountant', 'read_only', 'pending'];
+  const validRoles: UserRole[] = ['developer', 'admin', 'user', 'manager', 'agent', 'accountant', 'read_only', 'pending'];
   if (!validRoles.includes(newRole)) {
     return res.status(400).json({ success: false, error: 'نقش کاربری نامعتبر است.' });
   }
@@ -296,6 +403,13 @@ router.put('/users/:id/role', authenticateUser, requireRole('admin'), (req: Auth
     const targetUser = usersList.find(u => u.id === targetId);
     if (!targetUser) {
       return res.status(404).json({ success: false, error: 'کاربر مورد نظر یافت نشد.' });
+    }
+
+    if ((newRole === 'developer' || targetUser.role === 'developer') && req.user?.role !== 'developer') {
+      return res.status(403).json({
+        success: false,
+        error: 'تغییر یا اعطای نقش توسعه‌دهنده (developer) فقط توسط کاربر توسعه‌دهنده مجاز است.'
+      });
     }
 
     // Prevent demoting the last admin
@@ -334,9 +448,12 @@ router.post('/create-user', authenticateUser, requireRole('admin'), (req: Authen
     return res.status(400).json({ success: false, error: 'رمز عبور باید حداقل ۸ کاراکتر و دارای حداقل یک حرف و یک عدد باشد.' });
   }
 
-  const validRoles: UserRole[] = ['admin', 'manager', 'agent', 'accountant', 'read_only', 'pending'];
+  const validRoles: UserRole[] = ['developer', 'admin', 'user', 'manager', 'agent', 'accountant', 'read_only', 'pending'];
   if (!validRoles.includes(role)) {
     return res.status(400).json({ success: false, error: 'نقش کاربری نامعتبر است.' });
+  }
+  if (role === 'developer' && req.user?.role !== 'developer') {
+    return res.status(403).json({ success: false, error: 'ایجاد کاربر با نقش توسعه‌دهنده فقط توسط کاربر development مجاز است.' });
   }
 
   try {

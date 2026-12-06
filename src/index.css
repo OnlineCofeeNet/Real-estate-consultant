@@ -109,9 +109,216 @@ body.blue-theme .bg-emerald-600 { background-color: #2563eb; }
 body.blue-theme .hover\:bg-emerald-700:hover { background-color: #1d4ed8; }
 body.blue-theme .focus\:ring-emerald-500:focus { --tw-ring-color: #3b82f6; }
 
+/* Gradient Environment Mode */
+body.effect-gradient {
+  background-color: #f4f7fb;
+  background-image:
+    radial-gradient(at 10% 10%, rgba(56, 189, 248, 0.14) 0px, transparent 50%),
+    radial-gradient(at 90% 15%, rgba(16, 185, 129, 0.12) 0px, transparent 50%),
+    radial-gradient(at 50% 90%, rgba(99, 102, 241, 0.10) 0px, transparent 55%);
+  background-attachment: fixed;
+}
+
+body.dark-mode.effect-gradient {
+  background-color: #09111e;
+  background-image:
+    radial-gradient(at 15% 15%, rgba(14, 165, 233, 0.18) 0px, transparent 50%),
+    radial-gradient(at 85% 20%, rgba(16, 185, 129, 0.14) 0px, transparent 50%),
+    radial-gradient(at 50% 90%, rgba(99, 102, 241, 0.16) 0px, transparent 55%);
+}
+
+/* ============================================================
+   GLASSMORPHISM ENVIRONMENT & BUTTON SYSTEM
+   ============================================================ */
+body.effect-glass,
+body.glass-theme {
+  --glass-blur: 16px;
+  --glass-surface-bg: rgba(255, 255, 255, 0.58);
+  --glass-surface-subtle: rgba(255, 255, 255, 0.40);
+  --glass-border: rgba(255, 255, 255, 0.62);
+  --glass-ring: rgba(148, 163, 184, 0.20);
+  --glass-shadow: 0 10px 30px -10px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  --glass-btn-neutral-bg: rgba(255, 255, 255, 0.52);
+  --glass-btn-neutral-hover: rgba(255, 255, 255, 0.80);
+
+  background-color: #e6effa;
+  background-image:
+    radial-gradient(circle at 12% 14%, rgba(56, 189, 248, 0.30) 0%, transparent 42%),
+    radial-gradient(circle at 86% 18%, rgba(99, 102, 241, 0.24) 0%, transparent 45%),
+    radial-gradient(circle at 78% 82%, rgba(16, 185, 129, 0.24) 0%, transparent 45%),
+    radial-gradient(circle at 20% 85%, rgba(14, 165, 233, 0.18) 0%, transparent 42%),
+    linear-gradient(135deg, #eaf2ff 0%, #e7f6f8 48%, #f1edff 100%);
+  background-attachment: fixed;
+}
+
+body.glass-intensity-subtle {
+  --glass-blur: 9px;
+  --glass-surface-bg: rgba(255, 255, 255, 0.76);
+  --glass-surface-subtle: rgba(255, 255, 255, 0.60);
+}
+
+body.glass-intensity-medium {
+  --glass-blur: 16px;
+}
+
+body.glass-intensity-strong {
+  --glass-blur: 24px;
+  --glass-surface-bg: rgba(255, 255, 255, 0.44);
+  --glass-surface-subtle: rgba(255, 255, 255, 0.28);
+}
+
+body.dark-mode.effect-glass,
+body.dark-mode.glass-theme {
+  --glass-surface-bg: rgba(15, 23, 42, 0.56);
+  --glass-surface-subtle: rgba(15, 23, 42, 0.38);
+  --glass-border: rgba(255, 255, 255, 0.14);
+  --glass-ring: rgba(15, 23, 42, 0.45);
+  --glass-shadow: 0 14px 36px -12px rgba(2, 6, 23, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --glass-btn-neutral-bg: rgba(30, 41, 59, 0.58);
+  --glass-btn-neutral-hover: rgba(51, 65, 85, 0.78);
+
+  background-color: #08101f;
+  background-image:
+    radial-gradient(circle at 14% 16%, rgba(14, 165, 233, 0.24) 0%, transparent 42%),
+    radial-gradient(circle at 86% 22%, rgba(99, 102, 241, 0.22) 0%, transparent 45%),
+    radial-gradient(circle at 75% 84%, rgba(16, 185, 129, 0.20) 0%, transparent 44%),
+    linear-gradient(135deg, #070d1b 0%, #0d182d 50%, #0a1b26 100%);
+  background-attachment: fixed;
+}
+
+body.dark-mode.glass-intensity-subtle {
+  --glass-surface-bg: rgba(15, 23, 42, 0.78);
+  --glass-surface-subtle: rgba(15, 23, 42, 0.62);
+}
+
+body.dark-mode.glass-intensity-strong {
+  --glass-surface-bg: rgba(15, 23, 42, 0.42);
+  --glass-surface-subtle: rgba(15, 23, 42, 0.26);
+}
+
+/* Frosted Glass Cards, Containers & Panels */
+body.effect-glass .bg-white,
+body.glass-theme .bg-white {
+  background-color: var(--glass-surface-bg) !important;
+  backdrop-filter: blur(var(--glass-blur)) saturate(160%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(160%);
+  border-color: var(--glass-border) !important;
+  box-shadow: var(--glass-shadow);
+}
+
+body.effect-glass .bg-slate-50,
+body.effect-glass .bg-slate-50\/70,
+body.effect-glass .bg-slate-50\/80,
+body.glass-theme .bg-slate-50,
+body.glass-theme .bg-slate-50\/70,
+body.glass-theme .bg-slate-50\/80 {
+  background-color: var(--glass-surface-subtle) !important;
+  backdrop-filter: blur(calc(var(--glass-blur) * 0.75)) saturate(145%);
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 0.75)) saturate(145%);
+  border-color: var(--glass-border) !important;
+}
+
+body.effect-glass input:not([type="checkbox"]):not([type="radio"]),
+body.effect-glass select,
+body.effect-glass textarea,
+body.glass-theme input:not([type="checkbox"]):not([type="radio"]),
+body.glass-theme select,
+body.glass-theme textarea {
+  background-color: var(--glass-surface-bg) !important;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-color: rgba(148, 163, 184, 0.35) !important;
+}
+
+body.dark-mode.effect-glass input:not([type="checkbox"]):not([type="radio"]),
+body.dark-mode.effect-glass select,
+body.dark-mode.effect-glass textarea,
+body.dark-mode.glass-theme input:not([type="checkbox"]):not([type="radio"]),
+body.dark-mode.glass-theme select,
+body.dark-mode.glass-theme textarea {
+  background-color: rgba(15, 23, 42, 0.62) !important;
+  border-color: rgba(148, 163, 184, 0.24) !important;
+}
+
+/* Glassmorphism Button System (when themeEffect is glass OR btn-style-glass is selected) */
+body.btn-style-glass button:not(.sr-only):not([role="switch"]),
+body.btn-style-glass a[class*="rounded-"] {
+  backdrop-filter: blur(12px) saturate(160%);
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  box-shadow:
+    0 4px 14px -4px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.42);
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease, background-color 0.18s ease, border-color 0.18s ease;
+}
+
+body.btn-style-glass button:not(:disabled):not(.no-glass-lift):hover,
+body.btn-style-glass a[class*="rounded-"]:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    0 8px 20px -6px rgba(15, 23, 42, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.56);
+}
+
+body.btn-style-glass button:not(:disabled):active,
+body.btn-style-glass a[class*="rounded-"]:active {
+  transform: translateY(0px) scale(0.985);
+}
+
+body.btn-style-glass button.bg-white,
+body.btn-style-glass button.bg-slate-50,
+body.btn-style-glass button.bg-slate-100,
+body.btn-style-glass a.bg-white,
+body.btn-style-glass a.bg-slate-50 {
+  background-color: var(--glass-btn-neutral-bg, rgba(255, 255, 255, 0.55)) !important;
+  border: 1px solid rgba(255, 255, 255, 0.65) !important;
+}
+
+body.btn-style-glass button.bg-white:hover,
+body.btn-style-glass button.bg-slate-50:hover,
+body.btn-style-glass button.bg-slate-100:hover,
+body.btn-style-glass a.bg-white:hover,
+body.btn-style-glass a.bg-slate-50:hover {
+  background-color: var(--glass-btn-neutral-hover, rgba(255, 255, 255, 0.82)) !important;
+}
+
+body.dark-mode.btn-style-glass button.bg-white,
+body.dark-mode.btn-style-glass button.bg-slate-50,
+body.dark-mode.btn-style-glass button.bg-slate-100,
+body.dark-mode.btn-style-glass a.bg-white,
+body.dark-mode.btn-style-glass a.bg-slate-50 {
+  background-color: rgba(30, 41, 59, 0.60) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+}
+
+/* Soft / Rounded Button Style Option */
+body.btn-style-soft button,
+body.btn-style-soft a[class*="rounded-"] {
+  border-radius: 0.95rem;
+  box-shadow: 0 2px 8px -2px rgba(15, 23, 42, 0.08);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.btn-style-glass button,
+  body.btn-style-glass a[class*="rounded-"] {
+    transition: none;
+    transform: none !important;
+  }
+}
+
 @media print {
   body * {
     visibility: hidden;
+  }
+  body.effect-glass,
+  body.glass-theme,
+  body.effect-glass .bg-white,
+  body.effect-glass .bg-slate-50 {
+    background: #ffffff !important;
+    background-image: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
   }
   #invoice-print-area, #invoice-print-area * {
     visibility: visible;

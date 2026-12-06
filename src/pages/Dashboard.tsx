@@ -61,6 +61,7 @@ import { FinancialAlertsWidget } from '../components/FinancialAlertsWidget';
 import { GuaranteeModal } from '../components/GuaranteeModal';
 import { DashboardStatusSummaryWidget } from '../components/DashboardStatusSummaryWidget';
 import { DashboardNotificationCenter } from '../components/DashboardNotificationCenter';
+import { FinancialDashboardWidget } from '../components/FinancialDashboardWidget';
 import type { GuaranteeDocument } from '../types';
 
 // انواع شناسه‌های گروه‌ها در معماری نرم‌افزار
@@ -1166,6 +1167,9 @@ export const Dashboard = () => {
 
       {/* مرکز هوشمند هشدار انقضای قراردادها و چک‌های وصول‌نشده */}
       <FinancialAlertsWidget />
+
+      {/* ویجت نمودارهای مالی، فیلتر بازه زمانی، شخصی‌سازی ظاهر و خروجی‌های PDF، اکسل و تصویر */}
+      <FinancialDashboardWidget />
 
       {/* ستون‌ها و کاشی‌های گروه‌بندی شده طبق معماری نرم‌افزار */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">

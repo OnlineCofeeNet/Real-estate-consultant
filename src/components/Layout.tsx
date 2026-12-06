@@ -26,6 +26,7 @@ import {
   Layers,
   FolderOpen,
   LayoutGrid,
+  Terminal,
   X
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -39,6 +40,7 @@ import { ChequeDueNotificationModal } from './ChequeDueNotificationModal';
 import { SeasonalEffect } from './SeasonalEffect';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { getSession, canAccess, type AppPermission } from '../services/auth';
+import { isGlassEnvironment } from '../utils/themeManager';
 
 const MENU_PERMISSION_MAP: Record<string, AppPermission> = {
   dashboard: 'dashboard',
@@ -52,7 +54,8 @@ const MENU_PERMISSION_MAP: Record<string, AppPermission> = {
   correspondence: 'correspondence',
   agents: 'users',
   settings: 'settings',
-  backup: 'settings'
+  backup: 'settings',
+  devAi: 'developer'
 };
 
 const Layout = () => {
@@ -103,6 +106,7 @@ const Layout = () => {
       case 'Database': return <Database {...props} className="text-blue-400" />;
       case 'Info': return <Info {...props} className="text-teal-400" />;
       case 'Settings': return <Settings {...props} />;
+      case 'Terminal': return <Terminal {...props} className="text-indigo-400" />;
       case 'HelpCircle': return <HelpCircle {...props} />;
       default: return <Building2 {...props} />;
     }
@@ -142,7 +146,7 @@ const Layout = () => {
 
   // About is moved exclusively into Help page (/help?tab=about) per user request
   const bottomSystemItems = visibleMenuItems.filter(i => 
-    ['backup', 'settings', 'help'].includes(i.id)
+    ['devAi', 'backup', 'settings', 'help'].includes(i.id)
   );
 
   // Transition effect and layout options from settings
@@ -157,10 +161,14 @@ const Layout = () => {
   const showTopHeader = settings?.showTopHeader !== false;
   const showBottomNav = (settings?.showBottomNav !== false || navLayout === 'bottom') && navLayout !== 'top';
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const isGlassMode = isGlassEnvironment(settings);
+  const isGradientMode = settings?.themeEffect === 'gradient';
 
   return (
     <div 
-      className={`flex h-screen bg-slate-50 text-slate-900 font-sans overflow-hidden ${
+      className={`flex h-screen ${
+        isGlassMode || isGradientMode ? 'bg-transparent' : 'bg-slate-50'
+      } ${settings?.darkMode ? 'text-slate-100' : 'text-slate-900'} font-sans overflow-hidden ${
         menuPosition === 'left' ? 'flex-row-reverse' : 'flex-row'
       }`} 
       dir="rtl"
@@ -177,9 +185,13 @@ const Layout = () => {
 
       {/* Side Navigation (Desktop) */}
       <aside 
-        className={`hidden md:flex flex-col bg-slate-900 text-white shadow-xl z-20 shrink-0 transition-all duration-300 ${
+        className={`hidden md:flex flex-col text-white shadow-xl z-20 shrink-0 transition-all duration-300 ${
+          isGlassMode
+            ? 'bg-slate-900/72 backdrop-blur-2xl border-white/15'
+            : 'bg-slate-900 border-slate-800'
+        } ${
           isCollapsed ? 'w-20' : 'w-64'
-        } ${menuPosition === 'left' ? 'border-r border-slate-800' : 'border-l border-slate-800'}`}
+        } ${menuPosition === 'left' ? 'border-r' : 'border-l'}`}
       >
         {/* Sidebar Header */}
         <div className="px-4 py-4 flex items-center justify-between border-b border-slate-800">
@@ -467,7 +479,7 @@ const Layout = () => {
 
         {/* Requirement 4: منوی بالا (نوار ناوبری افقی بالای صفحه زیر هدر) */}
         {navLayout === 'top' && (
-          <nav className="bg-slate-900/95 backdrop-blur-md border-b border-slate-800 shadow-md px-3 py-2 flex items-center gap-1.5 overflow-x-auto scrollbar-none z-20 shrink-0">
+          <nav className={`${isGlassMode ? 'bg-slate-900/70 backdrop-blur-2xl border-white/15' : 'bg-slate-900/95 backdrop-blur-md border-slate-800'} border-b shadow-md px-3 py-2 flex items-center gap-1.5 overflow-x-auto scrollbar-none z-20 shrink-0`}>
             {visibleMenuItems.map((item) => {
               const isActive = location.pathname === item.path;
               return (
@@ -511,7 +523,7 @@ const Layout = () => {
 
         {/* Requirement 4: منوی پایین (Bottom Navigation Bar) */}
         {showBottomNav && navLayout === 'bottom' && (
-          <nav className="fixed bottom-0 left-0 right-0 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 shadow-2xl flex justify-around items-center z-30 py-1.5 px-1">
+          <nav className={`fixed bottom-0 left-0 right-0 ${isGlassMode ? 'bg-slate-900/72 backdrop-blur-2xl border-white/15' : 'bg-slate-900/95 backdrop-blur-md border-slate-800'} border-t shadow-2xl flex justify-around items-center z-30 py-1.5 px-1`}>
             {visibleMenuItems.slice(0, 6).map((item) => (
               <MobileNavItem 
                 key={item.id} 
@@ -546,10 +558,10 @@ const Layout = () => {
 
           {/* Sliding Drawer Container */}
           <div 
-            className={`fixed top-0 bottom-0 w-72 max-w-[85vw] bg-slate-900 text-white shadow-2xl z-50 flex flex-col transition-transform duration-300 ease-in-out ${
+            className={`fixed top-0 bottom-0 w-72 max-w-[85vw] ${isGlassMode ? 'bg-slate-900/75 backdrop-blur-2xl border-white/15' : 'bg-slate-900 border-slate-800'} text-white shadow-2xl z-50 flex flex-col transition-transform duration-300 ease-in-out ${
               navLayout === 'drawer_left'
-                ? `left-0 border-r border-slate-800 ${isDrawerOpen ? 'translate-x-0' : '-translate-x-full'}`
-                : `right-0 border-l border-slate-800 ${isDrawerOpen ? 'translate-x-0' : 'translate-x-full'}`
+                ? `left-0 border-r ${isDrawerOpen ? 'translate-x-0' : '-translate-x-full'}`
+                : `right-0 border-l ${isDrawerOpen ? 'translate-x-0' : 'translate-x-full'}`
             }`}
           >
             {/* Drawer Header */}

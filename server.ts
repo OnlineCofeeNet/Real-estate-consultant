@@ -12,7 +12,8 @@ import { z } from 'zod';
 import { GoogleGenAI } from '@google/genai';
 import { generateAiCompletion } from './src/server/aiService.ts';
 import authRouter from './src/routes/auth.ts';
-import { authenticateUser, requireRole, requirePermission } from './src/server/rbac.ts';
+import devAiRouter, { recordServerError } from './src/routes/devAi.ts';
+import { authenticateUser, requireRole, requirePermission, type AuthenticatedRequest } from './src/server/rbac.ts';
 
 // Paths for caching settings and registered bot users on disk
 const SETTINGS_FILE = path.join(process.cwd(), 'bot-settings.json');
@@ -893,6 +894,9 @@ async function startServer() {
   // Mount Authentication & Role-Based Access Control Routes
   app.use('/api/auth', authRouter);
 
+  // Mount Developer-Only AI Workbench & Code Diagnostics Routes
+  app.use('/api/dev', devAiRouter);
+
   // Initialize bot listeners
   if (cachedSettings?.telegramToken) {
     startTelegramPolling(cachedSettings.telegramToken).catch(err => console.warn('Telegram polling init notice:', err.message));
@@ -1116,8 +1120,8 @@ async function startServer() {
     }
   });
 
-  // API Route: Sync Settings from React to Server & Restart Bot Polling - Admin Only Guard
-  app.post('/api/bot/sync-settings', authenticateUser, requireRole('admin'), async (req, res) => {
+  // API Route: Sync Settings from React to Server & Restart Bot Polling - Admin/Developer Only Guard
+  app.post('/api/bot/sync-settings', authenticateUser, requireRole('admin', 'developer'), async (req: AuthenticatedRequest, res) => {
     try {
       const validation = syncSettingsSchema.safeParse(req.body);
       if (!validation.success) {
@@ -1128,8 +1132,31 @@ async function startServer() {
         });
       }
 
-      const { settings, agencyId } = validation.data;
-      const typedSettings = settings as Record<string, any>;
+      const { settings } = validation.data;
+      const typedSettings: Record<string, any> = { ...settings };
+
+      // Preserve AI API keys unless modified by User 1 (development)
+      if (req.user?.role !== 'developer' && cachedSettings) {
+        const aiKeyFields = [
+          'aiProvider',
+          'geminiApiKey',
+          'deepseekApiKey',
+          'deepseekModel',
+          'deepseekApiUrl',
+          'openaiApiKey',
+          'openaiModel',
+          'claudeApiKey',
+          'claudeModel',
+          'customAiEndpoint',
+          'customAiToken',
+          'customAiModel'
+        ];
+        for (const field of aiKeyFields) {
+          if (cachedSettings[field] !== undefined) {
+            typedSettings[field] = cachedSettings[field];
+          }
+        }
+      }
 
       saveCachedSettings(typedSettings);
 
@@ -1145,6 +1172,7 @@ async function startServer() {
 
       res.json({ success: true, message: 'تنظیمات ذخیره و وضعیت ربات‌ها به‌روزرسانی شد' });
     } catch (err: any) {
+      recordServerError('POST /api/bot/sync-settings', err);
       res.json({ success: false, error: err.message });
     }
   });
@@ -1337,23 +1365,43 @@ async function startServer() {
     }
   });
 
-  // API Route: Test AI Connection Endpoint (Supports DeepSeek, Gemini, OpenAI, Claude)
-  app.post('/api/ai/test-connection', async (req, res) => {
+  // API Route: Test AI Connection Endpoint (Supports DeepSeek, Gemini, OpenAI, Claude, Custom)
+  app.post('/api/ai/test-connection', authenticateUser, requireRole('developer'), async (req, res) => {
     try {
       const { provider, apiKey, model, apiUrl } = req.body || {};
+      const activeProvider = (provider || cachedSettings?.aiProvider || 'gemini').toLowerCase();
       const testSettings = {
         ...cachedSettings,
-        aiProvider: provider || cachedSettings?.aiProvider || 'deepseek',
-        deepseekApiKey: apiKey || cachedSettings?.deepseekApiKey,
-        deepseekModel: model || cachedSettings?.deepseekModel || 'deepseek-chat',
-        deepseekApiUrl: apiUrl || cachedSettings?.deepseekApiUrl,
-        geminiApiKey: apiKey || cachedSettings?.geminiApiKey,
-        openaiApiKey: apiKey || cachedSettings?.openaiApiKey,
-        openaiModel: model || cachedSettings?.openaiModel
+        aiProvider: activeProvider,
+        ...(activeProvider === 'deepseek' ? {
+          deepseekApiKey: apiKey || cachedSettings?.deepseekApiKey,
+          deepseekModel: model || cachedSettings?.deepseekModel || 'deepseek-chat',
+          deepseekApiUrl: apiUrl || cachedSettings?.deepseekApiUrl
+        } : {}),
+        ...(activeProvider === 'gemini' ? {
+          geminiApiKey: apiKey || cachedSettings?.geminiApiKey
+        } : {}),
+        ...(activeProvider === 'openai' ? {
+          openaiApiKey: apiKey || cachedSettings?.openaiApiKey,
+          openaiModel: model || cachedSettings?.openaiModel || 'gpt-4o'
+        } : {}),
+        ...(activeProvider === 'claude' ? {
+          claudeApiKey: apiKey || cachedSettings?.claudeApiKey,
+          claudeModel: model || cachedSettings?.claudeModel || 'claude-3-5-sonnet-20241022'
+        } : {}),
+        ...(activeProvider === 'custom' ? {
+          customAiToken: apiKey || cachedSettings?.customAiToken,
+          customAiEndpoint: apiUrl || cachedSettings?.customAiEndpoint,
+          customAiModel: model || cachedSettings?.customAiModel || 'gpt-4o-mini'
+        } : {})
       };
 
       const result = await generateAiCompletion({
         prompt: 'سلام! یک جمله کوتاه و حرفه‌ای به زبان فارسی در رابطه با اتصال موفقیت‌آمیز به سامانه هوشمند مشاورین املاک بگو.',
+        provider: activeProvider as any,
+        model,
+        apiKey,
+        apiUrl,
         settings: testSettings
       });
 
@@ -1366,6 +1414,7 @@ async function startServer() {
         reasoning: result.reasoning
       });
     } catch (err: any) {
+      recordServerError('POST /api/ai/test-connection', err);
       console.warn('AI test connection error:', err.message);
       const errMsg = err.response?.data?.error?.message || err.response?.data?.error || err.message;
       return res.status(200).json({
@@ -1376,7 +1425,7 @@ async function startServer() {
   });
 
   // API Route: Interactive AI Chat Copilot (DeepSeek V3 / R1 Reasoner & Multi-Provider)
-  app.post('/api/ai/chat', async (req, res) => {
+  app.post('/api/ai/chat', authenticateUser, async (req: AuthenticatedRequest, res) => {
     try {
       const {
         prompt,
@@ -1393,6 +1442,7 @@ async function startServer() {
         return res.status(400).json({ success: false, error: 'متن پیام الزامی است.' });
       }
 
+      const isDeveloper = req.user?.role === 'developer';
       const effectiveAgencyName = cachedSettings?.agencyName || 'مشاورین املاک فراز';
       const defaultSystemPrompt = `شما «دستیار هوش مصنوعی فوق‌حرفه‌ای و تخصصی مشاورین املاک در ایران» (قدرت‌گرفته از هوش مصنوعی DeepSeek) هستید که برای مدیریت و کادر مشاور املاک «${effectiveAgencyName}» فعالیت می‌کنید.
 تخصص‌های اصلی شما:
@@ -1404,14 +1454,15 @@ async function startServer() {
 
 لحن شما کاملاً حرفه‌ای، محترمانه، دقیق و مسلط به اصطلاحات صنفی املاک در ایران (کافه خیارات، وجه التزام، سرقفلی، حق کسب و پیشه، عرصه و اعیان، سند تک‌برگ، مفاصاحساب و...) باشد.`;
 
+      const chosenProvider = (provider || cachedSettings?.aiProvider || 'deepseek').toLowerCase();
       const aiResult = await generateAiCompletion({
         prompt,
         messages,
         systemPrompt: systemPrompt || defaultSystemPrompt,
-        provider: provider || cachedSettings?.aiProvider || 'deepseek',
-        model: model || (provider === 'deepseek' ? (cachedSettings?.deepseekModel || 'deepseek-chat') : undefined),
-        apiKey: apiKey || (provider === 'deepseek' ? cachedSettings?.deepseekApiKey : undefined),
-        apiUrl: apiUrl || (provider === 'deepseek' ? cachedSettings?.deepseekApiUrl : undefined),
+        provider: chosenProvider as any,
+        model,
+        apiKey: isDeveloper ? apiKey : undefined,
+        apiUrl: isDeveloper ? apiUrl : undefined,
         temperature: typeof temperature === 'number' ? temperature : 0.7,
         settings: cachedSettings
       });
@@ -1425,6 +1476,7 @@ async function startServer() {
         latencyMs: aiResult.latencyMs
       });
     } catch (err: any) {
+      recordServerError('POST /api/ai/chat', err);
       console.warn('AI chat error:', err.message);
       const errMsg = err.response?.data?.error?.message || err.response?.data?.error || err.message;
       return res.status(200).json({

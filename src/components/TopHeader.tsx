@@ -19,7 +19,8 @@ import {
   Mail,
   Calculator,
   EyeOff,
-  Menu
+  Menu,
+  Terminal
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
@@ -28,6 +29,8 @@ import { InAppNotificationCenter } from './InAppNotificationCenter';
 import { RealEstateCalculatorWidget } from './RealEstateCalculatorWidget';
 import { DeepSeekAiAssistantModal } from './DeepSeekAiAssistantModal';
 import { UserMenu } from './AuthGate';
+import { getSession, canAccess } from '../services/auth';
+import { isGlassEnvironment } from '../utils/themeManager';
 
 interface TopHeaderProps {
   onOpenFontModal?: () => void;
@@ -53,6 +56,11 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
   const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
   const [isDeepSeekOpen, setIsDeepSeekOpen] = useState(false);
+  const session = getSession();
+  const userRole = session?.role || 'user';
+  const canOpenSettings = canAccess(userRole, 'settings');
+  const isDeveloper = userRole === 'developer';
+  const isGlassMode = isGlassEnvironment(settings);
 
   const [currentDateTime, setCurrentDateTime] = useState<{
     dateStr: string;
@@ -108,7 +116,13 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
   return (
     <>
-      <header className="bg-white/95 backdrop-blur-md border-b border-slate-200/90 shadow-2xs z-10 px-3 sm:px-6 py-2.5 transition-all">
+      <header className={`${
+        isGlassMode
+          ? (settings?.darkMode
+            ? 'bg-slate-900/55 backdrop-blur-2xl border-b border-white/15 shadow-lg'
+            : 'bg-white/55 backdrop-blur-2xl border-b border-white/60 shadow-sm')
+          : 'bg-white/95 backdrop-blur-md border-b border-slate-200/90 shadow-2xs'
+      } z-10 px-3 sm:px-6 py-2.5 transition-all`}>
         <div className="flex flex-col md:flex-row items-center justify-between gap-3">
           
           {/* سمت اول: تاریخ و ساعت زنده در یک جهت و کاملاً در کنار یکدیگر با کادربندی شیک */}
@@ -293,18 +307,36 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               <span className="hidden xl:inline">مکاتبات</span>
             </Link>
 
-            {/* Settings Button */}
-            <Link
-              to="/settings"
-              className={`p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl border text-slate-600 hover:text-slate-900 transition-colors ${
-                location.pathname === '/settings'
-                  ? 'bg-slate-200 border-slate-300 font-bold'
-                  : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
-              }`}
-              title="تنظیمات سامانه"
-            >
-              <Settings size={16} />
-            </Link>
+            {/* Developer AI Console Button (Exclusive to User 1: development) */}
+            {isDeveloper && (
+              <Link
+                to="/dev-ai"
+                className={`p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all border ${
+                  location.pathname === '/dev-ai'
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                    : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+                }`}
+                title="کنسول هوش مصنوعی و عیب‌یابی توسعه‌دهنده"
+              >
+                <Terminal size={15} className={location.pathname === '/dev-ai' ? 'text-white' : 'text-indigo-600'} />
+                <span className="hidden lg:inline">کنسول توسعه AI</span>
+              </Link>
+            )}
+
+            {/* Settings Button (Hidden for standard user role) */}
+            {canOpenSettings && (
+              <Link
+                to="/settings"
+                className={`p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl border text-slate-600 hover:text-slate-900 transition-colors ${
+                  location.pathname === '/settings'
+                    ? 'bg-slate-200 border-slate-300 font-bold'
+                    : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                }`}
+                title="تنظیمات سامانه"
+              >
+                <Settings size={16} />
+              </Link>
+            )}
 
             {/* قابلیت عدم نمایش منوی بالایی (پنهان‌سازی هدر) */}
             {onHide && (

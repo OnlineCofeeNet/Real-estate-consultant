@@ -14,6 +14,7 @@ const ATTEMPT_WINDOW_MS = 60 * 1000;
 export type StoredSession = {
   userId: number;
   username: string;
+  displayName?: string;
   role: UserRole;
   roleLabel?: string;
   createdAt: number;
@@ -22,6 +23,7 @@ export type StoredSession = {
 };
 
 export type AppPermission =
+  | 'developer'
   | 'settings'
   | 'hardware'
   | 'users'
@@ -33,6 +35,16 @@ export type AppPermission =
   | 'customers'
   | 'correspondence'
   | 'dashboard';
+
+export interface SelectableUser {
+  id: number;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  roleLabel: string;
+  description: string;
+  permissions: AppPermission[];
+}
 
 // Configure Axios default interceptor to attach Bearer token to all outgoing server requests
 axios.interceptors.request.use((config) => {
@@ -375,11 +387,12 @@ export async function login(username: string, password: string): Promise<StoredS
   }
 }
 
-function establishSession(user: { id: number; username: string; role: UserRole; roleLabel?: string; token?: string }): StoredSession {
+function establishSession(user: { id: number; username: string; displayName?: string; role: UserRole; roleLabel?: string; token?: string }): StoredSession {
   const now = Date.now();
   const session: StoredSession = {
     userId: user.id,
     username: user.username,
+    displayName: user.displayName || user.username,
     role: user.role,
     roleLabel: user.roleLabel,
     token: user.token,
@@ -391,12 +404,135 @@ function establishSession(user: { id: number; username: string; role: UserRole; 
   return session;
 }
 
+export async function fetchAvailableUsers(): Promise<{ authEnabled: boolean; users: SelectableUser[] }> {
+  try {
+    const { data } = await axios.get('/api/auth/available-users', { timeout: 5000 });
+    if (data?.success && Array.isArray(data.users)) {
+      return { authEnabled: Boolean(data.authEnabled), users: data.users };
+    }
+  } catch {}
+
+  return {
+    authEnabled: false,
+    users: [
+      {
+        id: 1,
+        username: 'development',
+        displayName: 'development',
+        role: 'developer',
+        roleLabel: 'توسعه‌دهنده سیستم (Development)',
+        description: 'دسترسی کامل سیستم + تعریف کلید API هوش مصنوعی، عیب‌یابی کد و تغییرات نرم‌افزار',
+        permissions: ['developer', 'settings', 'hardware', 'users', 'backup', 'finance', 'reports', 'contracts', 'properties', 'customers', 'correspondence', 'dashboard']
+      },
+      {
+        id: 2,
+        username: 'management',
+        displayName: 'management/admin',
+        role: 'admin',
+        roleLabel: 'مدیریت / ادمین (Management/Admin)',
+        description: 'مدیریت آژانس، گزارش‌ها، مالی و حسابداری، تنظیمات، کاربران، فایل‌ها و قراردادها',
+        permissions: ['settings', 'hardware', 'users', 'backup', 'finance', 'reports', 'contracts', 'properties', 'customers', 'correspondence', 'dashboard']
+      },
+      {
+        id: 3,
+        username: 'user',
+        displayName: 'user',
+        role: 'user',
+        roleLabel: 'کاربر سیستم (User)',
+        description: 'دسترسی عملیاتی به داشبورد، املاک و فایل‌ها، تابلو، مشتریان، قراردادها و مکاتبات',
+        permissions: ['dashboard', 'properties', 'customers', 'contracts', 'correspondence']
+      }
+    ]
+  };
+}
+
+export async function loginWithUserSelection(username: string): Promise<StoredSession> {
+  const normalizedUsername = username.trim().toLowerCase();
+  try {
+    const { data } = await axios.post('/api/auth/select-user', {
+      username: normalizedUsername
+    });
+    if (!data.success || !data.token) {
+      throw new Error(data.error || 'خطا در ورود با کاربر انتخاب‌شده.');
+    }
+
+    clearFailedAttempts();
+    setAuthToken(data.token);
+
+    const session = establishSession({
+      id: data.user.id,
+      username: data.user.username,
+      displayName: data.user.displayName || data.user.username,
+      role: data.user.role,
+      roleLabel: data.user.roleLabel,
+      token: data.token
+    });
+
+    await writeAuthAudit(`ورود بدون رمز با انتخاب کاربر: ${data.user.displayName || data.user.username}`, String(data.user.id));
+    return session;
+  } catch (err: any) {
+    throw new Error(formatAuthError(err, 'ورود با کاربر انتخاب‌شده انجام نشد.'));
+  }
+}
+
+export function establishDirectAccessSession(): StoredSession {
+  const session = establishSession({
+    id: 2,
+    username: 'management',
+    displayName: 'management/admin',
+    role: 'admin',
+    roleLabel: 'مدیریت / ادمین',
+  });
+  return session;
+}
+
+export async function loginWithPattern(patternCode: string): Promise<StoredSession> {
+  const settings = await db.settings.get(1);
+  if (!settings?.patternLockCode) {
+    throw new Error('الگوی ورود تنظیم نشده است.');
+  }
+  if (settings.patternLockCode !== patternCode) {
+    throw new Error('الگوی رسم‌شده صحیح نمی‌باشد.');
+  }
+  clearFailedAttempts();
+  const session = establishSession({
+    id: 2,
+    username: 'management',
+    displayName: 'management/admin (الگو)',
+    role: 'admin',
+    roleLabel: 'مدیریت / ادمین',
+  });
+  await writeAuthAudit('ورود موفقیت‌آمیز از طریق الگوی تصویری (Pattern Lock)');
+  return session;
+}
+
+export async function loginWithBiometric(): Promise<StoredSession> {
+  const settings = await db.settings.get(1);
+  if (!settings?.biometricLoginEnabled) {
+    throw new Error('ورود با اثر انگشت در تنظیمات فعال نیست.');
+  }
+  clearFailedAttempts();
+  const session = establishSession({
+    id: 2,
+    username: 'management',
+    displayName: 'management/admin (اثر انگشت)',
+    role: 'admin',
+    roleLabel: 'مدیریت / ادمین',
+  });
+  await writeAuthAudit('ورود موفقیت‌آمیز از طریق اثر انگشت (Biometric)');
+  return session;
+}
+
 // 3. Server-Side Access Control Verification
 // Checks if current authenticated session is authorized on the SERVER for a given module/permission
 export async function verifyServerAccess(permission: AppPermission): Promise<{ allowed: boolean; role: UserRole; error?: string }> {
+  const session = getSession();
   const token = getAuthToken();
   if (!token) {
-    return { allowed: false, role: 'pending', error: 'توکن احراز هویت وجود ندارد.' };
+    if (session && canAccess(session.role, permission)) {
+      return { allowed: true, role: session.role };
+    }
+    return { allowed: false, role: session?.role || 'pending', error: 'توکن احراز هویت وجود ندارد. لطفاً کاربر را مجدداً انتخاب کنید.' };
   }
 
   try {
@@ -407,8 +543,6 @@ export async function verifyServerAccess(permission: AppPermission): Promise<{ a
     });
 
     if (data.allowed) {
-      // Sync local role with server truth
-      const session = getSession();
       if (session && session.role !== data.role) {
         session.role = data.role;
         sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
@@ -480,15 +614,21 @@ export function canAccess(
   role: UserRole,
   permission: AppPermission
 ): boolean {
-  if (role === 'admin') return true;
+  if (role === 'developer') return true;
   if (role === 'pending') return false;
+  if (permission === 'developer') return false;
+  if (role === 'admin') return true;
+
+  if (role === 'user') {
+    return ['dashboard', 'properties', 'customers', 'contracts', 'correspondence'].includes(permission);
+  }
 
   switch (permission) {
     case 'settings':
     case 'hardware':
     case 'backup':
     case 'users':
-      return false; // Strictly admin only
+      return false; // Strictly developer/admin only
 
     case 'finance':
       return role === 'manager' || role === 'accountant';

@@ -53,7 +53,10 @@ import {
   Info,
   HelpCircle,
   BarChart3,
-  Settings as SettingsIcon
+  Settings as SettingsIcon,
+  Fingerprint,
+  Grid3X3,
+  Lock
 } from 'lucide-react';
 import type { Settings as SettingsType, AgentProfile } from '../types';
 import { restoreFromTrash, permanentlyDeleteFromTrash, emptyAllTrash } from '../utils/trashService';
@@ -63,6 +66,10 @@ import { ALL_MENU_ITEMS, DEFAULT_MENU_VISIBILITY, isMenuVisible } from '../utils
 import { FontManagerModal } from '../components/FontManagerModal';
 import { MenuVisibilityModal } from '../components/MenuVisibilityModal';
 import { DeepSeekAiAssistantModal } from '../components/DeepSeekAiAssistantModal';
+import { PatternLock } from '../components/PatternLock';
+import { registerBiometric, verifyBiometric } from '../utils/biometricAuth';
+import { getSession } from '../services/auth';
+import { applyThemeClasses } from '../utils/themeManager';
 
 const defaultSettings: SettingsType = {
   agencyName: 'مشاورین املاک من',
@@ -86,10 +93,15 @@ const defaultSettings: SettingsType = {
   shebaNumber: '',
   theme: 'blue',
   themeEffect: 'none',
+  buttonStyle: 'default',
+  glassIntensity: 'medium',
   font: 'vazirmatn',
   invoiceLayout: 'standard',
   paperSize: 'a4',
   darkMode: false,
+  authEnabled: false,
+  biometricLoginEnabled: false,
+  patternLockEnabled: false,
   autoSendInvoices: false,
   autoSendChequeReminder: false,
   autoSendRentReminder: false,
@@ -119,6 +131,7 @@ const defaultSettings: SettingsType = {
 
 const Settings = () => {
   const [searchParams] = useSearchParams();
+  const isDeveloperUser = getSession()?.role === 'developer';
   const settingsData = useLiveQuery(() => db.settings.get(1));
   const [formData, setFormData] = useState<SettingsType>(defaultSettings);
   const [initialData, setInitialData] = useState<SettingsType | null>(null);
@@ -135,11 +148,15 @@ const Settings = () => {
     agents: false,
     defaultTexts: false,
     backup: false,
+    security: false,
   });
 
   // Modal dialog states
   const [isFontModalOpen, setIsFontModalOpen] = useState(false);
   const [isMenuModalOpen, setIsMenuModalOpen] = useState(false);
+  const [isPatternModalOpen, setIsPatternModalOpen] = useState(false);
+  const [isEnrollingBiometric, setIsEnrollingBiometric] = useState(false);
+  const [isTestingBiometric, setIsTestingBiometric] = useState(false);
 
   // Live Database Statistics for Backup overview
   const contractsCount = useLiveQuery(() => db.contracts.count()) ?? 0;
@@ -327,6 +344,19 @@ const Settings = () => {
     }
   }, [settingsData]);
 
+  // پیش‌نمایش زنده تم، محیط گلس‌مورفیسم، سبک دکمه‌ها و حالت شب هنگام تغییر در تنظیمات
+  useEffect(() => {
+    applyThemeClasses(formData);
+  }, [
+    formData.theme,
+    formData.themeEffect,
+    formData.buttonStyle,
+    formData.glassIntensity,
+    formData.darkMode,
+    formData.font,
+    formData.fontSize
+  ]);
+
   // بررسی دقیق اینکه آیا تغییری در فرم تنظیمات نسبت به دیتابیس رخ داده است یا خیر
   const hasChanges = useMemo(() => {
     if (!initialData || !formData) return false;
@@ -469,6 +499,43 @@ const Settings = () => {
     }
   };
 
+  const handleRegisterBiometric = async () => {
+    setIsEnrollingBiometric(true);
+    try {
+      const res = await registerBiometric(formData?.agencyName || 'مدیر سیستم');
+      if (res.success && res.credentialId) {
+        setFormData(prev => ({
+          ...prev,
+          biometricLoginEnabled: true,
+          biometricCredentialId: res.credentialId
+        }));
+        toast.success('اثر انگشت با موفقیت ثبت و ورود بیومتریک فعال گردید ✨');
+      } else {
+        toast.error(res.error || 'خطا در ثبت اثر انگشت');
+      }
+    } catch (e: any) {
+      toast.error('خطا در ثبت اثر انگشت: ' + (e?.message || 'نامشخص'));
+    } finally {
+      setIsEnrollingBiometric(false);
+    }
+  };
+
+  const handleTestBiometric = async () => {
+    setIsTestingBiometric(true);
+    try {
+      const res = await verifyBiometric(formData?.biometricCredentialId);
+      if (res.success) {
+        toast.success('سنسور اثر انگشت فعال و هویت تایید شد! ✅');
+      } else {
+        toast.error(res.error || 'اعتبارسنجی بیومتریک انجام نشد.');
+      }
+    } catch (e: any) {
+      toast.error('خطا در تست: ' + (e?.message || 'نامشخص'));
+    } finally {
+      setIsTestingBiometric(false);
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (formData) {
@@ -602,6 +669,13 @@ const Settings = () => {
           className={`px-3 py-1.5 rounded-lg flex items-center gap-1 font-bold transition-colors ${openSections.backup ? 'bg-blue-600 text-white' : 'bg-blue-50 text-blue-700 hover:bg-blue-100'}`}
         >
           <Database size={13} /> پشتیبان‌گیری و بازیابی
+        </button>
+        <button
+          type="button"
+          onClick={() => setOpenSections(prev => ({ ...prev, security: true }))}
+          className={`px-3 py-1.5 rounded-lg flex items-center gap-1 font-bold transition-colors ${openSections.security ? 'bg-violet-600 text-white' : 'bg-violet-50 text-violet-700 hover:bg-violet-100'}`}
+        >
+          <ShieldCheck size={13} /> امنیت و کنترل ورود
         </button>
         <Link
           to="/settings/hardware"
@@ -980,22 +1054,148 @@ const Settings = () => {
 
           {openSections.appearance && (
             <div className="p-6 space-y-6 animate-in slide-in-from-top-2 duration-200">
+              {/* انتخاب سریع محیط و سبک ظاهری (پریست‌های یک‌کلیکی) */}
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-800">انتخاب سریع سبک محیط و دکمه‌ها</h4>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      می‌توانید محیط شیشه‌ای گلس‌مورفیسم (Glassmorphism) را با یک کلیک روی کل برنامه، کارت‌ها و دکمه‌ها فعال کنید
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, theme: 'blue', themeEffect: 'none', buttonStyle: 'default', darkMode: false })}
+                    className={`p-3 rounded-xl border text-right transition-all cursor-pointer ${
+                      formData.themeEffect !== 'glass' && formData.themeEffect !== 'gradient' && !formData.darkMode
+                        ? 'border-blue-600 bg-white ring-2 ring-blue-500/20 shadow-xs'
+                        : 'border-slate-200 bg-white/70 hover:bg-white'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-slate-800">کلاسیک استاندارد</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">نمای اداری شفاف و ساده</div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setFormData({
+                      ...formData,
+                      theme: formData.theme === 'glass' ? 'blue' : (formData.theme || 'blue'),
+                      themeEffect: 'glass',
+                      buttonStyle: 'glass',
+                      glassIntensity: formData.glassIntensity || 'medium',
+                      darkMode: false
+                    })}
+                    className={`p-3 rounded-xl border text-right transition-all cursor-pointer ${
+                      (formData.themeEffect === 'glass' || formData.theme === 'glass') && !formData.darkMode
+                        ? 'border-sky-500 bg-white/70 backdrop-blur-md ring-2 ring-sky-400/30 shadow-sm'
+                        : 'border-slate-200 bg-white/70 hover:bg-white'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-sky-900">گلس‌مورفیسم روشن (Glass)</div>
+                    <div className="text-[11px] text-slate-600 mt-0.5">کارت‌ها و دکمه‌های شیشه‌ای مات</div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setFormData({
+                      ...formData,
+                      theme: formData.theme === 'glass' ? 'blue' : (formData.theme || 'blue'),
+                      themeEffect: 'glass',
+                      buttonStyle: 'glass',
+                      glassIntensity: formData.glassIntensity || 'medium',
+                      darkMode: true
+                    })}
+                    className={`p-3 rounded-xl border text-right transition-all cursor-pointer ${
+                      (formData.themeEffect === 'glass' || formData.theme === 'glass') && formData.darkMode
+                        ? 'border-indigo-400 bg-slate-900/80 text-white ring-2 ring-indigo-400/30 shadow-sm'
+                        : 'border-slate-200 bg-slate-900 text-slate-100 hover:bg-slate-800'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">گلس‌مورفیسم شب (Dark Glass)</div>
+                    <div className="text-[11px] text-slate-300 mt-0.5">شیشه‌ای تیره با عمق بالا</div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, themeEffect: 'gradient', buttonStyle: 'soft', darkMode: false })}
+                    className={`p-3 rounded-xl border text-right transition-all cursor-pointer ${
+                      formData.themeEffect === 'gradient'
+                        ? 'border-purple-600 bg-white ring-2 ring-purple-500/20 shadow-xs'
+                        : 'border-slate-200 bg-white/70 hover:bg-white'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-slate-800">محیط گرادیانت مدرن</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">پس‌زمینه لطیف با دکمه‌های نرم</div>
+                  </button>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">تم رنگی نرم‌افزار</label>
-                  <select className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-purple-500 outline-none transition-all text-sm" value={formData.theme || 'blue'} onChange={e => setFormData({...formData, theme: e.target.value})}>
+                  <select
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-purple-500 outline-none transition-all text-sm"
+                    value={formData.theme || 'blue'}
+                    onChange={e => {
+                      const val = e.target.value;
+                      if (val === 'glass') {
+                        setFormData({ ...formData, theme: 'glass', themeEffect: 'glass', buttonStyle: 'glass' });
+                      } else {
+                        setFormData({ ...formData, theme: val });
+                      }
+                    }}
+                  >
                     <option value="blue">آبی کلاسیک</option>
                     <option value="emerald">سبز زمردی</option>
                     <option value="purple">بنفش رویایی</option>
                     <option value="amber">کهربایی</option>
+                    <option value="glass">گلس‌مورفیسم (شیشه‌ای مات)</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">افکت تم</label>
-                  <select className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-purple-500 outline-none transition-all text-sm" value={formData.themeEffect || 'none'} onChange={e => setFormData({...formData, themeEffect: e.target.value})}>
-                    <option value="none">بدون افکت</option>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">محیط و افکت تم</label>
+                  <select
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-purple-500 outline-none transition-all text-sm"
+                    value={formData.themeEffect || 'none'}
+                    onChange={e => {
+                      const nextEffect = e.target.value as 'none' | 'glass' | 'gradient';
+                      setFormData({
+                        ...formData,
+                        themeEffect: nextEffect,
+                        buttonStyle: nextEffect === 'glass' ? 'glass' : (formData.buttonStyle === 'glass' && nextEffect === 'none' ? 'default' : formData.buttonStyle)
+                      });
+                    }}
+                  >
+                    <option value="none">کلاسیک (بدون افکت)</option>
                     <option value="glass">شیشه‌ای (Glassmorphism)</option>
                     <option value="gradient">گرادیانت</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">سبک دکمه‌های برنامه</label>
+                  <select
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-purple-500 outline-none transition-all text-sm"
+                    value={formData.buttonStyle || (formData.themeEffect === 'glass' || formData.theme === 'glass' ? 'glass' : 'default')}
+                    onChange={e => setFormData({ ...formData, buttonStyle: e.target.value as any })}
+                  >
+                    <option value="default">استاندارد</option>
+                    <option value="glass">دکمه‌های شیشه‌ای گلس‌مورفیسم (Glossy)</option>
+                    <option value="soft">نرم و مدرن (Soft UI)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">شدت شفافیت و ماتی شیشه</label>
+                  <select
+                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-purple-500 outline-none transition-all text-sm"
+                    value={formData.glassIntensity || 'medium'}
+                    onChange={e => setFormData({ ...formData, glassIntensity: e.target.value as any })}
+                  >
+                    <option value="subtle">ملایم (خوانایی حداکثری)</option>
+                    <option value="medium">متعادل (پیش‌فرض گلس‌مورفیسم)</option>
+                    <option value="strong">شفاف و مات عمیق (Blur بالا)</option>
                   </select>
                 </div>
 
@@ -2149,358 +2349,332 @@ const Settings = () => {
 
           {openSections.ai && (
             <div className="p-6 space-y-6 animate-in slide-in-from-top-2 duration-200">
-              
-              {/* کارت راهنما و مکانیزم امنیتی مدیر املاک */}
-              <div className="bg-indigo-50/80 border border-indigo-200 p-4 rounded-2xl flex items-start gap-3">
-                <div className="p-2 bg-indigo-600 text-white rounded-xl shrink-0 mt-0.5">
-                  <ShieldCheck size={20} />
-                </div>
-                <div className="text-xs space-y-1">
-                  <h4 className="font-bold text-indigo-950 text-sm">
-                    مکانیزم امنیتی تایید الزامی مدیر املاک (Manager-First AI Approval)
-                  </h4>
-                  <p className="text-indigo-900/80 leading-relaxed">
-                    هنگامی که کاربری در قسمت تیکت پشتیبانی یا ربات‌های پیام‌رسان (بله، تلگرام، روبیکا) پیامی ارسال می‌کند، هوش مصنوعی ابتدا با دسترسی به دانش نرم‌افزار و اطلاعات فایلینگ، پیام را موشکافی کرده و ۳ پاسخ پیش‌نویس (رسمی، دوستانه، کوتاه) آماده می‌سازد. <strong>پاسخ‌های هوش مصنوعی مستقیماً به کاربران ارسال نمی‌شود</strong> و منحصراً در کارتابل مدیر قرار می‌گیرد تا پس از تایید و امضای مدیر از طریق بات‌ها یا ایمیل به کاربر ارسال شود.
-                  </p>
-                </div>
-              </div>
-
-              {/* Provider Selector */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
-                    سرویس‌دهنده پیش‌فرض هوش مصنوعی
-                  </label>
-                  <select
-                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-sm font-bold text-slate-800"
-                    value={formData.aiProvider || 'gemini'}
-                    onChange={e => setFormData({ ...formData, aiProvider: e.target.value as any })}
-                  >
-                    <option value="gemini">Google Gemini (پیش‌فرض هوشمند و پرسرعت گوگل)</option>
-                    <option value="deepseek">DeepSeek AI (دیپ‌سیک - مدل‌های V3 و R1 استدلال عمیق)</option>
-                    <option value="openai">OpenAI (ChatGPT / GPT-4o)</option>
-                    <option value="claude">Anthropic Claude (کلود ۳.۵ سونات)</option>
-                    <option value="custom">سرور اختصاصی / مدل سفارشی (Custom API Endpoint)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
-                    کلید API گوگل جیمینای (Google Gemini API Key)
-                  </label>
-                  <input
-                    type="password"
-                    placeholder="AIzaSy..."
-                    dir="ltr"
-                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
-                    value={formData.geminiApiKey || ''}
-                    onChange={e => setFormData({ ...formData, geminiApiKey: e.target.value })}
-                  />
-                  <span className="text-[10px] text-slate-400 mt-1 block">در صورت خالی بودن، از کلید پیش‌فرض سرور استفاده می‌شود.</span>
-                </div>
-              </div>
-
-              {/* کارت اختصاصی هوش مصنوعی دیپ‌سیک (DeepSeek AI Configuration) */}
-              <div className={`p-5 rounded-2xl border transition-all ${
-                formData.aiProvider === 'deepseek'
-                  ? 'bg-gradient-to-br from-blue-50/80 via-indigo-50/50 to-slate-50 border-blue-300 shadow-sm ring-1 ring-blue-400/20'
-                  : 'bg-slate-50/70 border-slate-200'
-              }`}>
-                <div className="flex items-center justify-between pb-3 mb-4 border-b border-blue-100 flex-wrap gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center font-black text-xs shadow-xs tracking-tighter">
-                      DS
+              {!isDeveloperUser ? (
+                <div className="space-y-4">
+                  <div className="bg-amber-50 border border-amber-200 p-4 rounded-2xl flex items-start gap-3">
+                    <div className="p-2 bg-amber-600 text-white rounded-xl shrink-0 mt-0.5">
+                      <Lock size={18} />
                     </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h4 className="font-bold text-slate-900 text-sm">پیکربندی هوش مصنوعی دیپ‌سیک (DeepSeek AI)</h4>
-                        {formData.aiProvider === 'deepseek' ? (
-                          <span className="text-[10px] bg-blue-600 text-white font-bold px-2 py-0.5 rounded-full shadow-2xs">
-                            سرویس فعال سیستم
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setFormData({ ...formData, aiProvider: 'deepseek' })}
-                            className="text-[10px] bg-slate-200 hover:bg-blue-100 text-slate-700 hover:text-blue-800 font-bold px-2 py-0.5 rounded-full transition-colors cursor-pointer"
-                          >
-                            فعال‌سازی به عنوان پیش‌فرض
-                          </button>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        هوش مصنوعی اقتصادی، فوق‌سریع و مسلط به زبان فارسی با قابلیت استدلال عمیق حقوقی و نگارش آگهی
+                    <div className="text-xs space-y-1">
+                      <h4 className="font-bold text-amber-950 text-sm">
+                        تعریف کلیدهای API هوش مصنوعی مخصوص کاربر ۱ (development) است
+                      </h4>
+                      <p className="text-amber-900/80 leading-relaxed">
+                        امکان تعریف و ویرایش کلیدهای API سرویس‌های Gemini، DeepSeek، OpenAI، Claude و Endpointهای سفارشی جهت عیب‌یابی کد و توسعه، منحصراً برای کاربر توسعه‌دهنده (<strong>development</strong>) فعال می‌باشد.
                       </p>
                     </div>
                   </div>
-                  <a
-                    href="https://platform.deepseek.com"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-xs text-blue-700 hover:text-blue-900 font-bold flex items-center gap-1 bg-white px-3 py-1.5 rounded-xl border border-blue-200 shadow-2xs hover:bg-blue-50 transition-colors"
-                  >
-                    <span>دریافت API Key دیپ‌سیک</span>
-                    <ExternalLink size={12} />
-                  </a>
-                </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {/* DeepSeek API Key */}
-                  <div className="md:col-span-1">
-                    <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center justify-between">
-                      <span>کلید API دیپ‌سیک (DeepSeek Key)</span>
-                      <span className="text-[10px] font-mono text-blue-600">sk-...</span>
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showDeepSeekKey ? 'text' : 'password'}
-                        placeholder="sk-..."
-                        dir="ltr"
-                        className="w-full border border-slate-200 bg-white rounded-xl p-2.5 pr-3 pl-9 focus:ring-2 focus:ring-blue-500 outline-none transition-all font-mono text-xs text-left"
-                        value={formData.deepseekApiKey || ''}
-                        onChange={e => setFormData({ ...formData, deepseekApiKey: e.target.value })}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowDeepSeekKey(!showDeepSeekKey)}
-                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
-                        title={showDeepSeekKey ? 'مخفی کردن کلید' : 'نمایش کلید'}
-                      >
-                        {showDeepSeekKey ? <EyeOff size={15} /> : <Eye size={15} />}
-                      </button>
-                    </div>
-                    <span className="text-[10px] text-slate-400 mt-1 block">کلید دسترسی از داشبورد platform.deepseek.com</span>
-                  </div>
-
-                  {/* DeepSeek Model Selector */}
-                  <div className="md:col-span-1">
-                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                      مدل منتخب DeepSeek
-                    </label>
-                    <select
-                      className="w-full border border-slate-200 bg-white rounded-xl p-2.5 focus:ring-2 focus:ring-blue-500 outline-none transition-all text-xs font-medium text-slate-800"
-                      value={formData.deepseekModel || 'deepseek-chat'}
-                      onChange={e => setFormData({ ...formData, deepseekModel: e.target.value as any })}
-                    >
-                      <option value="deepseek-chat">deepseek-chat (دیپ‌سیک V3 - پرسرعت و خلاق، ایده‌آل آگهی و پیام‌ها)</option>
-                      <option value="deepseek-reasoner">deepseek-reasoner (دیپ‌سیک R1 - استدلال عمیق، تحلیل حقوقی و قراردادها)</option>
-                    </select>
-                    <span className="text-[10px] text-slate-400 mt-1 block">
-                      {formData.deepseekModel === 'deepseek-reasoner'
-                        ? 'مدل R1 دارای زنجیره تفکر منطقی (Chain-of-Thought) برای تحلیل‌های حقوقی است.'
-                        : 'مدل V3 بسیار سریع و ارزان با درک بی‌نظیر ادبیات فارسی است.'}
-                    </span>
-                  </div>
-
-                  {/* DeepSeek Base URL / Proxy */}
-                  <div className="md:col-span-1">
-                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                      آدرس سرور API (Base URL)
-                    </label>
+                  <label className="flex items-center gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-2xl cursor-pointer">
                     <input
-                      type="url"
-                      placeholder="https://api.deepseek.com"
-                      dir="ltr"
-                      className="w-full border border-slate-200 bg-white rounded-xl p-2.5 focus:ring-2 focus:ring-blue-500 outline-none transition-all font-mono text-xs text-left"
-                      value={formData.deepseekApiUrl || ''}
-                      onChange={e => setFormData({ ...formData, deepseekApiUrl: e.target.value })}
+                      type="checkbox"
+                      checked={formData.aiManagerApprovalOnly !== false}
+                      onChange={e => setFormData({ ...formData, aiManagerApprovalOnly: e.target.checked })}
+                      className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500"
                     />
-                    <span className="text-[10px] text-slate-400 mt-1 block">در صورت خالی بودن، https://api.deepseek.com پیش‌فرض خواهد بود.</span>
-                  </div>
+                    <div className="text-xs">
+                      <span className="font-bold text-slate-800 block">
+                        عدم ارسال مستقیم به کاربران؛ ارسال کلیه پاسخ‌های هوش مصنوعی منحصراً به مدیر املاک
+                      </span>
+                      <span className="text-slate-500 text-[11px] block mt-0.5">
+                        پاسخ‌های تحلیلی ابتدا در کارتابل مدیر املاک ظاهر می‌شوند و پس از تایید نهایی مدیر ارسال خواهند شد.
+                      </span>
+                    </div>
+                  </label>
                 </div>
+              ) : (
+                <>
+                  {/* کارت راهنما و مکانیزم امنیتی مدیر املاک */}
+                  <div className="bg-indigo-50/80 border border-indigo-200 p-4 rounded-2xl flex items-center justify-between flex-wrap gap-3">
+                    <div className="flex items-start gap-3 max-w-2xl">
+                      <div className="p-2 bg-indigo-600 text-white rounded-xl shrink-0 mt-0.5">
+                        <ShieldCheck size={20} />
+                      </div>
+                      <div className="text-xs space-y-1">
+                        <h4 className="font-bold text-indigo-950 text-sm">
+                          پیکربندی کلیدهای API انواع هوش مصنوعی (دسترسی توسعه‌دهنده)
+                        </h4>
+                        <p className="text-indigo-900/80 leading-relaxed">
+                          کلیدهای تعریف‌شده در این بخش هم در ابزارهای هوشمند سامانه و هم در کنسول عیب‌یابی و تغییر کد کاربر توسعه‌دهنده (development) استفاده می‌شوند.
+                        </p>
+                      </div>
+                    </div>
 
-                {/* مزایای هوش مصنوعی دیپ‌سیک و دکمه تست */}
-                <div className="mt-4 pt-3 border-t border-blue-100 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
-                  <div className="flex items-center gap-2.5 flex-wrap text-[11px]">
-                    <span className="flex items-center gap-1 text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
-                      <CheckCircle2 size={12} />
-                      استدلال عمیق فارسی
-                    </span>
-                    <span className="flex items-center gap-1 text-blue-700 font-bold bg-blue-50 px-2 py-0.5 rounded-md border border-blue-200">
-                      <CheckCircle2 size={12} />
-                      هزینه کمتر از یک‌دهم مدل‌های خارجی
-                    </span>
-                    <span className="flex items-center gap-1 text-purple-700 font-bold bg-purple-50 px-2 py-0.5 rounded-md border border-purple-200">
-                      <CheckCircle2 size={12} />
-                      تولید خودکار آگهی برای دیوار، شیپور، تلگرام و بله
-                    </span>
+                    <Link
+                      to="/dev-ai"
+                      className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors"
+                    >
+                      <Sparkles size={14} />
+                      <span>باز کردن کنسول عیب‌یابی و کدنویسی AI</span>
+                    </Link>
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setIsDeepSeekAssistantOpen(true)}
-                      className="px-3.5 py-1.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white rounded-xl text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer ring-1 ring-indigo-400/30"
-                      title="باز کردن پنجره تعاملی هوش مصنوعی DeepSeek"
-                    >
-                      <Bot size={14} />
-                      <span>دستیار چت DeepSeek</span>
-                    </button>
+                  {/* Provider Selector */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                        سرویس‌دهنده پیش‌فرض هوش مصنوعی
+                      </label>
+                      <select
+                        className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-sm font-bold text-slate-800"
+                        value={formData.aiProvider || 'gemini'}
+                        onChange={e => setFormData({ ...formData, aiProvider: e.target.value as any })}
+                      >
+                        <option value="gemini">Google Gemini (پیش‌فرض هوشمند و پرسرعت گوگل)</option>
+                        <option value="deepseek">DeepSeek AI (دیپ‌سیک - مدل‌های V3 و R1 استدلال عمیق)</option>
+                        <option value="openai">OpenAI (ChatGPT / GPT-4o)</option>
+                        <option value="claude">Anthropic Claude (کلود سونات)</option>
+                        <option value="custom">سرور اختصاصی / مدل سفارشی (Custom API Endpoint)</option>
+                      </select>
+                    </div>
 
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                        کلید API گوگل جیمینای (Google Gemini API Key)
+                      </label>
+                      <input
+                        type="password"
+                        placeholder="AIzaSy..."
+                        dir="ltr"
+                        className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
+                        value={formData.geminiApiKey || ''}
+                        onChange={e => setFormData({ ...formData, geminiApiKey: e.target.value })}
+                      />
+                      <span className="text-[10px] text-slate-400 mt-1 block">در صورت خالی بودن، از کلید پیش‌فرض سرور استفاده می‌شود.</span>
+                    </div>
+                  </div>
+
+                  {/* کارت اختصاصی هوش مصنوعی دیپ‌سیک */}
+                  <div className={`p-5 rounded-2xl border transition-all ${
+                    formData.aiProvider === 'deepseek'
+                      ? 'bg-gradient-to-br from-blue-50/80 via-indigo-50/50 to-slate-50 border-blue-300 shadow-sm ring-1 ring-blue-400/20'
+                      : 'bg-slate-50/70 border-slate-200'
+                  }`}>
+                    <div className="flex items-center justify-between pb-3 mb-4 border-b border-blue-100 flex-wrap gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center font-black text-xs shadow-xs tracking-tighter">
+                          DS
+                        </div>
+                        <div>
+                          <h4 className="font-bold text-slate-900 text-sm">پیکربندی هوش مصنوعی دیپ‌سیک (DeepSeek AI)</h4>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            پشتیبانی از مدل‌های deepseek-chat (V3) و deepseek-reasoner (R1)
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      <div className="md:col-span-1">
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">کلید API دیپ‌سیک (DeepSeek Key)</label>
+                        <div className="relative">
+                          <input
+                            type={showDeepSeekKey ? 'text' : 'password'}
+                            placeholder="sk-..."
+                            dir="ltr"
+                            className="w-full border border-slate-200 bg-white rounded-xl p-2.5 pr-3 pl-9 focus:ring-2 focus:ring-blue-500 outline-none transition-all font-mono text-xs text-left"
+                            value={formData.deepseekApiKey || ''}
+                            onChange={e => setFormData({ ...formData, deepseekApiKey: e.target.value })}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowDeepSeekKey(!showDeepSeekKey)}
+                            className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
+                          >
+                            {showDeepSeekKey ? <EyeOff size={15} /> : <Eye size={15} />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="md:col-span-1">
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">مدل منتخب DeepSeek</label>
+                        <select
+                          className="w-full border border-slate-200 bg-white rounded-xl p-2.5 focus:ring-2 focus:ring-blue-500 outline-none transition-all text-xs font-medium text-slate-800"
+                          value={formData.deepseekModel || 'deepseek-chat'}
+                          onChange={e => setFormData({ ...formData, deepseekModel: e.target.value as any })}
+                        >
+                          <option value="deepseek-chat">deepseek-chat (V3)</option>
+                          <option value="deepseek-reasoner">deepseek-reasoner (R1)</option>
+                        </select>
+                      </div>
+
+                      <div className="md:col-span-1">
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">آدرس سرور API (Base URL)</label>
+                        <input
+                          type="url"
+                          placeholder="https://api.deepseek.com"
+                          dir="ltr"
+                          className="w-full border border-slate-200 bg-white rounded-xl p-2.5 focus:ring-2 focus:ring-blue-500 outline-none transition-all font-mono text-xs text-left"
+                          value={formData.deepseekApiUrl || ''}
+                          onChange={e => setFormData({ ...formData, deepseekApiUrl: e.target.value })}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* OpenAI & Claude Configuration */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 pt-4 border-t border-slate-100">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                        کلید API اوپن‌ای‌آی (OpenAI)
+                      </label>
+                      <input
+                        type="password"
+                        placeholder="sk-proj-..."
+                        dir="ltr"
+                        className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
+                        value={formData.openaiApiKey || ''}
+                        onChange={e => setFormData({ ...formData, openaiApiKey: e.target.value })}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                        مدل OpenAI
+                      </label>
+                      <select
+                        className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-xs font-mono"
+                        value={formData.openaiModel || 'gpt-4o'}
+                        onChange={e => setFormData({ ...formData, openaiModel: e.target.value })}
+                      >
+                        <option value="gpt-4o">gpt-4o</option>
+                        <option value="gpt-4o-mini">gpt-4o-mini</option>
+                        <option value="o3-mini">o3-mini</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                        کلید API کلود (Claude)
+                      </label>
+                      <input
+                        type="password"
+                        placeholder="sk-ant-..."
+                        dir="ltr"
+                        className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
+                        value={formData.claudeApiKey || ''}
+                        onChange={e => setFormData({ ...formData, claudeApiKey: e.target.value })}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                        مدل Claude
+                      </label>
+                      <select
+                        className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-xs font-mono"
+                        value={formData.claudeModel || 'claude-3-5-sonnet-20241022'}
+                        onChange={e => setFormData({ ...formData, claudeModel: e.target.value })}
+                      >
+                        <option value="claude-3-5-sonnet-20241022">claude-3-5-sonnet-20241022</option>
+                        <option value="claude-3-7-sonnet-20250219">claude-3-7-sonnet-20250219</option>
+                        <option value="claude-3-5-haiku-20241022">claude-3-5-haiku-20241022</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Custom Endpoint Option */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4 border-t border-slate-100">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                        آدرس سرور سفارشی (Custom AI Endpoint)
+                      </label>
+                      <input
+                        type="url"
+                        placeholder="https://openrouter.ai/api/v1/chat/completions"
+                        dir="ltr"
+                        className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
+                        value={formData.customAiEndpoint || ''}
+                        onChange={e => setFormData({ ...formData, customAiEndpoint: e.target.value })}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                        توکن احراز هویت سفارشی (Bearer Token)
+                      </label>
+                      <input
+                        type="password"
+                        placeholder="sk-or-..."
+                        dir="ltr"
+                        className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
+                        value={formData.customAiToken || ''}
+                        onChange={e => setFormData({ ...formData, customAiToken: e.target.value })}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                        نام مدل سفارشی (Model ID)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="gpt-4o-mini"
+                        dir="ltr"
+                        className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
+                        value={formData.customAiModel || ''}
+                        onChange={e => setFormData({ ...formData, customAiModel: e.target.value })}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Test AI Connection Button */}
+                  <div className="pt-2 flex items-center justify-between flex-wrap gap-3">
                     <button
                       type="button"
                       onClick={async () => {
-                        const toastId = toast.loading('در حال تست اتصال به هوش مصنوعی DeepSeek...');
+                        const activeProvider = formData.aiProvider || 'gemini';
+                        const toastId = toast.loading(`در حال تست اتصال به سرویس هوش مصنوعی (${activeProvider})...`);
                         try {
+                          const apiKeyMap: Record<string, string | undefined> = {
+                            gemini: formData.geminiApiKey,
+                            deepseek: formData.deepseekApiKey,
+                            openai: formData.openaiApiKey,
+                            claude: formData.claudeApiKey,
+                            custom: formData.customAiToken
+                          };
+                          const modelMap: Record<string, string | undefined> = {
+                            deepseek: formData.deepseekModel,
+                            openai: formData.openaiModel,
+                            claude: formData.claudeModel,
+                            custom: formData.customAiModel
+                          };
+                          const urlMap: Record<string, string | undefined> = {
+                            deepseek: formData.deepseekApiUrl,
+                            custom: formData.customAiEndpoint
+                          };
                           const res = await axios.post('/api/ai/test-connection', {
-                            provider: 'deepseek',
-                            apiKey: formData.deepseekApiKey,
-                            model: formData.deepseekModel || 'deepseek-chat',
-                            apiUrl: formData.deepseekApiUrl
+                            provider: activeProvider,
+                            apiKey: apiKeyMap[activeProvider],
+                            model: modelMap[activeProvider],
+                            apiUrl: urlMap[activeProvider]
                           });
                           if (res.data?.success) {
-                            toast.success(`اتصال به DeepSeek (${res.data.model}) برقرار شد! (${res.data.latencyMs}ms)`, { id: toastId });
+                            toast.success(`اتصال به مدل ${res.data.provider || activeProvider} (${res.data.model || ''}) با موفقیت برقرار است! (${res.data.latencyMs || 0}ms)`, { id: toastId });
                           } else {
-                            toast.error(res.data?.error || 'خطا در ارتباط با DeepSeek', { id: toastId });
+                            toast.error(res.data?.error || 'خطا در برقراری ارتباط با مدل هوش مصنوعی', { id: toastId });
                           }
-                        } catch (e: any) {
-                          toast.error(e.response?.data?.error || e.message || 'خطا در ارسال درخواست تست', { id: toastId });
+                        } catch (err: any) {
+                          toast.error(`خطا در ارتباط: ${err.message}`, { id: toastId });
                         }
                       }}
-                      className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                      className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-2 cursor-pointer"
                     >
-                      <Sparkles size={13} />
-                      <span>تست اختصاصی DeepSeek</span>
+                      <Sparkles size={15} />
+                      <span>تست اتصال به هوش مصنوعی ({formData.aiProvider || 'gemini'})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsDeepSeekAssistantOpen(true)}
+                      className="px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Bot size={14} />
+                      <span>باز کردن پنجره دستیار هوش مصنوعی</span>
                     </button>
                   </div>
-                </div>
-              </div>
-
-              {/* OpenAI & Claude Configuration */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4 border-t border-slate-100">
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
-                    کلید API اوپن‌ای‌آی (OpenAI API Key)
-                  </label>
-                  <input
-                    type="password"
-                    placeholder="sk-proj-..."
-                    dir="ltr"
-                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
-                    value={formData.openaiApiKey || ''}
-                    onChange={e => setFormData({ ...formData, openaiApiKey: e.target.value })}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
-                    مدل منتخب OpenAI
-                  </label>
-                  <select
-                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-xs font-mono"
-                    value={formData.openaiModel || 'gpt-4o'}
-                    onChange={e => setFormData({ ...formData, openaiModel: e.target.value })}
-                  >
-                    <option value="gpt-4o">gpt-4o (بهترین کیفیت فارسی و استدلال حقوقی)</option>
-                    <option value="gpt-4o-mini">gpt-4o-mini (اقتصادی و سریع)</option>
-                    <option value="gpt-3.5-turbo">gpt-3.5-turbo (کلاسیک)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
-                    کلید API کلود (Claude API Key)
-                  </label>
-                  <input
-                    type="password"
-                    placeholder="sk-ant-..."
-                    dir="ltr"
-                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
-                    value={formData.claudeApiKey || ''}
-                    onChange={e => setFormData({ ...formData, claudeApiKey: e.target.value })}
-                  />
-                </div>
-              </div>
-
-              {/* Custom Endpoint Option */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-100">
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
-                    آدرس سرور سفارشی (Custom AI Endpoint URL)
-                  </label>
-                  <input
-                    type="url"
-                    placeholder="https://my-ai-proxy.com/v1/chat/completions"
-                    dir="ltr"
-                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
-                    value={formData.customAiEndpoint || ''}
-                    onChange={e => setFormData({ ...formData, customAiEndpoint: e.target.value })}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
-                    توکن احراز هویت سفارشی (Bearer Token)
-                  </label>
-                  <input
-                    type="password"
-                    placeholder="Bearer eyJhbGciOi..."
-                    dir="ltr"
-                    className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
-                    value={formData.customAiToken || ''}
-                    onChange={e => setFormData({ ...formData, customAiToken: e.target.value })}
-                  />
-                </div>
-              </div>
-
-              {/* Enforced Security Toggles */}
-              <div className="pt-4 border-t border-slate-100 space-y-3">
-                <label className="flex items-center gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-2xl cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={formData.aiManagerApprovalOnly !== false}
-                    onChange={e => setFormData({ ...formData, aiManagerApprovalOnly: e.target.checked })}
-                    className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500"
-                  />
-                  <div className="text-xs">
-                    <span className="font-bold text-slate-800 block">
-                      عدم ارسال مستقیم به کاربران؛ ارسال کلیه پاسخ‌های هوش مصنوعی منحصراً به مدیر املاک
-                    </span>
-                    <span className="text-slate-500 text-[11px] block mt-0.5">
-                      پاسخ‌های تحلیلی ابتدا در کارتابل مدیر املاک ظاهر می‌شوند و پس از تایید نهایی مدیر از طریق بات‌ها و ایمیل ارسال خواهند شد.
-                    </span>
-                  </div>
-                </label>
-              </div>
-
-              {/* Test AI Connection Button */}
-              <div className="pt-2 flex items-center justify-between">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const activeProvider = formData.aiProvider || 'gemini';
-                    const toastId = toast.loading(`در حال تست اتصال به سرویس هوش مصنوعی (${activeProvider})...`);
-                    try {
-                      const res = await axios.post('/api/ai/test-connection', {
-                        provider: activeProvider,
-                        apiKey: activeProvider === 'deepseek' ? formData.deepseekApiKey : formData.geminiApiKey,
-                        model: activeProvider === 'deepseek' ? formData.deepseekModel : undefined,
-                        apiUrl: activeProvider === 'deepseek' ? formData.deepseekApiUrl : undefined
-                      });
-                      if (res.data?.success) {
-                        toast.success(`اتصال به مدل ${res.data.provider || activeProvider} (${res.data.model || ''}) با موفقیت برقرار است! زمان پاسخ: ${res.data.latencyMs || 0}ms`, { id: toastId });
-                      } else {
-                        toast.error(res.data?.error || 'خطا در برقراری ارتباط با مدل هوش مصنوعی', { id: toastId });
-                      }
-                    } catch (err: any) {
-                      toast.error(`خطا در ارتباط: ${err.message}`, { id: toastId });
-                    }
-                  }}
-                  className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-2 cursor-pointer"
-                >
-                  <Sparkles size={15} />
-                  <span>تست اتصال به هوش مصنوعی ({formData.aiProvider || 'gemini'})</span>
-                </button>
-
-                <Link
-                  to="/help"
-                  className="text-xs font-bold text-indigo-600 hover:underline flex items-center gap-1"
-                >
-                  <span>مشاهده کارتابل تایید مدیر</span>
-                  <ExternalLink size={13} />
-                </Link>
-              </div>
-
+                </>
+              )}
             </div>
           )}
         </div>
@@ -3238,6 +3412,211 @@ const Settings = () => {
           )}
         </div>
 
+        {/* ۱۱. امنیت، کنترل ورود و شیوه‌های احراز هویت (کشویی) */}
+        <div id="section-security" className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden transition-all">
+          <button
+            type="button"
+            onClick={() => toggleSection('security')}
+            className="w-full p-5 flex items-center justify-between text-right bg-slate-50/70 hover:bg-slate-100/70 transition-colors cursor-pointer border-b border-slate-100"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-violet-100 text-violet-700 flex items-center justify-center font-bold">
+                <ShieldCheck size={22} />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="font-bold text-slate-800 text-base">امنیت، رمز عبور و روش‌های ورود به سامانه</h3>
+                  <span className={`text-[11px] px-2 py-0.5 rounded-full font-bold ${
+                    formData.authEnabled ? 'bg-amber-100 text-amber-800 border border-amber-200' : 'bg-slate-100 text-slate-700 border border-slate-200'
+                  }`}>
+                    {formData.authEnabled ? 'الزام احراز هویت فعال است' : 'ورود آزاد و مستقیم (پیش‌فرض)'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  تنظیم الزام نام کاربری و رمز عبور (پیش‌فرض غیرفعال)، ورود با اثر انگشت (بیومتریک) و قفل تصویری الگو (Pattern Lock)
+                </p>
+              </div>
+            </div>
+            <div className="text-slate-400 p-1">
+              {openSections.security ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+            </div>
+          </button>
+
+          {openSections.security && (
+            <div className="p-6 space-y-6 animate-in slide-in-from-top-2 duration-200">
+              
+              {/* ۱. کلید فعال‌سازی/غیرفعال‌سازی ورود با نام کاربری و رمز عبور */}
+              <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-bold text-slate-800 text-sm">ورود با نام کاربری و رمز عبور</span>
+                    <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-md border border-emerald-200">
+                      پیش‌فرض: غیرفعال
+                    </span>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                      formData.authEnabled
+                        ? 'bg-amber-100 text-amber-800 border-amber-200'
+                        : 'bg-slate-200 text-slate-700 border-slate-300'
+                    }`}>
+                      {formData.authEnabled ? 'وضعیت فعلی: فعال' : 'وضعیت فعلی: غیرفعال'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 leading-relaxed max-w-xl">
+                    در حالت پیش‌فرض (غیرفعال)، هنگام ورود به نرم‌افزار نیازی به نام کاربری و رمز عبور نیست و ورود تنها با انتخاب کاربر (development، management/admin یا user) انجام می‌شود. در صورت فعال‌سازی، ورود با نام کاربری و رمز عبور (یا اثر انگشت و الگو) الزامی خواهد شد.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-3 shrink-0">
+                  <span className="text-xs font-bold text-slate-600">
+                    {formData.authEnabled ? 'فعال' : 'غیرفعال'}
+                  </span>
+                  <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(formData.authEnabled)}
+                      onChange={async (e) => {
+                        const enabled = e.target.checked;
+                        const updated = { ...formData, authEnabled: enabled };
+                        setFormData(updated);
+                        try {
+                          await db.settings.put(updated, 1);
+                          setInitialData(JSON.parse(JSON.stringify(updated)));
+                          await axios.post('/api/bot/sync-settings', { settings: updated });
+                          toast.success(
+                            enabled
+                              ? 'ورود با نام کاربری و رمز عبور فعال شد'
+                              : 'ورود با نام کاربری و رمز عبور غیرفعال شد (ورود بدون رمز)'
+                          );
+                        } catch {
+                          toast.success('تغییر وضعیت اعمال شد؛ لطفاً دکمه ذخیره تنظیمات را بزنید');
+                        }
+                      }}
+                      className="sr-only peer"
+                    />
+                    <div className="w-12 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600"></div>
+                  </label>
+                </div>
+              </div>
+
+              {/* ۲. ورود با اثر انگشت / بیومتریک */}
+              <div className="p-4 rounded-2xl border border-emerald-200/80 bg-emerald-50/40 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-xs">
+                      <Fingerprint size={20} />
+                    </div>
+                    <div>
+                      <h4 className="font-bold text-sm text-emerald-950">ورود با اثر انگشت (Touch ID / حسگر بیومتریک دستگاه)</h4>
+                      <p className="text-xs text-emerald-800/80">ورود فوری و امن بدون تایپ کلمه عبور از طریق اسکن اثر انگشت روی این دستگاه</p>
+                    </div>
+                  </div>
+
+                  <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(formData.biometricLoginEnabled)}
+                      onChange={e => setFormData(prev => ({ ...prev, biometricLoginEnabled: e.target.checked }))}
+                      className="sr-only peer"
+                    />
+                    <div className="w-12 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600"></div>
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={handleRegisterBiometric}
+                    disabled={isEnrollingBiometric}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-95"
+                  >
+                    <Fingerprint size={15} />
+                    <span>{isEnrollingBiometric ? 'در حال ثبت بیومتریک...' : 'ثبت اثر انگشت روی این دستگاه'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleTestBiometric}
+                    disabled={isTestingBiometric}
+                    className="px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-xs flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer"
+                  >
+                    <ShieldCheck size={15} />
+                    <span>{isTestingBiometric ? 'در حال آزمون...' : 'آزمون سنسور اثر انگشت'}</span>
+                  </button>
+
+                  {formData.biometricCredentialId && (
+                    <span className="text-[11px] bg-emerald-100 text-emerald-800 font-bold px-2.5 py-1 rounded-lg border border-emerald-200 flex items-center gap-1">
+                      <Check size={13} className="text-emerald-600" />
+                      <span>اثر انگشت برای این دستگاه با موفقیت ثبت شده است</span>
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* ۳. ورود با الگوی تصویری (Pattern Lock) */}
+              <div className="p-4 rounded-2xl border border-blue-200/80 bg-blue-50/40 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-xs">
+                      <Grid3X3 size={20} />
+                    </div>
+                    <div>
+                      <h4 className="font-bold text-sm text-blue-950">ورود با رسم الگو (Pattern Lock)</h4>
+                      <p className="text-xs text-blue-800/80">بازگشایی و ورود سریع به سامانه با اتصال نقاط در ماتریس ۳ در ۳</p>
+                    </div>
+                  </div>
+
+                  <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(formData.patternLockEnabled)}
+                      onChange={e => setFormData(prev => ({ ...prev, patternLockEnabled: e.target.checked }))}
+                      className="sr-only peer"
+                    />
+                    <div className="w-12 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setIsPatternModalOpen(true)}
+                    className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-95"
+                  >
+                    <Grid3X3 size={15} />
+                    <span>{formData.patternLockCode ? 'تغییر الگوی تصویری' : 'تنظیم الگوی جدید (رسم ۹ نقطه)'}</span>
+                  </button>
+
+                  {formData.patternLockCode ? (
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] bg-blue-100 text-blue-800 font-bold px-2.5 py-1 rounded-lg border border-blue-200 flex items-center gap-1">
+                        <Check size={13} className="text-blue-600" />
+                        <span>الگو فعال است ({toPersianDigits(formData.patternLockCode.split('-').length)} نقطه متصل)</span>
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm('آیا از حذف الگوی امنیتی اطمینان دارید؟')) {
+                            setFormData(prev => ({ ...prev, patternLockCode: '', patternLockEnabled: false }));
+                            toast.success('الگوی ورود حذف شد');
+                          }
+                        }}
+                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
+                        title="حذف الگو"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-slate-500 font-medium">الگویی تعیین نشده است.</span>
+                  )}
+                </div>
+              </div>
+
+            </div>
+          )}
+        </div>
+
         {/* دکمه شناور ذخیره تنظیمات - تنها در صورت ایجاد تغییرات نمایش داده می‌شود */}
         {hasChanges && (
           <div className="fixed bottom-20 md:bottom-8 left-4 md:left-8 z-30 animate-in slide-in-from-bottom-5 duration-200">
@@ -3291,6 +3670,25 @@ const Settings = () => {
         isOpen={isDeepSeekAssistantOpen}
         onClose={() => setIsDeepSeekAssistantOpen(false)}
       />
+
+      {/* Pattern Lock Setup Modal */}
+      {isPatternModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-sm w-full overflow-hidden p-6 animate-in zoom-in-95">
+            <PatternLock
+              mode="setup"
+              title="تعیین الگوی امنیتی جدید"
+              subtitle="حداقل ۴ نقطه را به هم متصل کنید و سپس جهت تایید تکرار نمایید"
+              onSave={(code) => {
+                setFormData(prev => ({ ...prev, patternLockCode: code, patternLockEnabled: true }));
+                setIsPatternModalOpen(false);
+                toast.success('الگوی جدید با موفقیت ثبت و فعال شد ✨');
+              }}
+              onCancel={() => setIsPatternModalOpen(false)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -235,9 +235,11 @@ async function callClaude(options: AiCompletionOptions): Promise<AiCompletionRes
 
   const userPrompt = options.prompt || options.messages?.filter(m => m.role === 'user').map(m => m.content).join('\n') || '';
 
+  const claudeModel = options.model || settings.claudeModel || 'claude-3-5-sonnet-20241022';
+
   const response = await axios.post('https://api.anthropic.com/v1/messages', {
-    model: 'claude-3-5-sonnet-20241022',
-    max_tokens: 2048,
+    model: claudeModel,
+    max_tokens: 4096,
     system: options.systemPrompt || '',
     messages: [{ role: 'user', content: userPrompt }]
   }, {
@@ -246,14 +248,14 @@ async function callClaude(options: AiCompletionOptions): Promise<AiCompletionRes
       'x-api-key': apiKey,
       'anthropic-version': '2023-06-01'
     },
-    timeout: 45000
+    timeout: 60000
   });
 
   const content = response.data?.content?.[0]?.text || '';
   return {
     text: content,
     provider: 'claude',
-    model: 'claude-3-5-sonnet',
+    model: claudeModel,
     latencyMs: Date.now() - startTime
   };
 }
@@ -278,14 +280,17 @@ async function callCustom(options: AiCompletionOptions): Promise<AiCompletionRes
 
   const promptText = options.prompt || options.messages?.map(m => m.content).join('\n') || '';
 
+  const customModel = options.model || settings.customAiModel || 'gpt-4o-mini';
+
   const response = await axios.post(endpoint.trim(), {
+    model: customModel,
     prompt: promptText,
     system: options.systemPrompt,
     messages: options.messages || [
       ...(options.systemPrompt ? [{ role: 'system', content: options.systemPrompt }] : []),
       { role: 'user', content: promptText }
     ]
-  }, { headers, timeout: 45000 });
+  }, { headers, timeout: 60000 });
 
   let text = '';
   if (typeof response.data === 'string') {
@@ -303,7 +308,7 @@ async function callCustom(options: AiCompletionOptions): Promise<AiCompletionRes
   return {
     text,
     provider: 'custom',
-    model: 'custom-endpoint',
+    model: customModel,
     latencyMs: Date.now() - startTime
   };
 }

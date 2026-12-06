@@ -29,15 +29,19 @@ import Users from './pages/Users';
 import PropertyIntake from './pages/PropertyIntake';
 import PropertyRequests from './pages/PropertyRequests';
 import Matching from './pages/Matching';
+import DevAiConsole from './pages/DevAiConsole';
 import { doAutoBackup, checkAndRestoreAutoBackup } from './utils/BackupManager';
 import { useAutoMessages } from './hooks/useAutoMessages';
 import { applyAppFont } from './utils/fontManager';
+import { applyThemeClasses } from './utils/themeManager';
+import { installGlobalErrorCapture } from './utils/errorCapture';
 import { AuthGate, ProtectedRoute } from './components/AuthGate';
 
 export default function App() {
   useAutoMessages();
 
   useEffect(() => {
+    installGlobalErrorCapture();
     // On load, check for auto backup
     checkAndRestoreAutoBackup();
 
@@ -67,9 +71,10 @@ export default function App() {
   useEffect(() => {
     if (settings) {
       applyAppFont(settings.font || 'vazirmatn', settings.customFonts || [], settings.fontSize || 'normal');
-      document.body.className = `${settings.theme}-theme ${settings.font}-font font-size-${settings.fontSize || 'normal'} ${settings.darkMode ? 'dark-mode' : ''}`;
+      applyThemeClasses(settings);
     } else {
       applyAppFont('vazirmatn', [], 'normal');
+      applyThemeClasses(null);
     }
   }, [settings]);
 
@@ -113,12 +118,17 @@ export default function App() {
               <Route path="agents" element={<Agents />} />
             </Route>
 
-            {/* System Configuration & Backup - Strictly Admin Role Guard */}
+            {/* System Configuration & Backup - Strictly Admin/Developer Role Guard */}
             <Route element={<ProtectedRoute permission="settings" />}>
               <Route path="settings" element={<Settings />} />
               <Route path="settings/hardware" element={<HardwareSettings />} />
               <Route path="hardware-settings" element={<HardwareSettings />} />
               <Route path="backup" element={<Backup />} />
+            </Route>
+
+            {/* Developer AI Console & Multi-AI API Keys - Strictly User 1 (development) */}
+            <Route element={<ProtectedRoute permission="developer" />}>
+              <Route path="dev-ai" element={<DevAiConsole />} />
             </Route>
           </Route>
         </Route>

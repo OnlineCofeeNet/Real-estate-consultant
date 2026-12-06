@@ -3,9 +3,10 @@ import { createHmac, randomBytes, pbkdf2Sync } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export type UserRole = 'admin' | 'manager' | 'agent' | 'accountant' | 'read_only' | 'pending';
+export type UserRole = 'developer' | 'admin' | 'user' | 'manager' | 'agent' | 'accountant' | 'read_only' | 'pending';
 
 export type PermissionKey =
+  | 'developer'
   | 'settings'
   | 'hardware'
   | 'users'
@@ -24,6 +25,8 @@ export interface StoredServerUser {
   passwordHash: string;
   salt: string;
   role: UserRole;
+  displayName?: string;
+  description?: string;
   email?: string;
   phone?: string;
   securityQuestion1?: string;
@@ -58,6 +61,20 @@ const PBKDF2_ITERATIONS = 310_000;
 const USERS_STORE_FILE = path.join(process.cwd(), 'users-store.json');
 
 export const ROLE_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
+  developer: [
+    'developer',
+    'settings',
+    'hardware',
+    'users',
+    'backup',
+    'finance',
+    'reports',
+    'contracts',
+    'properties',
+    'customers',
+    'correspondence',
+    'dashboard'
+  ],
   admin: [
     'settings',
     'hardware',
@@ -65,6 +82,13 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
     'backup',
     'finance',
     'reports',
+    'contracts',
+    'properties',
+    'customers',
+    'correspondence',
+    'dashboard'
+  ],
+  user: [
     'contracts',
     'properties',
     'customers',
@@ -104,7 +128,9 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
 };
 
 export const ROLE_LABELS_FA: Record<UserRole, string> = {
-  admin: 'مدیر ارشد سیستم',
+  developer: 'توسعه‌دهنده سیستم (Development)',
+  admin: 'مدیریت / ادمین (Management/Admin)',
+  user: 'کاربر سیستم (User)',
   manager: 'مدیر آژانس',
   accountant: 'حسابدار',
   agent: 'مشاور املاک',
@@ -112,40 +138,103 @@ export const ROLE_LABELS_FA: Record<UserRole, string> = {
   pending: 'در انتظار تأیید مدیر'
 };
 
+function ensureCoreUsers(existing: StoredServerUser[]): { users: StoredServerUser[]; changed: boolean } {
+  const list = [...existing];
+  let changed = false;
+  let nextId = list.length > 0 ? Math.max(...list.map(u => u.id || 0)) + 1 : 1;
+  const now = Date.now();
+
+  const coreSeeds: Array<{
+    username: string;
+    role: UserRole;
+    defaultPass: string;
+    displayName: string;
+    description: string;
+    email: string;
+    phone: string;
+  }> = [
+    {
+      username: 'development',
+      role: 'developer',
+      defaultPass: 'Dev@12345',
+      displayName: 'development',
+      description: 'دسترسی کامل سیستم + تعریف کلید API هوش مصنوعی، عیب‌یابی کد و تغییرات نرم‌افزار',
+      email: 'dev@amlak.ir',
+      phone: '09120000001'
+    },
+    {
+      username: 'management',
+      role: 'admin',
+      displayName: 'management/admin',
+      defaultPass: 'Admin@1234',
+      description: 'مدیریت آژانس، گزارش‌ها، مالی و حسابداری، تنظیمات، کاربران، فایل‌ها و قراردادها',
+      email: 'management@amlak.ir',
+      phone: '09120000002'
+    },
+    {
+      username: 'user',
+      role: 'user',
+      defaultPass: 'User@1234',
+      displayName: 'user',
+      description: 'دسترسی عملیاتی به داشبورد، املاک و فایل‌ها، تابلو، مشتریان، قراردادها و مکاتبات',
+      email: 'user@amlak.ir',
+      phone: '09120000003'
+    }
+  ];
+
+  for (const seed of coreSeeds) {
+    const found = list.find(u => u.username.toLowerCase() === seed.username);
+    if (!found) {
+      const salt = randomBytes(16).toString('base64');
+      list.push({
+        id: nextId++,
+        username: seed.username,
+        passwordHash: hashPassword(seed.defaultPass, salt),
+        salt,
+        role: seed.role,
+        displayName: seed.displayName,
+        description: seed.description,
+        email: seed.email,
+        phone: seed.phone,
+        securityQuestion1: 'شهر تولد شما چیست؟',
+        securityAnswer1Hash: hashPassword('تهران', salt),
+        securityQuestion2: 'نام اولین مشاور املاک شما چیست؟',
+        securityAnswer2Hash: hashPassword('فراز', salt),
+        createdAt: now
+      });
+      changed = true;
+    } else {
+      if (!found.displayName || !found.description) {
+        found.displayName = seed.displayName;
+        found.description = seed.description;
+        changed = true;
+      }
+    }
+  }
+
+  return { users: list, changed };
+}
+
 // Users File Store operations (Server-side persistent storage)
 export function readServerUsers(): StoredServerUser[] {
+  let list: StoredServerUser[] = [];
   try {
     if (fs.existsSync(USERS_STORE_FILE)) {
       const data = fs.readFileSync(USERS_STORE_FILE, 'utf8');
-      const list = JSON.parse(data) as StoredServerUser[];
-      if (Array.isArray(list) && list.length > 0) {
-        return list;
+      const parsed = JSON.parse(data) as StoredServerUser[];
+      if (Array.isArray(parsed)) {
+        list = parsed;
       }
     }
   } catch (e) {
     console.warn('Could not read users-store.json:', e);
   }
 
-  // Seed default administrator account if empty
-  const defaultSalt = randomBytes(16).toString('base64');
-  const defaultAdmin: StoredServerUser = {
-    id: 1,
-    username: 'admin',
-    passwordHash: hashPassword('Admin@1234', defaultSalt),
-    salt: defaultSalt,
-    role: 'admin',
-    phone: '09120000000',
-    email: 'admin@amlak.ir',
-    securityQuestion1: 'شهر تولد شما چیست؟',
-    securityAnswer1Hash: hashPassword('تهران', defaultSalt),
-    securityQuestion2: 'نام اولین مشاور املاک شما چیست؟',
-    securityAnswer2Hash: hashPassword('فراز', defaultSalt),
-    createdAt: Date.now()
-  };
-
-  const initialList = [defaultAdmin];
-  saveServerUsers(initialList);
-  return initialList;
+  const { users, changed } = ensureCoreUsers(list);
+  if (changed || !fs.existsSync(USERS_STORE_FILE)) {
+    saveServerUsers(users);
+  }
+  return users;
 }
 
 export function saveServerUsers(usersList: StoredServerUser[]): void {
@@ -157,7 +246,7 @@ export function saveServerUsers(usersList: StoredServerUser[]): void {
 }
 
 export function hasPermission(role: UserRole, permission: PermissionKey): boolean {
-  if (role === 'admin') return true;
+  if (role === 'developer') return true;
   const allowed = ROLE_PERMISSIONS[role];
   return allowed ? allowed.includes(permission) : false;
 }
@@ -312,7 +401,7 @@ export function requireRole(...allowedRoles: UserRole[]) {
       });
     }
 
-    if (!allowedRoles.includes(req.user.role)) {
+    if (!allowedRoles.includes(req.user.role) && req.user.role !== 'developer') {
       const roleName = ROLE_LABELS_FA[req.user.role] || req.user.role;
       const allowedNames = allowedRoles.map(r => ROLE_LABELS_FA[r] || r).join(' یا ');
       return res.status(403).json({

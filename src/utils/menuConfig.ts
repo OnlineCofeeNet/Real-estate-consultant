@@ -163,6 +163,17 @@ export const ALL_MENU_ITEMS: NavMenuItemConfig[] = [
     color: 'text-slate-400'
   },
   {
+    id: 'devAi',
+    label: 'کنسول هوشمند توسعه‌دهنده',
+    path: '/dev-ai',
+    iconName: 'Terminal',
+    description: 'تعریف کلیدهای API هوش مصنوعی، عیب‌یابی کد و رفع خطا (ویژه کاربر ۱)',
+    category: 'system',
+    defaultVisible: true,
+    canHide: true,
+    color: 'text-indigo-400'
+  },
+  {
     id: 'help',
     label: 'راهنما و پشتیبانی',
     path: '/help',
