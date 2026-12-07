@@ -1,58 +1,81 @@
 import { Router, type Request, type Response } from 'express';
-import { randomBytes } from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import { 
-  authenticateUser, 
-  requireRole, 
-  createToken, 
-  hashPassword, 
-  verifyPassword, 
+import { randomBytes, randomInt } from 'node:crypto';
+import axios from 'axios';
+import { eq, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../db/index.ts';
+import { users } from '../db/schema.ts';
+import {
+  authenticateUser,
+  requireRole,
+  createToken,
+  hashPassword,
+  verifyPassword,
   hasPermission,
-  readServerUsers,
-  saveServerUsers,
+  ensureCoreUsersInDb,
+  getAllUsersSafe,
+  findUserByUsername,
+  findUserById,
+  findUsersByEmailOrPhone,
+  setAuthCookies,
+  clearAuthCookies,
+  issueCsrfToken,
+  setCsrfCookie,
+  CSRF_COOKIE_NAME,
+  verifyCsrfToken,
   ROLE_PERMISSIONS,
   ROLE_LABELS_FA,
-  type UserRole, 
+  type UserRole,
   type PermissionKey,
   type AuthenticatedRequest,
-  type StoredServerUser
 } from '../server/rbac.ts';
+import { encryptSensitive, createBlindIndex } from '../server/crypto.ts';
+import { getServerSettings } from '../server/settingsStore.ts';
 
 const router = Router();
 const USERNAME_RE = /^[a-z0-9._-]{3,40}$/;
 const PASSWORD_RE = /[A-Za-z]/;
 const DIGIT_RE = /\d/;
 
-function normalizeUsername(value: unknown): string { 
-  return typeof value === 'string' ? value.trim().toLowerCase() : ''; 
+function normalizeUsername(value: unknown): string {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
 }
 
-function validPassword(value: unknown): value is string { 
-  return typeof value === 'string' && value.length >= 8 && PASSWORD_RE.test(value) && DIGIT_RE.test(value); 
+function validPassword(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= 8 && PASSWORD_RE.test(value) && DIGIT_RE.test(value);
 }
 
-function validUsername(value: unknown): value is string { 
-  return typeof value === 'string' && USERNAME_RE.test(value.trim().toLowerCase()); 
+function validUsername(value: unknown): value is string {
+  return typeof value === 'string' && USERNAME_RE.test(value.trim().toLowerCase());
 }
 
-function safeError(error: unknown) { 
-  console.error('[Auth Error]:', error); 
-  return { success: false, error: 'خطای داخلی در سیستم احراز هویت رخ داد.' }; 
+function safeError(error: unknown) {
+  console.error('[Auth Error]:', error);
+  return { success: false, error: 'خطای داخلی در سیستم احراز هویت رخ داد.' };
 }
+
+// 0. Issue/Refresh CSRF token cookie and return value for SPA headers
+router.get('/csrf', (req: Request, res: Response) => {
+  const existing = req.cookies?.[CSRF_COOKIE_NAME];
+  const token = verifyCsrfToken(existing) ? existing : setCsrfCookie(res, issueCsrfToken());
+  return res.json({ success: true, csrfToken: token });
+});
 
 // 1. Check if first run / account count
-router.get('/users-count', (_req: Request, res: Response) => {
+router.get('/users-count', async (_req: Request, res: Response) => {
   try {
-    const list = readServerUsers();
-    return res.json({ count: list.length, hasUsers: list.length > 0 });
+    await ensureCoreUsersInDb();
+    const rows = await db.select({ count: sql<number>`count(*)::int` }).from(users);
+    const count = Number(rows[0]?.count || 0);
+    return res.json({ count, hasUsers: count > 0 });
   } catch (error) {
+    console.error('[users-count error]:', error);
     return res.json({ count: 0, hasUsers: false });
   }
 });
 
 // 2. Create Initial Administrator Account (One-Time Setup)
-router.post('/first-admin', (req: Request, res: Response) => {
+router.post('/first-admin', async (req: Request, res: Response) => {
   const username = normalizeUsername(req.body?.username);
   const password = req.body?.password;
 
@@ -64,51 +87,56 @@ router.post('/first-admin', (req: Request, res: Response) => {
   }
 
   try {
-    const usersList = readServerUsers();
-    if (usersList.length > 0) {
+    const existingRows = await db.select({ id: users.id }).from(users);
+    if (existingRows.length > 0) {
       return res.status(400).json({ success: false, error: 'حساب مدیر اولیه قبلاً ایجاد شده است.' });
     }
 
     const salt = randomBytes(16).toString('base64');
     const passwordHash = hashPassword(password, salt);
     const now = Date.now();
-    const newUserId = 1;
+    const emailRaw = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : null;
+    const phoneRaw = typeof req.body?.phone === 'string' ? req.body.phone.trim() : null;
 
-    const newAdmin: StoredServerUser = {
-      id: newUserId,
-      username,
-      passwordHash,
-      salt,
-      role: 'admin',
-      createdAt: now,
-      lastLoginAt: now,
-      email: typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : undefined,
-      phone: typeof req.body?.phone === 'string' ? req.body.phone.trim() : undefined,
-    };
+    const inserted = await db
+      .insert(users)
+      .values({
+        username,
+        displayName: username,
+        passwordHash,
+        salt,
+        role: 'admin',
+        email: encryptSensitive(emailRaw),
+        emailHash: createBlindIndex(emailRaw),
+        phone: encryptSensitive(phoneRaw),
+        phoneHash: createBlindIndex(phoneRaw),
+        createdAt: now,
+        lastLoginAt: now,
+      })
+      .returning({ id: users.id, username: users.username, role: users.role });
 
-    usersList.push(newAdmin);
-    saveServerUsers(usersList);
-
-    const token = createToken({ userId: newUserId, username, role: 'admin' });
+    const created = inserted[0];
+    const token = createToken({ userId: created.id, username, role: 'admin' });
+    const csrfToken = setAuthCookies(res, token);
 
     return res.status(201).json({
       success: true,
-      token,
+      csrfToken,
       user: {
-        id: newUserId,
+        id: created.id,
         username,
         role: 'admin',
         roleLabel: ROLE_LABELS_FA['admin'],
       },
-      permissions: ROLE_PERMISSIONS['admin']
+      permissions: ROLE_PERMISSIONS['admin'],
     });
   } catch (error) {
     return res.status(500).json(safeError(error));
   }
 });
 
-// 3. User Login with Server-Side Verification and Token Issuance
-router.post('/login', (req: Request, res: Response) => {
+// 3. User Login with Server-Side Verification and HttpOnly Cookie Issuance
+router.post('/login', async (req: Request, res: Response) => {
   const username = normalizeUsername(req.body?.username);
   const password = req.body?.password;
 
@@ -117,9 +145,7 @@ router.post('/login', (req: Request, res: Response) => {
   }
 
   try {
-    const usersList = readServerUsers();
-    const user = usersList.find(u => u.username === username);
-
+    const user = await findUserByUsername(username);
     if (!user) {
       return res.status(401).json({ success: false, error: 'نام کاربری یا رمز عبور اشتباه است.' });
     }
@@ -128,7 +154,7 @@ router.post('/login', (req: Request, res: Response) => {
       return res.status(401).json({
         success: false,
         code: 'PASSWORD_SETUP_REQUIRED',
-        error: 'برای این حساب هنوز رمز عبور اولیه تعیین نشده است. لطفاً ابتدا رمز عبور تعیین کنید.'
+        error: 'برای این حساب هنوز رمز عبور اولیه تعیین نشده است. لطفاً ابتدا رمز عبور تعیین کنید.',
       });
     }
 
@@ -142,18 +168,18 @@ router.post('/login', (req: Request, res: Response) => {
       return res.status(403).json({
         success: false,
         error: 'حساب کاربری شما توسط مدیر ارشد تایید نشده است. لطفاً منتظر بمانید.',
-        code: 'ACCOUNT_PENDING'
+        code: 'ACCOUNT_PENDING',
       });
     }
 
-    user.lastLoginAt = Date.now();
-    saveServerUsers(usersList);
+    await db.update(users).set({ lastLoginAt: Date.now() }).where(eq(users.id, user.id));
 
     const token = createToken({ userId: user.id, username: user.username, role });
+    const csrfToken = setAuthCookies(res, token);
 
     return res.json({
       success: true,
-      token,
+      csrfToken,
       user: {
         id: user.id,
         username: user.username,
@@ -161,9 +187,9 @@ router.post('/login', (req: Request, res: Response) => {
         role,
         roleLabel: ROLE_LABELS_FA[role] || role,
         email: user.email,
-        phone: user.phone
+        phone: user.phone,
       },
-      permissions: ROLE_PERMISSIONS[role] || []
+      permissions: ROLE_PERMISSIONS[role] || [],
     });
   } catch (error) {
     return res.status(500).json(safeError(error));
@@ -171,22 +197,16 @@ router.post('/login', (req: Request, res: Response) => {
 });
 
 // 3.1. Get Available Users for Passwordless Selection Mode
-router.get('/available-users', (_req: Request, res: Response) => {
+router.get('/available-users', async (req: Request, res: Response) => {
   try {
-    let authEnabled = false;
-    try {
-      const settingsPath = path.join(process.cwd(), 'bot-settings.json');
-      if (fs.existsSync(settingsPath)) {
-        const botSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-        authEnabled = botSettings?.authEnabled === true;
-      }
-    } catch {}
+    const settings = await getServerSettings();
+    const authEnabled = settings?.authEnabled === true;
 
-    const list = readServerUsers();
+    const list = await getAllUsersSafe();
     const coreOrder = ['development', 'management', 'user'];
     const selectable = list
-      .filter(u => u.role !== 'pending')
-      .filter(u => coreOrder.includes(u.username.toLowerCase()) || u.role === 'developer' || u.role === 'user')
+      .filter((u) => u.role !== 'pending')
+      .filter((u) => coreOrder.includes(u.username.toLowerCase()) || u.role === 'developer' || u.role === 'user')
       .sort((a, b) => {
         const ia = coreOrder.indexOf(a.username.toLowerCase());
         const ib = coreOrder.indexOf(b.username.toLowerCase());
@@ -194,42 +214,46 @@ router.get('/available-users', (_req: Request, res: Response) => {
         const ob = ib === -1 ? 99 : ib;
         return oa - ob || a.id - b.id;
       })
-      .map(u => ({
+      .map((u) => ({
         id: u.id,
         username: u.username,
         displayName: u.displayName || (u.username === 'management' ? 'management/admin' : u.username),
         role: u.role,
         roleLabel: ROLE_LABELS_FA[u.role] || u.role,
         description: u.description || '',
-        needsPasswordSetup: !u.passwordHash,
-        permissions: ROLE_PERMISSIONS[u.role] || []
+        needsPasswordSetup: u.needsPasswordSetup,
+        permissions: ROLE_PERMISSIONS[u.role] || [],
       }));
+
+    // Ensure CSRF token cookie is initialized for SPA login calls
+    const existingCsrf = req.cookies?.[CSRF_COOKIE_NAME];
+    const csrfToken = verifyCsrfToken(existingCsrf) ? existingCsrf : setCsrfCookie(res, issueCsrfToken());
 
     return res.json({
       success: true,
       authEnabled,
-      users: selectable
+      csrfToken,
+      users: selectable,
     });
   } catch (error) {
     return res.status(500).json(safeError(error));
   }
 });
 
-// 3.1.1. Claim / Set Initial Password for an unclaimed core account (only when passwordHash is empty)
-router.post('/claim-password', (req: Request, res: Response) => {
+// 3.1.1. Claim / Set Initial Password for an unclaimed core account
+router.post('/claim-password', async (req: Request, res: Response) => {
   const username = normalizeUsername(req.body?.username);
   const password = req.body?.password;
 
   if (!username || !validPassword(password)) {
     return res.status(400).json({
       success: false,
-      error: 'نام کاربری معتبر و رمز عبور حداقل ۸ کاراکتر شامل حروف و عدد الزامی است.'
+      error: 'نام کاربری معتبر و رمز عبور حداقل ۸ کاراکتر شامل حروف و عدد الزامی است.',
     });
   }
 
   try {
-    const usersList = readServerUsers();
-    const user = usersList.find(u => u.username.toLowerCase() === username);
+    const user = await findUserByUsername(username);
     if (!user) {
       return res.status(404).json({ success: false, error: 'حساب کاربری یافت نشد.' });
     }
@@ -238,17 +262,19 @@ router.post('/claim-password', (req: Request, res: Response) => {
     }
 
     const salt = randomBytes(16).toString('base64');
-    user.salt = salt;
-    user.passwordHash = hashPassword(password, salt);
-    user.lastLoginAt = Date.now();
-    saveServerUsers(usersList);
+    const passwordHash = hashPassword(password, salt);
+    await db
+      .update(users)
+      .set({ salt, passwordHash, lastLoginAt: Date.now() })
+      .where(eq(users.id, user.id));
 
     const role = user.role || 'user';
     const token = createToken({ userId: user.id, username: user.username, role });
+    const csrfToken = setAuthCookies(res, token);
 
     return res.json({
       success: true,
-      token,
+      csrfToken,
       user: {
         id: user.id,
         username: user.username,
@@ -256,9 +282,9 @@ router.post('/claim-password', (req: Request, res: Response) => {
         role,
         roleLabel: ROLE_LABELS_FA[role] || role,
         email: user.email,
-        phone: user.phone
+        phone: user.phone,
       },
-      permissions: ROLE_PERMISSIONS[role] || []
+      permissions: ROLE_PERMISSIONS[role] || [],
     });
   } catch (error) {
     return res.status(500).json(safeError(error));
@@ -266,30 +292,22 @@ router.post('/claim-password', (req: Request, res: Response) => {
 });
 
 // 3.2. Passwordless User Selection Login (Active when authEnabled is false)
-router.post('/select-user', (req: Request, res: Response) => {
+router.post('/select-user', async (req: Request, res: Response) => {
   const username = normalizeUsername(req.body?.username);
   if (!username) {
     return res.status(400).json({ success: false, error: 'انتخاب نام کاربری الزامی است.' });
   }
 
   try {
-    // Check if password login is explicitly enforced in server settings
-    try {
-      const settingsPath = path.join(process.cwd(), 'bot-settings.json');
-      if (fs.existsSync(settingsPath)) {
-        const botSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-        if (botSettings?.authEnabled === true) {
-          return res.status(403).json({
-            success: false,
-            error: 'ورود با نام کاربری و رمز عبور در تنظیمات فعال شده است. لطفاً با رمز عبور وارد شوید.'
-          });
-        }
-      }
-    } catch {}
+    const settings = await getServerSettings();
+    if (settings?.authEnabled === true) {
+      return res.status(403).json({
+        success: false,
+        error: 'ورود با نام کاربری و رمز عبور در تنظیمات فعال شده است. لطفاً با رمز عبور وارد شوید.',
+      });
+    }
 
-    const usersList = readServerUsers();
-    const user = usersList.find(u => u.username.toLowerCase() === username);
-
+    const user = await findUserByUsername(username);
     if (!user) {
       return res.status(404).json({ success: false, error: 'کاربر انتخاب‌شده در سامانه یافت نشد.' });
     }
@@ -299,18 +317,18 @@ router.post('/select-user', (req: Request, res: Response) => {
       return res.status(403).json({
         success: false,
         error: 'این حساب کاربری در انتظار تأیید است.',
-        code: 'ACCOUNT_PENDING'
+        code: 'ACCOUNT_PENDING',
       });
     }
 
-    user.lastLoginAt = Date.now();
-    saveServerUsers(usersList);
+    await db.update(users).set({ lastLoginAt: Date.now() }).where(eq(users.id, user.id));
 
     const token = createToken({ userId: user.id, username: user.username, role });
+    const csrfToken = setAuthCookies(res, token);
 
     return res.json({
       success: true,
-      token,
+      csrfToken,
       user: {
         id: user.id,
         username: user.username,
@@ -318,17 +336,103 @@ router.post('/select-user', (req: Request, res: Response) => {
         role,
         roleLabel: ROLE_LABELS_FA[role] || role,
         email: user.email,
-        phone: user.phone
+        phone: user.phone,
       },
-      permissions: ROLE_PERMISSIONS[role] || []
+      permissions: ROLE_PERMISSIONS[role] || [],
     });
   } catch (error) {
     return res.status(500).json(safeError(error));
   }
 });
 
+// 3.3. Server-verified Pattern Lock Login (never sends patternLockCode to client)
+router.post('/login-pattern', async (req: Request, res: Response) => {
+  const patternCode = typeof req.body?.patternCode === 'string' ? req.body.patternCode.trim() : '';
+  if (!patternCode) {
+    return res.status(400).json({ success: false, error: 'الگوی ورود الزامی است.' });
+  }
+
+  try {
+    const settings = await getServerSettings();
+    if (!settings?.patternLockEnabled || !settings?.patternLockCode) {
+      return res.status(400).json({ success: false, error: 'ورود با الگو در تنظیمات فعال نیست.' });
+    }
+    if (String(settings.patternLockCode) !== patternCode) {
+      return res.status(401).json({ success: false, error: 'الگوی رسم‌شده صحیح نمی‌باشد.' });
+    }
+
+    const user = await findUserByUsername('management');
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'حساب مدیریت یافت نشد.' });
+    }
+
+    await db.update(users).set({ lastLoginAt: Date.now() }).where(eq(users.id, user.id));
+    const token = createToken({ userId: user.id, username: user.username, role: user.role });
+    const csrfToken = setAuthCookies(res, token);
+
+    return res.json({
+      success: true,
+      csrfToken,
+      user: {
+        id: user.id,
+        username: user.username,
+        displayName: 'management/admin (الگو)',
+        role: user.role,
+        roleLabel: ROLE_LABELS_FA[user.role] || user.role,
+      },
+      permissions: ROLE_PERMISSIONS[user.role] || [],
+    });
+  } catch (error) {
+    return res.status(500).json(safeError(error));
+  }
+});
+
+// 3.4. Server-verified Biometric Login
+router.post('/login-biometric', async (req: Request, res: Response) => {
+  try {
+    const settings = await getServerSettings();
+    if (!settings?.biometricLoginEnabled) {
+      return res.status(400).json({ success: false, error: 'ورود با اثر انگشت در تنظیمات فعال نیست.' });
+    }
+    const credentialId = typeof req.body?.credentialId === 'string' ? req.body.credentialId.trim() : '';
+    if (settings.biometricCredentialId && credentialId && settings.biometricCredentialId !== credentialId) {
+      return res.status(401).json({ success: false, error: 'اعتبارسنجی بیومتریک نامعتبر است.' });
+    }
+
+    const user = await findUserByUsername('management');
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'حساب مدیریت یافت نشد.' });
+    }
+
+    await db.update(users).set({ lastLoginAt: Date.now() }).where(eq(users.id, user.id));
+    const token = createToken({ userId: user.id, username: user.username, role: user.role });
+    const csrfToken = setAuthCookies(res, token);
+
+    return res.json({
+      success: true,
+      csrfToken,
+      user: {
+        id: user.id,
+        username: user.username,
+        displayName: 'management/admin (اثر انگشت)',
+        role: user.role,
+        roleLabel: ROLE_LABELS_FA[user.role] || user.role,
+      },
+      permissions: ROLE_PERMISSIONS[user.role] || [],
+    });
+  } catch (error) {
+    return res.status(500).json(safeError(error));
+  }
+});
+
+// 3.5 Logout (clears HttpOnly cookie)
+router.post('/logout', (_req: Request, res: Response) => {
+  clearAuthCookies(res);
+  return res.json({ success: true });
+});
+
 // 4. Register Account (New users start as 'pending')
-router.post('/register', (req: Request, res: Response) => {
+router.post('/register', async (req: Request, res: Response) => {
   const username = normalizeUsername(req.body?.username);
   const password = req.body?.password;
 
@@ -337,36 +441,40 @@ router.post('/register', (req: Request, res: Response) => {
   }
 
   try {
-    const usersList = readServerUsers();
-    if (usersList.some(u => u.username === username)) {
+    const existing = await findUserByUsername(username);
+    if (existing) {
       return res.status(409).json({ success: false, error: 'این نام کاربری قبلاً در سامانه ثبت شده است.' });
     }
 
     const salt = randomBytes(16).toString('base64');
     const now = Date.now();
-    const nextId = usersList.length > 0 ? Math.max(...usersList.map(u => u.id)) + 1 : 1;
+    const emailRaw = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : null;
+    const phoneRaw = typeof req.body?.phone === 'string' ? req.body.phone.trim() : null;
+    const q1 = typeof req.body?.q1 === 'string' ? req.body.q1.trim() : null;
+    const a1 = typeof req.body?.a1 === 'string' ? req.body.a1.trim().toLowerCase() : null;
+    const q2 = typeof req.body?.q2 === 'string' ? req.body.q2.trim() : null;
+    const a2 = typeof req.body?.a2 === 'string' ? req.body.a2.trim().toLowerCase() : null;
 
-    const newUser: StoredServerUser = {
-      id: nextId,
+    await db.insert(users).values({
       username,
+      displayName: username,
       passwordHash: hashPassword(password, salt),
       salt,
-      role: 'pending', // Starts in pending review by default
-      securityQuestion1: typeof req.body?.q1 === 'string' ? req.body.q1.trim() : undefined,
-      securityAnswer1Hash: typeof req.body?.a1 === 'string' ? hashPassword(req.body.a1.trim().toLowerCase(), salt) : undefined,
-      securityQuestion2: typeof req.body?.q2 === 'string' ? req.body.q2.trim() : undefined,
-      securityAnswer2Hash: typeof req.body?.a2 === 'string' ? hashPassword(req.body.a2.trim().toLowerCase(), salt) : undefined,
-      email: typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : undefined,
-      phone: typeof req.body?.phone === 'string' ? req.body.phone.trim() : undefined,
+      role: 'pending',
+      securityQuestion1: encryptSensitive(q1),
+      securityAnswer1Hash: a1 ? hashPassword(a1, salt) : null,
+      securityQuestion2: encryptSensitive(q2),
+      securityAnswer2Hash: a2 ? hashPassword(a2, salt) : null,
+      email: encryptSensitive(emailRaw),
+      emailHash: createBlindIndex(emailRaw),
+      phone: encryptSensitive(phoneRaw),
+      phoneHash: createBlindIndex(phoneRaw),
       createdAt: now,
-    };
-
-    usersList.push(newUser);
-    saveServerUsers(usersList);
+    });
 
     return res.status(201).json({
       success: true,
-      message: 'ثبت‌نام با موفقیت انجام شد. پس از تایید توسط مدیر سیستم می‌توانید وارد شوید.'
+      message: 'ثبت‌نام با موفقیت انجام شد. پس از تایید توسط مدیر سیستم می‌توانید وارد شوید.',
     });
   } catch (error) {
     return res.status(500).json(safeError(error));
@@ -379,23 +487,27 @@ router.get('/me', authenticateUser, (req: AuthenticatedRequest, res: Response) =
     return res.status(401).json({ success: false, authenticated: false });
   }
 
+  const existingCsrf = req.cookies?.[CSRF_COOKIE_NAME];
+  const csrfToken = verifyCsrfToken(existingCsrf) ? existingCsrf : setCsrfCookie(res, issueCsrfToken());
+
   return res.json({
     success: true,
     authenticated: true,
+    csrfToken,
     user: {
       id: req.user.id,
       username: req.user.username,
+      displayName: req.user.displayName || req.user.username,
       role: req.user.role,
       roleLabel: ROLE_LABELS_FA[req.user.role] || req.user.role,
       email: req.user.email,
       phone: req.user.phone,
     },
-    permissions: ROLE_PERMISSIONS[req.user.role] || []
+    permissions: ROLE_PERMISSIONS[req.user.role] || [],
   });
 });
 
 // 6. Server-Side Module Access Verification Endpoint
-// Used by ProtectedRoute before rendering sensitive UI modules
 router.post('/verify-access', authenticateUser, (req: AuthenticatedRequest, res: Response) => {
   const permission = req.body?.permission as PermissionKey;
   const user = req.user!;
@@ -413,7 +525,7 @@ router.post('/verify-access', authenticateUser, (req: AuthenticatedRequest, res:
       allowed: false,
       error: `دسترسی غیرمجاز: نقش شما (${roleName}) به بخش ${permission} دسترسی ندارد.`,
       role: user.role,
-      permission
+      permission,
     });
   }
 
@@ -422,44 +534,39 @@ router.post('/verify-access', authenticateUser, (req: AuthenticatedRequest, res:
     allowed: true,
     role: user.role,
     roleLabel: ROLE_LABELS_FA[user.role],
-    permission
+    permission,
   });
 });
 
-// 7. Get All Users (Admin-Only Server Protected)
-router.get('/users', authenticateUser, requireRole('admin'), (_req: AuthenticatedRequest, res: Response) => {
+// 7. Get All Users (Admin-Only Server Protected, Safe Projection)
+router.get('/users', authenticateUser, requireRole('admin'), async (_req: AuthenticatedRequest, res: Response) => {
   try {
-    const list = readServerUsers();
-    const formatted = list.map(u => ({
-      id: u.id,
-      username: u.username,
-      role: u.role,
-      roleLabel: ROLE_LABELS_FA[u.role] || u.role,
-      email: u.email,
-      phone: u.phone,
-      createdAt: u.createdAt,
-      lastLoginAt: u.lastLoginAt
-    }));
-
-    return res.json({ success: true, users: formatted });
+    const safeUsers = await getAllUsersSafe();
+    return res.json({ success: true, users: safeUsers });
   } catch (error) {
     return res.status(500).json(safeError(error));
   }
 });
 
 // 8. Update User Role (Admin-Only Server Protected)
-router.put('/users/:id/role', authenticateUser, requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
-  const targetId = parseInt(req.params.id);
-  const newRole = req.body?.role as UserRole;
+const roleUpdateSchema = z.object({
+  role: z.enum(['developer', 'admin', 'user', 'manager', 'agent', 'accountant', 'read_only', 'pending']),
+});
 
-  const validRoles: UserRole[] = ['developer', 'admin', 'user', 'manager', 'agent', 'accountant', 'read_only', 'pending'];
-  if (!validRoles.includes(newRole)) {
-    return res.status(400).json({ success: false, error: 'نقش کاربری نامعتبر است.' });
+router.put('/users/:id/role', authenticateUser, requireRole('admin'), async (req: AuthenticatedRequest, res: Response) => {
+  const targetId = Number.parseInt(req.params.id, 10);
+  if (!Number.isFinite(targetId) || targetId <= 0) {
+    return res.status(400).json({ success: false, error: 'شناسه کاربر نامعتبر است.' });
   }
 
+  const parsed = roleUpdateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, error: 'نقش کاربری نامعتبر است.' });
+  }
+  const newRole: UserRole = parsed.data.role;
+
   try {
-    const usersList = readServerUsers();
-    const targetUser = usersList.find(u => u.id === targetId);
+    const targetUser = await findUserById(targetId);
     if (!targetUser) {
       return res.status(404).json({ success: false, error: 'کاربر مورد نظر یافت نشد.' });
     }
@@ -467,21 +574,18 @@ router.put('/users/:id/role', authenticateUser, requireRole('admin'), (req: Auth
     if ((newRole === 'developer' || targetUser.role === 'developer') && req.user?.role !== 'developer') {
       return res.status(403).json({
         success: false,
-        error: 'تغییر یا اعطای نقش توسعه‌دهنده (developer) فقط توسط کاربر توسعه‌دهنده مجاز است.'
+        error: 'تغییر یا اعطای نقش توسعه‌دهنده (developer) فقط توسط کاربر توسعه‌دهنده مجاز است.',
       });
     }
 
-    // Prevent demoting the last admin
     if (newRole !== 'admin' && targetUser.role === 'admin') {
-      const adminCount = usersList.filter(u => u.role === 'admin').length;
-      if (adminCount <= 1) {
+      const admins = await db.select({ id: users.id }).from(users).where(eq(users.role, 'admin'));
+      if (admins.length <= 1) {
         return res.status(400).json({ success: false, error: 'حداقل یک مدیر ارشد باید در سامانه باقی بماند.' });
       }
     }
 
-    targetUser.role = newRole;
-    saveServerUsers(usersList);
-
+    await db.update(users).set({ role: newRole }).where(eq(users.id, targetId));
     return res.json({ success: true, message: 'نقش کاربری با موفقیت به روزرسانی شد.' });
   } catch (error) {
     return res.status(500).json(safeError(error));
@@ -489,16 +593,16 @@ router.put('/users/:id/role', authenticateUser, requireRole('admin'), (req: Auth
 });
 
 // 8.1. Create User by Admin (Admin-Only Server Protected)
-router.post('/create-user', authenticateUser, requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
+router.post('/create-user', authenticateUser, requireRole('admin'), async (req: AuthenticatedRequest, res: Response) => {
   const username = normalizeUsername(req.body?.username);
   const password = req.body?.password;
   const role = (req.body?.role || 'agent') as UserRole;
-  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : undefined;
-  const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : undefined;
-  const q1 = typeof req.body?.q1 === 'string' ? req.body.q1.trim() : undefined;
-  const a1 = typeof req.body?.a1 === 'string' ? req.body.a1.trim() : undefined;
-  const q2 = typeof req.body?.q2 === 'string' ? req.body.q2.trim() : undefined;
-  const a2 = typeof req.body?.a2 === 'string' ? req.body.a2.trim() : undefined;
+  const emailRaw = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : null;
+  const phoneRaw = typeof req.body?.phone === 'string' ? req.body.phone.trim() : null;
+  const q1 = typeof req.body?.q1 === 'string' ? req.body.q1.trim() : null;
+  const a1 = typeof req.body?.a1 === 'string' ? req.body.a1.trim() : null;
+  const q2 = typeof req.body?.q2 === 'string' ? req.body.q2.trim() : null;
+  const a2 = typeof req.body?.a2 === 'string' ? req.body.a2.trim() : null;
 
   if (!validUsername(username)) {
     return res.status(400).json({ success: false, error: 'نام کاربری باید ۳ الی ۴۰ کاراکتر لاتین و عدد باشد.' });
@@ -512,48 +616,52 @@ router.post('/create-user', authenticateUser, requireRole('admin'), (req: Authen
     return res.status(400).json({ success: false, error: 'نقش کاربری نامعتبر است.' });
   }
   if (role === 'developer' && req.user?.role !== 'developer') {
-    return res.status(403).json({ success: false, error: 'ایجاد کاربر با نقش توسعه‌دهنده فقط توسط کاربر development مجاز است.' });
+    return res.status(403).json({
+      success: false,
+      error: 'ایجاد کاربر با نقش توسعه‌دهنده فقط توسط کاربر development مجاز است.',
+    });
   }
 
   try {
-    const usersList = readServerUsers();
-    if (usersList.some(u => u.username === username)) {
+    const existing = await findUserByUsername(username);
+    if (existing) {
       return res.status(409).json({ success: false, error: 'این نام کاربری قبلاً در سامانه ثبت شده است.' });
     }
 
     const salt = randomBytes(16).toString('base64');
     const now = Date.now();
-    const nextId = usersList.length > 0 ? Math.max(...usersList.map(u => u.id)) + 1 : 1;
+    const inserted = await db
+      .insert(users)
+      .values({
+        username,
+        displayName: username,
+        passwordHash: hashPassword(password, salt),
+        salt,
+        role,
+        email: encryptSensitive(emailRaw),
+        emailHash: createBlindIndex(emailRaw),
+        phone: encryptSensitive(phoneRaw),
+        phoneHash: createBlindIndex(phoneRaw),
+        securityQuestion1: encryptSensitive(q1),
+        securityAnswer1Hash: a1 ? hashPassword(a1.toLowerCase(), salt) : null,
+        securityQuestion2: encryptSensitive(q2),
+        securityAnswer2Hash: a2 ? hashPassword(a2.toLowerCase(), salt) : null,
+        createdAt: now,
+      })
+      .returning({ id: users.id, username: users.username, role: users.role });
 
-    const newUser: StoredServerUser = {
-      id: nextId,
-      username,
-      passwordHash: hashPassword(password, salt),
-      salt,
-      role,
-      email,
-      phone,
-      securityQuestion1: q1,
-      securityAnswer1Hash: a1 ? hashPassword(a1.toLowerCase(), salt) : undefined,
-      securityQuestion2: q2,
-      securityAnswer2Hash: a2 ? hashPassword(a2.toLowerCase(), salt) : undefined,
-      createdAt: now,
-    };
-
-    usersList.push(newUser);
-    saveServerUsers(usersList);
-
+    const created = inserted[0];
     return res.status(201).json({
       success: true,
       message: 'کاربر با موفقیت در سرور ایجاد شد.',
       user: {
-        id: newUser.id,
-        username: newUser.username,
-        role: newUser.role,
-        roleLabel: ROLE_LABELS_FA[newUser.role] || newUser.role,
-        email: newUser.email,
-        phone: newUser.phone
-      }
+        id: created.id,
+        username: created.username,
+        role: created.role,
+        roleLabel: ROLE_LABELS_FA[role] || role,
+        email: emailRaw,
+        phone: phoneRaw,
+      },
     });
   } catch (error) {
     return res.status(500).json(safeError(error));
@@ -561,21 +669,20 @@ router.post('/create-user', authenticateUser, requireRole('admin'), (req: Authen
 });
 
 // 9. Password Recovery Support
-router.get('/security-questions/:username', (req: Request, res: Response) => {
+router.get('/security-questions/:username', async (req: Request, res: Response) => {
   const username = normalizeUsername(req.params.username);
   try {
-    const usersList = readServerUsers();
-    const user = usersList.find(u => u.username === username);
+    const user = await findUserByUsername(username);
     if (!user?.securityQuestion1 || !user?.securityQuestion2) {
       return res.status(404).json({ success: false, error: 'اطلاعات امنیتی برای این حساب کاربری یافت نشد.' });
     }
     return res.json({ success: true, q1: user.securityQuestion1, q2: user.securityQuestion2 });
-  } catch (error) { 
-    return res.status(500).json(safeError(error)); 
+  } catch (error) {
+    return res.status(500).json(safeError(error));
   }
 });
 
-router.post('/recover-password', (req: Request, res: Response) => {
+router.post('/recover-password', async (req: Request, res: Response) => {
   const username = normalizeUsername(req.body?.username);
   const a1 = typeof req.body?.a1 === 'string' ? req.body.a1.trim().toLowerCase() : '';
   const a2 = typeof req.body?.a2 === 'string' ? req.body.a2.trim().toLowerCase() : '';
@@ -586,37 +693,41 @@ router.post('/recover-password', (req: Request, res: Response) => {
   }
 
   try {
-    const usersList = readServerUsers();
-    const user = usersList.find(u => u.username === username);
+    const user = await findUserByUsername(username);
     if (!user?.salt || !user.securityAnswer1Hash || !user.securityAnswer2Hash) {
       return res.status(400).json({ success: false, error: 'اطلاعات بازیابی امنیتی برای این حساب تکمیل نشده است.' });
     }
 
-    if (!verifyPassword(a1, user.salt, user.securityAnswer1Hash) || !verifyPassword(a2, user.salt, user.securityAnswer2Hash)) {
+    if (
+      !verifyPassword(a1, user.salt, user.securityAnswer1Hash) ||
+      !verifyPassword(a2, user.salt, user.securityAnswer2Hash)
+    ) {
       return res.status(400).json({ success: false, error: 'پاسخ سؤالات امنیتی نادرست است.' });
     }
 
     const newSalt = randomBytes(16).toString('base64');
-    user.salt = newSalt;
-    user.passwordHash = hashPassword(newPassword, newSalt);
-    saveServerUsers(usersList);
+    await db
+      .update(users)
+      .set({ salt: newSalt, passwordHash: hashPassword(newPassword, newSalt) })
+      .where(eq(users.id, user.id));
 
     return res.json({ success: true, message: 'رمز عبور با موفقیت تغییر یافت.' });
-  } catch (error) { 
-    return res.status(500).json(safeError(error)); 
+  } catch (error) {
+    return res.status(500).json(safeError(error));
   }
 });
 
-router.post('/recover-username', (req: Request, res: Response) => {
+router.post('/recover-username', async (req: Request, res: Response) => {
   const value = typeof req.body?.emailOrPhone === 'string' ? req.body.emailOrPhone.trim().toLowerCase() : '';
   if (!value) return res.status(400).json({ success: false, error: 'ایمیل یا شماره تلفن الزامی است.' });
+
   try {
-    const usersList = readServerUsers();
-    const matches = usersList.filter(u => u.email?.toLowerCase() === value || u.phone === value).map(u => u.username);
+    const matched = await findUsersByEmailOrPhone(value);
+    const matches = matched.map((u) => u.username);
     if (!matches.length) return res.status(404).json({ success: false, error: 'حسابی با این مشخصات یافت نشد.' });
     return res.json({ success: true, usernames: matches });
-  } catch (error) { 
-    return res.status(500).json(safeError(error)); 
+  } catch (error) {
+    return res.status(500).json(safeError(error));
   }
 });
 
@@ -629,125 +740,89 @@ interface BotRecoveryRecord {
 }
 const botRecoveryCodes = new Map<string, BotRecoveryRecord>();
 
-// 10. Bot Recovery: Send 5-digit OTP Code via Telegram, Bale, Rubika or SMS
+// 10. Bot Recovery: Send 5-digit OTP Code
 router.post('/bot-recovery/send-code', async (req: Request, res: Response) => {
   try {
     const rawIdentifier = req.body?.identifier;
-    const platform = (req.body?.platform || 'all').toLowerCase(); // 'bale' | 'telegram' | 'rubika' | 'all'
+    const platform = String(req.body?.platform || 'all').toLowerCase();
 
     if (!rawIdentifier || typeof rawIdentifier !== 'string' || !rawIdentifier.trim()) {
       return res.status(400).json({ success: false, error: 'نام کاربری یا شماره موبایل الزامی است.' });
     }
 
     const cleanIdentifier = rawIdentifier.trim().toLowerCase();
-    const usersList = readServerUsers();
-    const user = usersList.find(u => 
-      u.username.toLowerCase() === cleanIdentifier || 
-      (u.phone && u.phone.replace(/[^0-9]/g, '') === cleanIdentifier.replace(/[^0-9]/g, '')) ||
-      (u.email && u.email.toLowerCase() === cleanIdentifier)
-    );
+    let user = await findUserByUsername(cleanIdentifier);
+    if (!user) {
+      const matched = await findUsersByEmailOrPhone(cleanIdentifier);
+      user = matched[0] || null;
+    }
 
     if (!user) {
       return res.status(404).json({ success: false, error: 'کاربری با این مشخصات در سامانه یافت نشد.' });
     }
 
-    // Generate random 5-digit OTP code
-    const code = Math.floor(10000 + Math.random() * 90000).toString();
+    const code = String(randomInt(10000, 100000));
     const recordKey = user.username.toLowerCase();
     botRecoveryCodes.set(recordKey, {
       code,
       username: user.username,
-      phone: user.phone,
-      expiresAt: Date.now() + 5 * 60 * 1000 // 5 minutes validity
+      phone: user.phone || undefined,
+      expiresAt: Date.now() + 5 * 60 * 1000,
     });
 
-    // Load bot settings if available
-    let botSettings: any = null;
-    try {
-      const settingsPath = path.join(process.cwd(), 'bot-settings.json');
-      if (fs.existsSync(settingsPath)) {
-        botSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-      }
-    } catch (e) {
-      // ignore
-    }
-
+    const botSettings = await getServerSettings();
     const agencyName = botSettings?.agencyName || 'مشاورین املاک';
-    const recoveryMessage = `🔐 سامانه املاک «${agencyName}»\n` +
+    const recoveryMessage =
+      `🔐 سامانه املاک «${agencyName}»\n` +
       `کد بازیابی حساب کاربری شما:\n\n` +
       `🔢 کد تایید: ${code}\n\n` +
       `نام کاربری: ${user.username}\n` +
       `این کد تا ۵ دقیقه دیگر معتبر است. در صورتی که این درخواست از طرف شما نبوده، این پیام را نادیده بگیرید.`;
 
-    let sentPlatforms: string[] = [];
+    const sentPlatforms: string[] = [];
+    const targetPhone = user.phone || '';
 
-    // Attempt to dispatch via bot if user has phone / chat configured
-    if (botSettings) {
-      const axios = (await import('axios')).default;
-      const targetPhone = user.phone || '';
-
-      // Send to Bale
-      if ((platform === 'bale' || platform === 'all') && botSettings.baleToken) {
-        try {
-          const cleanTok = botSettings.baleToken.replace(/^bot/, '').trim();
-          const targetChat = botSettings.adminBaleId || targetPhone;
-          if (targetChat) {
-            await axios.post(`https://tapi.bale.ai/bot${cleanTok}/sendMessage`, {
-              chat_id: targetChat,
-              text: recoveryMessage
-            }, { timeout: 6000 });
-            sentPlatforms.push('بله (Bale)');
-          }
-        } catch (e: any) {
-          console.warn('Bale recovery send note:', e.message);
+    if ((platform === 'bale' || platform === 'all') && botSettings.baleToken) {
+      try {
+        const cleanTok = String(botSettings.baleToken).replace(/^bot/, '').trim();
+        const targetChat = botSettings.adminBaleId || targetPhone;
+        if (targetChat) {
+          await axios.post(`https://tapi.bale.ai/bot${cleanTok}/sendMessage`, { chat_id: targetChat, text: recoveryMessage }, { timeout: 6000 });
+          sentPlatforms.push('بله (Bale)');
         }
-      }
-
-      // Send to Telegram
-      if ((platform === 'telegram' || platform === 'all') && botSettings.telegramToken) {
-        try {
-          const cleanTok = botSettings.telegramToken.replace(/^bot/, '').trim();
-          const targetChat = botSettings.adminTelegramId || targetPhone;
-          if (targetChat) {
-            await axios.post(`https://api.telegram.org/bot${cleanTok}/sendMessage`, {
-              chat_id: targetChat,
-              text: recoveryMessage
-            }, { timeout: 6000 });
-            sentPlatforms.push('تلگرام (Telegram)');
-          }
-        } catch (e: any) {
-          console.warn('Telegram recovery send note:', e.message);
-        }
-      }
-
-      // Send to Rubika
-      if ((platform === 'rubika' || platform === 'all') && botSettings.rubikaToken) {
-        try {
-          const cleanTok = botSettings.rubikaToken.trim();
-          const targetChat = botSettings.adminRubikaId || targetPhone;
-          if (targetChat) {
-            await axios.post(`https://botapi.rubika.ir/v3/${cleanTok}/sendMessage`, {
-              chat_id: targetChat,
-              text: recoveryMessage
-            }, { timeout: 6000 });
-            sentPlatforms.push('روبیکا (Rubika)');
-          }
-        } catch (e: any) {
-          console.warn('Rubika recovery send note:', e.message);
-        }
-      }
+      } catch {}
     }
 
-    const platformNotice = sentPlatforms.length > 0 
-      ? `ارسال شد به: ${sentPlatforms.join('، ')}` 
-      : 'کد تایید ۵ رقمی ایجاد شد.';
+    if ((platform === 'telegram' || platform === 'all') && botSettings.telegramToken) {
+      try {
+        const cleanTok = String(botSettings.telegramToken).replace(/^bot/, '').trim();
+        const targetChat = botSettings.adminTelegramId || targetPhone;
+        if (targetChat) {
+          await axios.post(`https://api.telegram.org/bot${cleanTok}/sendMessage`, { chat_id: targetChat, text: recoveryMessage }, { timeout: 6000 });
+          sentPlatforms.push('تلگرام (Telegram)');
+        }
+      } catch {}
+    }
+
+    if ((platform === 'rubika' || platform === 'all') && botSettings.rubikaToken) {
+      try {
+        const cleanTok = String(botSettings.rubikaToken).trim();
+        const targetChat = botSettings.adminRubikaId || targetPhone;
+        if (targetChat) {
+          await axios.post(`https://botapi.rubika.ir/v3/${cleanTok}/sendMessage`, { chat_id: targetChat, text: recoveryMessage }, { timeout: 6000 });
+          sentPlatforms.push('روبیکا (Rubika)');
+        }
+      } catch {}
+    }
+
+    const platformNotice = sentPlatforms.length > 0 ? `ارسال شد به: ${sentPlatforms.join('، ')}` : 'کد تایید ۵ رقمی ایجاد شد.';
 
     return res.json({
       success: true,
       message: `کد بازیابی ارسال گردید (${platformNotice})`,
       username: user.username,
       phone: user.phone ? user.phone.replace(/(\d{4})\d{4}(\d{3})/, '$1****$2') : undefined,
-      testCode: code // Accessible for easy preview & testing
+      ...(process.env.NODE_ENV !== 'production' ? { testCode: code } : {}),
     });
   } catch (error) {
     return res.status(500).json(safeError(error));
@@ -755,7 +830,7 @@ router.post('/bot-recovery/send-code', async (req: Request, res: Response) => {
 });
 
 // 11. Bot Recovery: Verify OTP Code and Reset Password
-router.post('/bot-recovery/verify-and-reset', (req: Request, res: Response) => {
+router.post('/bot-recovery/verify-and-reset', async (req: Request, res: Response) => {
   try {
     const rawUsername = normalizeUsername(req.body?.username);
     const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
@@ -767,117 +842,98 @@ router.post('/bot-recovery/verify-and-reset', (req: Request, res: Response) => {
 
     const recordKey = rawUsername.toLowerCase();
     const record = botRecoveryCodes.get(recordKey);
-
     if (!record) {
-      return res.status(400).json({ success: false, error: 'کد بازیابی یافت نشد یا منقضی شده است. لطفاً مجدداً درخواست دهید.' });
+      return res.status(400).json({ success: false, error: 'کد بازیابی یافت نشد یا منقضی شده است.' });
     }
-
     if (Date.now() > record.expiresAt) {
       botRecoveryCodes.delete(recordKey);
-      return res.status(400).json({ success: false, error: 'کد تایید منقضی شده است. اعتبار هر کد ۵ دقیقه می‌باشد.' });
+      return res.status(400).json({ success: false, error: 'کد تایید منقضی شده است.' });
     }
-
     if (record.code !== code) {
       return res.status(400).json({ success: false, error: 'کد تایید وارد شده نادرست است.' });
     }
 
-    const usersList = readServerUsers();
-    const user = usersList.find(u => u.username.toLowerCase() === rawUsername);
+    const user = await findUserByUsername(rawUsername);
     if (!user) {
       return res.status(404).json({ success: false, error: 'کاربر یافت نشد.' });
     }
 
-    // If new password is provided, reset it
     if (newPassword) {
       if (!validPassword(newPassword)) {
         return res.status(400).json({ success: false, error: 'رمز عبور جدید باید حداقل ۸ کاراکتر و شامل حروف و ارقام باشد.' });
       }
-
       const newSalt = randomBytes(16).toString('base64');
-      user.salt = newSalt;
-      user.passwordHash = hashPassword(newPassword, newSalt);
-      saveServerUsers(usersList);
+      await db
+        .update(users)
+        .set({ salt: newSalt, passwordHash: hashPassword(newPassword, newSalt) })
+        .where(eq(users.id, user.id));
     }
 
-    // Clear used code
     botRecoveryCodes.delete(recordKey);
 
-    // Issue authentication token for immediate seamless login
-    const token = createToken({
-      userId: user.id,
-      username: user.username,
-      role: user.role
-    });
+    const token = createToken({ userId: user.id, username: user.username, role: user.role });
+    const csrfToken = setAuthCookies(res, token);
 
     return res.json({
       success: true,
+      csrfToken,
       message: 'هویت شما تایید و رمز عبور با موفقیت به‌روزرسانی شد.',
-      token,
       user: {
         id: user.id,
         username: user.username,
         role: user.role,
         roleLabel: ROLE_LABELS_FA[user.role] || user.role,
         email: user.email,
-        phone: user.phone
-      }
+        phone: user.phone,
+      },
     });
   } catch (error) {
     return res.status(500).json(safeError(error));
   }
 });
 
-// 12. Bot Username Recovery: Send Username(s) via Messenger Bots
+// 12. Bot Username Recovery
 router.post('/bot-recovery/send-username', async (req: Request, res: Response) => {
   try {
     const rawValue = req.body?.phoneOrEmail;
-    const platform = (req.body?.platform || 'all').toLowerCase();
+    const platform = String(req.body?.platform || 'all').toLowerCase();
 
     if (!rawValue || typeof rawValue !== 'string' || !rawValue.trim()) {
       return res.status(400).json({ success: false, error: 'شماره موبایل یا ایمیل الزامی است.' });
     }
 
     const cleanValue = rawValue.trim().toLowerCase();
-    const usersList = readServerUsers();
-    const matches = usersList.filter(u => 
-      (u.phone && u.phone.replace(/[^0-9]/g, '') === cleanValue.replace(/[^0-9]/g, '')) ||
-      (u.email && u.email.toLowerCase() === cleanValue)
-    ).map(u => u.username);
+    const matched = await findUsersByEmailOrPhone(cleanValue);
+    const matches = matched.map((u) => u.username);
 
     if (matches.length === 0) {
       return res.status(404).json({ success: false, error: 'هیچ حساب کاربری با این شماره موبایل یا ایمیل یافت نشد.' });
     }
 
-    // Try sending notification via bot
     try {
-      const settingsPath = path.join(process.cwd(), 'bot-settings.json');
-      if (fs.existsSync(settingsPath)) {
-        const botSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-        const axios = (await import('axios')).default;
-        const msgText = `🏢 سامانه مشاورین املاک\n` +
-          `درخواست بازیابی نام کاربری برای مشخصات شما دریافت شد.\n` +
-          `نام‌های کاربری ثبت شده:\n` +
-          matches.map(m => `🔹 ${m}`).join('\n');
+      const botSettings = await getServerSettings();
+      const msgText =
+        `🏢 سامانه مشاورین املاک\n` +
+        `درخواست بازیابی نام کاربری برای مشخصات شما دریافت شد.\n` +
+        `نام‌های کاربری ثبت شده:\n` +
+        matches.map((m) => `🔹 ${m}`).join('\n');
 
-        if ((platform === 'bale' || platform === 'all') && botSettings.baleToken) {
-          const cleanTok = botSettings.baleToken.replace(/^bot/, '').trim();
-          const target = botSettings.adminBaleId || cleanValue;
-          await axios.post(`https://tapi.bale.ai/bot${cleanTok}/sendMessage`, { chat_id: target, text: msgText }, { timeout: 5000 }).catch(() => {});
-        }
-        if ((platform === 'telegram' || platform === 'all') && botSettings.telegramToken) {
-          const cleanTok = botSettings.telegramToken.replace(/^bot/, '').trim();
-          const target = botSettings.adminTelegramId || cleanValue;
-          await axios.post(`https://api.telegram.org/bot${cleanTok}/sendMessage`, { chat_id: target, text: msgText }, { timeout: 5000 }).catch(() => {});
-        }
+      if ((platform === 'bale' || platform === 'all') && botSettings.baleToken) {
+        const cleanTok = String(botSettings.baleToken).replace(/^bot/, '').trim();
+        const target = botSettings.adminBaleId || cleanValue;
+        await axios.post(`https://tapi.bale.ai/bot${cleanTok}/sendMessage`, { chat_id: target, text: msgText }, { timeout: 5000 }).catch(() => {});
       }
-    } catch (e) {
-      // ignore
-    }
+      if ((platform === 'telegram' || platform === 'all') && botSettings.telegramToken) {
+        const cleanTok = String(botSettings.telegramToken).replace(/^bot/, '').trim();
+        const target = botSettings.adminTelegramId || cleanValue;
+        await axios.post(`https://api.telegram.org/bot${cleanTok}/sendMessage`, { chat_id: target, text: msgText }, { timeout: 5000 }).catch(() => {});
+      }
+    } catch {}
 
     return res.json({
       success: true,
       usernames: matches,
-      message: 'نام کاربری شما با موفقیت شناسایی شد.'
+      message: 'نام کاربری شما با موفقیت شناسایی شد.',
     });
   } catch (error) {
     return res.status(500).json(safeError(error));

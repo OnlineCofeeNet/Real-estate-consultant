@@ -1,9 +1,26 @@
 import type { Request, Response, NextFunction } from 'express';
 import { createHmac, randomBytes, pbkdf2Sync, timingSafeEqual } from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
+import { eq } from 'drizzle-orm';
+import { db } from '../db/index.ts';
+import { users } from '../db/schema.ts';
+import {
+  getAuthSecret,
+  encryptSensitive,
+  decryptSensitive,
+  createBlindIndex,
+  signServerData,
+  verifyServerData,
+} from './crypto.ts';
 
-export type UserRole = 'developer' | 'admin' | 'user' | 'manager' | 'agent' | 'accountant' | 'read_only' | 'pending';
+export type UserRole =
+  | 'developer'
+  | 'admin'
+  | 'user'
+  | 'manager'
+  | 'agent'
+  | 'accountant'
+  | 'read_only'
+  | 'pending';
 
 export type PermissionKey =
   | 'developer'
@@ -19,22 +36,23 @@ export type PermissionKey =
   | 'correspondence'
   | 'dashboard';
 
-export interface StoredServerUser {
+export interface ServerUserRecord {
   id: number;
+  uid?: string | null;
   username: string;
-  passwordHash: string;
-  salt: string;
+  passwordHash: string | null;
+  salt: string | null;
   role: UserRole;
-  displayName?: string;
-  description?: string;
-  email?: string;
-  phone?: string;
-  securityQuestion1?: string;
-  securityAnswer1Hash?: string;
-  securityQuestion2?: string;
-  securityAnswer2Hash?: string;
-  createdAt: number;
-  lastLoginAt?: number;
+  displayName?: string | null;
+  description?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  securityQuestion1?: string | null;
+  securityAnswer1Hash?: string | null;
+  securityQuestion2?: string | null;
+  securityAnswer2Hash?: string | null;
+  createdAt: number | null;
+  lastLoginAt?: number | null;
 }
 
 export interface TokenPayload {
@@ -49,29 +67,20 @@ export interface AuthenticatedRequest extends Request {
   user?: {
     id: number;
     username: string;
+    displayName?: string | null;
     role: UserRole;
     email?: string | null;
     phone?: string | null;
   };
 }
 
-const AUTH_SECRET = process.env.AUTH_SECRET || randomBytes(32).toString('hex');
-const TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+export const AUTH_COOKIE_NAME = 'amlak_auth';
+export const CSRF_COOKIE_NAME = 'amlak_csrf';
+
+const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 const PBKDF2_ITERATIONS = 310_000;
-const USERS_STORE_FILE = path.join(process.cwd(), 'users-store.json');
 
-export function signServerData(data: string): string {
-  return createHmac('sha256', AUTH_SECRET).update(data).digest('base64url');
-}
-
-export function verifyServerData(data: string, signature: string): boolean {
-  if (!signature || typeof signature !== 'string') return false;
-  const expected = signServerData(data);
-  const a = Buffer.from(signature, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
-}
+export { signServerData, verifyServerData };
 
 export const ROLE_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
   developer: [
@@ -86,7 +95,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
     'properties',
     'customers',
     'correspondence',
-    'dashboard'
+    'dashboard',
   ],
   admin: [
     'settings',
@@ -99,45 +108,14 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
     'properties',
     'customers',
     'correspondence',
-    'dashboard'
+    'dashboard',
   ],
-  user: [
-    'contracts',
-    'properties',
-    'customers',
-    'correspondence',
-    'dashboard'
-  ],
-  manager: [
-    'finance',
-    'reports',
-    'contracts',
-    'properties',
-    'customers',
-    'correspondence',
-    'dashboard'
-  ],
-  accountant: [
-    'finance',
-    'reports',
-    'contracts',
-    'customers',
-    'dashboard'
-  ],
-  agent: [
-    'contracts',
-    'properties',
-    'customers',
-    'correspondence',
-    'dashboard'
-  ],
-  read_only: [
-    'contracts',
-    'properties',
-    'customers',
-    'dashboard'
-  ],
-  pending: []
+  user: ['contracts', 'properties', 'customers', 'correspondence', 'dashboard'],
+  manager: ['finance', 'reports', 'contracts', 'properties', 'customers', 'correspondence', 'dashboard'],
+  accountant: ['finance', 'reports', 'contracts', 'customers', 'dashboard'],
+  agent: ['contracts', 'properties', 'customers', 'correspondence', 'dashboard'],
+  read_only: ['contracts', 'properties', 'customers', 'dashboard'],
+  pending: [],
 };
 
 export const ROLE_LABELS_FA: Record<UserRole, string> = {
@@ -148,115 +126,194 @@ export const ROLE_LABELS_FA: Record<UserRole, string> = {
   accountant: 'حسابدار',
   agent: 'مشاور املاک',
   read_only: 'فقط مشاهده',
-  pending: 'در انتظار تأیید مدیر'
+  pending: 'در انتظار تأیید مدیر',
 };
 
-function ensureCoreUsers(existing: StoredServerUser[]): { users: StoredServerUser[]; changed: boolean } {
-  const list = [...existing];
-  let changed = false;
-  let nextId = list.length > 0 ? Math.max(...list.map(u => u.id || 0)) + 1 : 1;
-  const now = Date.now();
+function mapUserRow(row: typeof users.$inferSelect): ServerUserRecord {
+  return {
+    id: row.id,
+    uid: row.uid,
+    username: row.username,
+    displayName: row.displayName,
+    description: row.description,
+    passwordHash: row.passwordHash,
+    salt: row.salt,
+    role: (row.role as UserRole) || 'pending',
+    email: decryptSensitive(row.email),
+    phone: decryptSensitive(row.phone),
+    securityQuestion1: decryptSensitive(row.securityQuestion1),
+    securityAnswer1Hash: row.securityAnswer1Hash,
+    securityQuestion2: decryptSensitive(row.securityQuestion2),
+    securityAnswer2Hash: row.securityAnswer2Hash,
+    createdAt: row.createdAt,
+    lastLoginAt: row.lastLoginAt,
+  };
+}
 
-  const coreSeeds: Array<{
-    username: string;
-    role: UserRole;
-    envPass?: string;
-    displayName: string;
-    description: string;
-    email: string;
-    phone: string;
-  }> = [
-    {
-      username: 'development',
-      role: 'developer',
-      envPass: process.env.DEV_INITIAL_PASSWORD,
-      displayName: 'development',
-      description: 'دسترسی کامل سیستم + تعریف کلید API هوش مصنوعی، عیب‌یابی کد و تغییرات نرم‌افزار',
-      email: 'dev@amlak.ir',
-      phone: '09120000001'
-    },
-    {
-      username: 'management',
-      role: 'admin',
-      displayName: 'management/admin',
-      envPass: process.env.ADMIN_INITIAL_PASSWORD,
-      description: 'مدیریت آژانس، گزارش‌ها، مالی و حسابداری، تنظیمات، کاربران، فایل‌ها و قراردادها',
-      email: 'management@amlak.ir',
-      phone: '09120000002'
-    },
-    {
-      username: 'user',
-      role: 'user',
-      envPass: process.env.USER_INITIAL_PASSWORD,
-      displayName: 'user',
-      description: 'دسترسی عملیاتی به داشبورد، املاک و فایل‌ها، تابلو، مشتریان، قراردادها و مکاتبات',
-      email: 'user@amlak.ir',
-      phone: '09120000003'
-    }
-  ];
+let coreSeedPromise: Promise<void> | null = null;
+let coreSeedComplete = false;
 
-  for (const seed of coreSeeds) {
-    const found = list.find(u => u.username.toLowerCase() === seed.username);
-    if (!found) {
+export async function ensureCoreUsersInDb(): Promise<void> {
+  if (coreSeedComplete) return;
+  if (coreSeedPromise) return coreSeedPromise;
+
+  coreSeedPromise = (async () => {
+    const now = Date.now();
+    const coreSeeds: Array<{
+      username: string;
+      role: UserRole;
+      envPass?: string;
+      displayName: string;
+      description: string;
+      email: string;
+      phone: string;
+    }> = [
+      {
+        username: 'development',
+        role: 'developer',
+        envPass: process.env.DEV_INITIAL_PASSWORD,
+        displayName: 'development',
+        description: 'دسترسی کامل سیستم + تعریف کلید API هوش مصنوعی، عیب‌یابی کد و تغییرات نرم‌افزار',
+        email: 'dev@amlak.ir',
+        phone: '09120000001',
+      },
+      {
+        username: 'management',
+        role: 'admin',
+        displayName: 'management/admin',
+        envPass: process.env.ADMIN_INITIAL_PASSWORD,
+        description: 'مدیریت آژانس، گزارش‌ها، مالی و حسابداری، تنظیمات، کاربران، فایل‌ها و قراردادها',
+        email: 'management@amlak.ir',
+        phone: '09120000002',
+      },
+      {
+        username: 'user',
+        role: 'user',
+        envPass: process.env.USER_INITIAL_PASSWORD,
+        displayName: 'user',
+        description: 'دسترسی عملیاتی به داشبورد، املاک و فایل‌ها، تابلو، مشتریان، قراردادها و مکاتبات',
+        email: 'user@amlak.ir',
+        phone: '09120000003',
+      },
+    ];
+
+    for (const seed of coreSeeds) {
       const salt = randomBytes(16).toString('base64');
       const initialPassword = (seed.envPass || '').trim();
-      list.push({
-        id: nextId++,
-        username: seed.username,
-        passwordHash: initialPassword ? hashPassword(initialPassword, salt) : '',
-        salt: initialPassword ? salt : '',
-        role: seed.role,
-        displayName: seed.displayName,
-        description: seed.description,
-        email: seed.email,
-        phone: seed.phone,
-        securityQuestion1: 'شهر تولد شما چیست؟',
-        securityAnswer1Hash: hashPassword('تهران', salt),
-        securityQuestion2: 'نام اولین مشاور املاک شما چیست؟',
-        securityAnswer2Hash: hashPassword('فراز', salt),
-        createdAt: now
-      });
-      changed = true;
-    } else {
-      if (!found.displayName || !found.description) {
-        found.displayName = seed.displayName;
-        found.description = seed.description;
-        changed = true;
-      }
+      await db
+        .insert(users)
+        .values({
+          username: seed.username,
+          displayName: seed.displayName,
+          description: seed.description,
+          passwordHash: initialPassword ? hashPassword(initialPassword, salt) : '',
+          salt: initialPassword ? salt : '',
+          role: seed.role,
+          email: encryptSensitive(seed.email),
+          emailHash: createBlindIndex(seed.email),
+          phone: encryptSensitive(seed.phone),
+          phoneHash: createBlindIndex(seed.phone),
+          securityQuestion1: encryptSensitive('شهر تولد شما چیست؟'),
+          securityAnswer1Hash: hashPassword('تهران', salt),
+          securityQuestion2: encryptSensitive('نام اولین مشاور املاک شما چیست؟'),
+          securityAnswer2Hash: hashPassword('فراز', salt),
+          createdAt: now,
+        })
+        .onConflictDoNothing({ target: users.username });
     }
-  }
+    coreSeedComplete = true;
+  })().finally(() => {
+    coreSeedPromise = null;
+  });
 
-  return { users: list, changed };
+  return coreSeedPromise;
 }
 
-// Users File Store operations (Server-side persistent storage)
-export function readServerUsers(): StoredServerUser[] {
-  let list: StoredServerUser[] = [];
-  try {
-    if (fs.existsSync(USERS_STORE_FILE)) {
-      const data = fs.readFileSync(USERS_STORE_FILE, 'utf8');
-      const parsed = JSON.parse(data) as StoredServerUser[];
-      if (Array.isArray(parsed)) {
-        list = parsed;
-      }
-    }
-  } catch (e) {
-    console.warn('Could not read users-store.json:', e);
-  }
+export async function getAllUsersSafe(): Promise<
+  Array<{
+    id: number;
+    uid: string | null;
+    username: string;
+    displayName: string | null;
+    description: string | null;
+    role: UserRole;
+    roleLabel: string;
+    email: string | null;
+    phone: string | null;
+    needsPasswordSetup: boolean;
+    createdAt: number | null;
+    lastLoginAt: number | null;
+  }>
+> {
+  await ensureCoreUsersInDb();
+  const rows = await db
+    .select({
+      id: users.id,
+      uid: users.uid,
+      username: users.username,
+      displayName: users.displayName,
+      description: users.description,
+      role: users.role,
+      email: users.email,
+      phone: users.phone,
+      passwordHash: users.passwordHash,
+      createdAt: users.createdAt,
+      lastLoginAt: users.lastLoginAt,
+    })
+    .from(users);
 
-  const { users, changed } = ensureCoreUsers(list);
-  if (changed || !fs.existsSync(USERS_STORE_FILE)) {
-    saveServerUsers(users);
-  }
-  return users;
+  return rows.map((row) => {
+    const role = (row.role as UserRole) || 'pending';
+    return {
+      id: row.id,
+      uid: row.uid,
+      username: row.username,
+      displayName: row.displayName,
+      description: row.description,
+      role,
+      roleLabel: ROLE_LABELS_FA[role] || role,
+      email: decryptSensitive(row.email),
+      phone: decryptSensitive(row.phone),
+      needsPasswordSetup: !row.passwordHash,
+      createdAt: row.createdAt,
+      lastLoginAt: row.lastLoginAt,
+    };
+  });
 }
 
-export function saveServerUsers(usersList: StoredServerUser[]): void {
-  try {
-    fs.writeFileSync(USERS_STORE_FILE, JSON.stringify(usersList, null, 2), 'utf8');
-  } catch (e) {
-    console.error('Could not save users-store.json:', e);
-  }
+export async function findUserByUsername(username: string): Promise<ServerUserRecord | null> {
+  await ensureCoreUsersInDb();
+  const normalized = username.trim().toLowerCase();
+  const rows = await db.select().from(users).where(eq(users.username, normalized));
+  return rows[0] ? mapUserRow(rows[0]) : null;
+}
+
+export async function findUserById(userId: number): Promise<ServerUserRecord | null> {
+  await ensureCoreUsersInDb();
+  const rows = await db.select().from(users).where(eq(users.id, userId));
+  return rows[0] ? mapUserRow(rows[0]) : null;
+}
+
+export async function findUsersByEmailOrPhone(identifier: string): Promise<ServerUserRecord[]> {
+  await ensureCoreUsersInDb();
+  const clean = identifier.trim().toLowerCase();
+  const digits = clean.replace(/[^0-9]/g, '');
+
+  const emailIdx = createBlindIndex(clean);
+  const phoneIdx = createBlindIndex(clean);
+  const digitIdx = digits ? createBlindIndex(digits) : null;
+
+  const all = await db.select().from(users);
+  return all
+    .filter((u) => {
+      if (emailIdx && u.emailHash === emailIdx) return true;
+      if (phoneIdx && u.phoneHash === phoneIdx) return true;
+      if (digitIdx && u.phoneHash === digitIdx) return true;
+      const decEmail = decryptSensitive(u.email)?.toLowerCase();
+      const decPhone = decryptSensitive(u.phone)?.replace(/[^0-9]/g, '');
+      return (decEmail && decEmail === clean) || (digits && decPhone && decPhone === digits);
+    })
+    .map(mapUserRow);
 }
 
 export function hasPermission(role: UserRole, permission: PermissionKey): boolean {
@@ -265,7 +322,6 @@ export function hasPermission(role: UserRole, permission: PermissionKey): boolea
   return allowed ? allowed.includes(permission) : false;
 }
 
-// Cryptographic token handling
 function base64UrlEncode(str: string): string {
   return Buffer.from(str)
     .toString('base64')
@@ -289,15 +345,11 @@ export function createToken(payload: { userId: number; username: string; role: U
     username: payload.username.trim().toLowerCase(),
     role: payload.role,
     iat: now,
-    exp: now + TOKEN_TTL_MS
+    exp: now + TOKEN_TTL_MS,
   };
 
-  const payloadString = JSON.stringify(tokenPayload);
-  const encodedPayload = base64UrlEncode(payloadString);
-  const signature = createHmac('sha256', AUTH_SECRET)
-    .update(encodedPayload)
-    .digest('base64url');
-
+  const encodedPayload = base64UrlEncode(JSON.stringify(tokenPayload));
+  const signature = createHmac('sha256', getAuthSecret()).update(encodedPayload).digest('base64url');
   return `${encodedPayload}.${signature}`;
 }
 
@@ -307,25 +359,21 @@ export function verifyToken(token: string): TokenPayload | null {
   if (parts.length !== 2) return null;
 
   const [encodedPayload, signature] = parts;
-  const expectedSig = createHmac('sha256', AUTH_SECRET)
-    .update(encodedPayload)
-    .digest('base64url');
+  const expectedSig = createHmac('sha256', getAuthSecret()).update(encodedPayload).digest('base64url');
 
-  if (signature.length !== expectedSig.length) return null;
-  
-  // Constant time comparison
-  const sigMatch = createHmac('sha256', 'compare').update(signature).digest('hex') ===
-                   createHmac('sha256', 'compare').update(expectedSig).digest('hex');
-  if (!sigMatch) return null;
+  const sigBuf = Buffer.from(signature, 'utf8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expectedBuf.length || !timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
 
   try {
-    const jsonStr = base64UrlDecode(encodedPayload);
-    const payload = JSON.parse(jsonStr) as TokenPayload;
+    const payload = JSON.parse(base64UrlDecode(encodedPayload)) as TokenPayload;
     if (!payload.userId || !payload.username || !payload.role || !payload.exp) {
       return null;
     }
     if (Date.now() > payload.exp) {
-      return null; // Expired
+      return null;
     }
     return payload;
   } catch {
@@ -339,31 +387,137 @@ export function hashPassword(password: string, salt: string): string {
 
 export function verifyPassword(password: string, salt: string, expectedHash: string): boolean {
   const calculated = hashPassword(password, salt);
-  if (calculated.length !== expectedHash.length) return false;
-  return createHmac('sha256', 'compare').update(calculated).digest('hex') ===
-         createHmac('sha256', 'compare').update(expectedHash).digest('hex');
+  const a = Buffer.from(calculated, 'utf8');
+  const b = Buffer.from(expectedHash, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+// CSRF token helpers
+export function issueCsrfToken(): string {
+  const nonce = randomBytes(24).toString('base64url');
+  const sig = signServerData(`csrf:${nonce}`);
+  return `${nonce}.${sig}`;
+}
+
+export function verifyCsrfToken(token: unknown): boolean {
+  if (typeof token !== 'string' || !token.includes('.')) return false;
+  const [nonce, sig] = token.split('.');
+  if (!nonce || !sig) return false;
+  return verifyServerData(`csrf:${nonce}`, sig);
+}
+
+export function setCsrfCookie(res: Response, csrfToken: string): string {
+  const cookieHeader = `${CSRF_COOKIE_NAME}=${encodeURIComponent(csrfToken)}; Path=/; Max-Age=86400; SameSite=None; Secure; Partitioned`;
+  res.append('Set-Cookie', cookieHeader);
+  return csrfToken;
+}
+
+export function setAuthCookies(res: Response, authToken: string): string {
+  const csrfToken = issueCsrfToken();
+  const authCookie = `${AUTH_COOKIE_NAME}=${encodeURIComponent(authToken)}; HttpOnly; Path=/; Max-Age=86400; SameSite=None; Secure; Partitioned`;
+  const csrfCookie = `${CSRF_COOKIE_NAME}=${encodeURIComponent(csrfToken)}; Path=/; Max-Age=86400; SameSite=None; Secure; Partitioned`;
+  res.append('Set-Cookie', authCookie);
+  res.append('Set-Cookie', csrfCookie);
+  return csrfToken;
+}
+
+export function clearAuthCookies(res: Response): void {
+  res.append(
+    'Set-Cookie',
+    `${AUTH_COOKIE_NAME}=; HttpOnly; Path=/; Max-Age=0; SameSite=None; Secure; Partitioned`
+  );
+  res.append(
+    'Set-Cookie',
+    `${CSRF_COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=None; Secure; Partitioned`
+  );
+}
+
+function isAllowedOriginHeader(req: Request, rawOrigin: string): boolean {
+  try {
+    const parsed = new URL(rawOrigin);
+    const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    if (reqHost && parsed.host === reqHost) return true;
+    const configured = (process.env.ALLOWED_ORIGIN || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return configured.includes(rawOrigin) || configured.includes(parsed.origin);
+  } catch {
+    return false;
+  }
+}
+
+export function csrfProtection(req: Request, res: Response, next: NextFunction) {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return next();
+  }
+
+  // Telegram/Bale webhooks come from external servers with bot secret path token
+  if (req.path.startsWith('/webhook/')) {
+    return next();
+  }
+
+  const origin = req.headers.origin;
+  if (typeof origin === 'string' && origin.trim() && !isAllowedOriginHeader(req, origin.trim())) {
+    return res.status(403).json({
+      success: false,
+      error: 'درخواست نامعتبر (مبدا غیرمجاز).',
+      code: 'CSRF_ORIGIN_MISMATCH',
+    });
+  }
+
+  const headerToken = req.headers['x-csrf-token'];
+  const cookieToken = req.cookies?.[CSRF_COOKIE_NAME];
+
+  if (typeof headerToken !== 'string' || !verifyCsrfToken(headerToken)) {
+    return res.status(403).json({
+      success: false,
+      error: 'نشست امنیتی نامعتبر است (خطای CSRF). لطفاً صفحه را بازآوری کنید.',
+      code: 'CSRF_INVALID',
+    });
+  }
+
+  if (typeof cookieToken === 'string' && cookieToken.length > 0) {
+    const a = Buffer.from(headerToken, 'utf8');
+    const b = Buffer.from(cookieToken, 'utf8');
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      return res.status(403).json({
+        success: false,
+        error: 'عدم تطابق توکن امنیتی CSRF.',
+        code: 'CSRF_MISMATCH',
+      });
+    }
+  }
+
+  next();
 }
 
 export function extractToken(req: Request): string | null {
+  const cookieToken = req.cookies?.[AUTH_COOKIE_NAME];
+  if (typeof cookieToken === 'string' && cookieToken.trim()) {
+    return cookieToken.trim();
+  }
+
   const authHeader = req.headers.authorization || req.headers.Authorization;
   if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
     return authHeader.slice(7).trim();
   }
   const customHeader = req.headers['x-auth-token'];
-  if (typeof customHeader === 'string') {
+  if (typeof customHeader === 'string' && customHeader.trim()) {
     return customHeader.trim();
   }
   return null;
 }
 
-// Server-side Authentication Middleware
-export function authenticateUser(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+export async function authenticateUser(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   const token = extractToken(req);
   if (!token) {
     return res.status(401).json({
       success: false,
       error: 'احراز هویت انجام نشده است. لطفاً ابتدا وارد سامانه شوید.',
-      code: 'UNAUTHORIZED'
+      code: 'UNAUTHORIZED',
     });
   }
 
@@ -372,29 +526,36 @@ export function authenticateUser(req: AuthenticatedRequest, res: Response, next:
     return res.status(401).json({
       success: false,
       error: 'توکن امنیتی نامعتبر یا منقضی شده است. لطفاً مجدداً وارد شوید.',
-      code: 'INVALID_TOKEN'
+      code: 'INVALID_TOKEN',
     });
   }
 
   try {
-    const serverUsers = readServerUsers();
-    const userRecord = serverUsers.find(u => u.id === payload.userId || u.username === payload.username);
-    const currentRole = (userRecord?.role as UserRole) || payload.role;
+    const userRecord = await findUserById(payload.userId);
+    if (!userRecord) {
+      return res.status(401).json({
+        success: false,
+        error: 'حساب کاربری یافت نشد. لطفاً مجدداً وارد شوید.',
+        code: 'UNAUTHORIZED',
+      });
+    }
 
+    const currentRole = userRecord.role || payload.role;
     if (currentRole === 'pending') {
       return res.status(403).json({
         success: false,
         error: 'حساب کاربری شما در انتظار تأیید مدیر سیستم است و اجازه دسترسی ندارد.',
-        code: 'ACCOUNT_PENDING'
+        code: 'ACCOUNT_PENDING',
       });
     }
 
     req.user = {
-      id: payload.userId,
-      username: payload.username,
+      id: userRecord.id,
+      username: userRecord.username,
+      displayName: userRecord.displayName || userRecord.username,
       role: currentRole,
-      email: userRecord?.email || null,
-      phone: userRecord?.phone || null
+      email: userRecord.email || null,
+      phone: userRecord.phone || null,
     };
 
     next();
@@ -404,26 +565,25 @@ export function authenticateUser(req: AuthenticatedRequest, res: Response, next:
   }
 }
 
-// Server-side Role-Based Guard Middleware
 export function requireRole(...allowedRoles: UserRole[]) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     if (!req.user) {
       return res.status(401).json({
         success: false,
         error: 'احراز هویت الزامی است.',
-        code: 'UNAUTHORIZED'
+        code: 'UNAUTHORIZED',
       });
     }
 
     if (!allowedRoles.includes(req.user.role) && req.user.role !== 'developer') {
       const roleName = ROLE_LABELS_FA[req.user.role] || req.user.role;
-      const allowedNames = allowedRoles.map(r => ROLE_LABELS_FA[r] || r).join(' یا ');
+      const allowedNames = allowedRoles.map((r) => ROLE_LABELS_FA[r] || r).join(' یا ');
       return res.status(403).json({
         success: false,
         error: `دسترسی غیرمجاز (خطای ۴۰۳): نقش فعلی شما (${roleName}) مجوز دسترسی به این عملیات را ندارد. نقش‌های مجاز: ${allowedNames}.`,
         code: 'FORBIDDEN_ROLE',
         currentRole: req.user.role,
-        requiredRoles: allowedRoles
+        requiredRoles: allowedRoles,
       });
     }
 
@@ -431,14 +591,13 @@ export function requireRole(...allowedRoles: UserRole[]) {
   };
 }
 
-// Server-side Permission Guard Middleware
 export function requirePermission(permission: PermissionKey) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     if (!req.user) {
       return res.status(401).json({
         success: false,
         error: 'احراز هویت الزامی است.',
-        code: 'UNAUTHORIZED'
+        code: 'UNAUTHORIZED',
       });
     }
 
@@ -449,7 +608,7 @@ export function requirePermission(permission: PermissionKey) {
         error: `دسترسی به بخش «${permission}» مسدود شد. نقش شما (${roleName}) فاقد مجوز دسترسی به این بخش حساس است.`,
         code: 'FORBIDDEN_PERMISSION',
         permission,
-        currentRole: req.user.role
+        currentRole: req.user.role,
       });
     }
 

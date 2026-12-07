@@ -1,4 +1,4 @@
-import { drizzle } from 'drizzle-orm/node-postgres';
+import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import * as schema from './schema.ts';
 
@@ -46,7 +46,7 @@ export const createPool = () => {
   return global._postgresPool;
 };
 
-const createMockDatabase = () => {
+const createMockDatabase = (): NodePgDatabase<typeof schema> => {
   const noOp = {
     findMany: async () => [],
     findFirst: async () => null,
@@ -56,14 +56,15 @@ const createMockDatabase = () => {
     delete: async () => ({}),
   };
 
-  return new Proxy({}, {
-    get: (_, prop) => prop === 'query'
-      ? new Proxy({}, { get: () => noOp })
-      : async () => [],
+  return new Proxy({} as NodePgDatabase<typeof schema>, {
+    get: (_, prop) =>
+      prop === 'query'
+        ? new Proxy({}, { get: () => noOp })
+        : async () => [],
   });
 };
 
-export const db: any = useMockDatabase
+export const db: NodePgDatabase<typeof schema> = useMockDatabase
   ? createMockDatabase()
   : drizzle(createPool()!, { schema });
 
@@ -78,17 +79,6 @@ export async function checkDatabaseHealth(): Promise<{ ok: boolean; latencyMs: n
     await pool!.query('SELECT 1');
     return { ok: true, latencyMs: Date.now() - started, mode: 'postgres' };
   } catch (error: any) {
-    return { ok: false, latencyMs: Date.now() - started, mode: 'postgres', error: error?.message || 'PostgreSQL health check failed' };
+    return { ok: false, latencyMs: Date.now() - started, mode: 'postgres', error: 'PostgreSQL health check failed' };
   }
-}
-
-export async function assertDatabaseHealth(): Promise<void> {
-  const result = await checkDatabaseHealth();
-  if (!result.ok) {
-    throw new Error(`PostgreSQL health check failed: ${result.error || 'unknown database error'}`);
-  }
-}
-
-if (useMockDatabase) {
-  console.warn('[DEV ONLY] DB_MOCK=true: database operations are mocked and are not persisted.');
 }
