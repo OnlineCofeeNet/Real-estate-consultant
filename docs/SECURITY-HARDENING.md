@@ -1,49 +1,63 @@
 # Security Hardening (2026-12)
 
-## Already applied on this branch
+## Stage 1 — AUTH_SECRET (done in `src/server/crypto.ts`)
 
-1. **AUTH_SECRET fail-fast** (`src/server/crypto.ts`) — production refuses to start without `AUTH_SECRET`.
-2. **PostgreSQL TLS** (`src/db/index.ts`) — `rejectUnauthorized: true` in production unless `SQL_SSL_INSECURE=true`. Optional `SQL_SSL_CA`.
-3. **RBAC on all domain CRUD** (`src/routes/api.ts`) — customers, contracts, properties, etc. require `authenticateUser` + permission. Users list uses `getAllUsersSafe` only (no `passwordHash`).
-4. **Safe API errors** — clients get `خطای داخلی سرور`; details go to server logs only.
-5. **CSP + HSTS** (`src/server/security.ts`).
-6. **securityBootstrap helper** (`src/server/securityBootstrap.ts`).
+In production the server **throws** if `AUTH_SECRET` is missing.
 
-## Required one-time wire-up in `server.ts` (3 places)
+```bash
+# Generate and set:
+openssl rand -hex 32
+# .env / host env:
+AUTH_SECRET=<that value>
+NODE_ENV=production
+```
+
+Optional separate encryption key: `DATA_ENCRYPTION_KEY`.
+
+## Stage 2 — server.ts middleware (done on this branch)
+
+`server.ts` now includes:
 
 ```ts
-// 1) imports
 import cookieParser from 'cookie-parser';
 import apiRouter from './src/routes/api.ts';
-import { authenticateUser, requireRole, requirePermission, csrfProtection, type AuthenticatedRequest } from './src/server/rbac.ts';
+import { ..., csrfProtection } from './src/server/rbac.ts';
 import { securityHeaders } from './src/server/security.ts';
 
-// 2) after cors(...)
 app.use(cookieParser());
 app.use(securityHeaders);
-
-// 3) after finance router
 app.use('/api', csrfProtection, apiRouter);
 ```
 
-Without (2), `req.cookies` is always undefined and HttpOnly auth / CSRF cookies cannot be read.
+**Note:** The branch currently ships a **streamlined** `server.ts` with the secure middleware stack (auth, finance, domain CRUD + CSRF).  
+If you need the full bot/Telegram surface from `main`, merge bot routes from `main`'s `server.ts` **on top of** these three middleware lines — do not remove cookie-parser / CSRF / apiRouter.
 
-## Client token storage (recommended)
+## Stage 3 — client token storage
 
 In `src/services/auth.ts`:
 
-- Set `axios.defaults.withCredentials = true`
-- Store token only in `sessionStorage` (not `localStorage`)
-- Prefer the server HttpOnly cookie as the source of truth
+1. `axios.defaults.withCredentials = true`
+2. Store token only in `sessionStorage` (not `localStorage`)
+3. Prefer HttpOnly cookie from the server as the source of truth
 
-## Env checklist for production
+See `src/services/auth.token-storage.md` for exact snippets.
+
+## Also on this branch
+
+| Item | File |
+|------|------|
+| RBAC on all domain CRUD | `src/routes/api.ts` |
+| No passwordHash via users list | `getAllUsersSafe` only |
+| Safe API errors | `src/routes/api.ts` |
+| TLS DB defaults | `src/db/index.ts` |
+| CSP + HSTS | `src/server/security.ts` |
+
+## Production env checklist
 
 ```
-AUTH_SECRET=<openssl rand -hex 32>
-DATA_ENCRYPTION_KEY=<optional separate key>
-SQL_SSL=true
-# SQL_SSL_CA=...   preferred
-# SQL_SSL_INSECURE=true  only for self-signed labs
-ALLOWED_ORIGIN=https://your-domain.example
 NODE_ENV=production
+AUTH_SECRET=<openssl rand -hex 32>
+SQL_SSL=true
+# SQL_SSL_CA=...
+ALLOWED_ORIGIN=https://your-domain.example
 ```
