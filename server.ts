@@ -13,6 +13,7 @@ import { GoogleGenAI } from '@google/genai';
 import { generateAiCompletion } from './src/server/aiService.ts';
 import authRouter from './src/routes/auth.ts';
 import devAiRouter, { recordServerError } from './src/routes/devAi.ts';
+import financeRouter from './src/routes/finance.ts';
 import { authenticateUser, requireRole, requirePermission, type AuthenticatedRequest } from './src/server/rbac.ts';
 
 // Paths for caching settings and registered bot users on disk
@@ -796,6 +797,57 @@ async function startRubikaPolling(token: string) {
   })();
 }
 
+// Static reference data (provinces, cities, banks, document types, property features)
+const STATIC_REFERENCE_DATA = {
+  version: '2026.1',
+  provinces: [
+    { province: 'تهران', cities: ['تهران', 'شمیرانات', 'پردیس', 'لواسان', 'دماوند', 'شهریار', 'اسلامشهر', 'ورامین', 'رباط‌کریم', 'پاکدشت'] },
+    { province: 'البرز', cities: ['کرج', 'فردیس', 'مهرشهر', 'هشتگرد', 'محمدشهر', 'ماهدشت', 'طالقان'] },
+    { province: 'اصفهان', cities: ['اصفهان', 'کاشان', 'خمینی‌شهر', 'نجف‌آباد', 'شاهین‌شهر', 'فولادشهر', 'سپاهان‌شهر'] },
+    { province: 'فارس', cities: ['شیراز', 'صدرا', 'مرودشت', 'جهرم', 'فسا', 'لار'] },
+    { province: 'خراسان رضوی', cities: ['مشهد', 'نیشابور', 'سبزوار', 'طرقبه', 'شاندیز', 'تربت حیدریه'] },
+    { province: 'آذربایجان شرقی', cities: ['تبریز', 'سهند', 'مراغه', 'مرند', 'اهر'] },
+    { province: 'مازندران', cities: ['ساری', 'بابل', 'آمل', 'قائم‌شهر', 'نوشهر', 'چالوس', 'رامسر', 'تنکابن', 'بابلسر', 'متل‌قو'] },
+    { province: 'گیلان', cities: ['رشت', 'بندر انزلی', 'لاهیجان', 'لنگرود', 'تالش', 'ماسال'] },
+    { province: 'خوزستان', cities: ['اهواز', 'آبادان', 'دزفول', 'ماهشهر', 'خرمشهر'] },
+    { province: 'قم', cities: ['قم', 'پردیسان'] },
+    { province: 'کرمان', cities: ['کرمان', 'رفسنجان', 'سیرجان'] },
+    { province: 'یزد', cities: ['یزد', 'میبد', 'اردکان'] },
+    { province: 'هرمزگان', cities: ['بندرعباس', 'کیش', 'قشم'] },
+    { province: 'آذربایجان غربی', cities: ['ارومیه', 'خوی', 'مهاباد'] },
+    { province: 'همدان', cities: ['همدان', 'ملایر', 'نهاوند'] },
+    { province: 'مرکزی', cities: ['اراک', 'ساوه', 'خمین'] },
+    { province: 'قزوین', cities: ['قزوین', 'الوند'] },
+    { province: 'گلستان', cities: ['گرگان', 'گنبد کاووس', 'کردکوی'] }
+  ],
+  cities: [
+    'تهران', 'شمیرانات', 'پردیس', 'لواسان', 'دماوند', 'شهریار', 'اسلامشهر', 'ورامین', 'رباط‌کریم', 'پاکدشت',
+    'کرج', 'فردیس', 'مهرشهر', 'هشتگرد', 'محمدشهر', 'ماهدشت', 'طالقان',
+    'اصفهان', 'کاشان', 'خمینی‌شهر', 'نجف‌آباد', 'شاهین‌شهر', 'فولادشهر', 'سپاهان‌شهر',
+    'شیراز', 'صدرا', 'مرودشت', 'جهرم', 'فسا', 'لار',
+    'مشهد', 'نیشابور', 'سبزوار', 'طرقبه', 'شاندیز', 'تربت حیدریه',
+    'تبریز', 'سهند', 'مراغه', 'مرند', 'اهر',
+    'ساری', 'بابل', 'آمل', 'قائم‌شهر', 'نوشهر', 'چالوس', 'رامسر', 'تنکابن', 'بابلسر', 'متل‌قو',
+    'رشت', 'بندر انزلی', 'لاهیجان', 'لنگرود', 'تالش', 'ماسال',
+    'اهواز', 'آبادان', 'دزفول', 'ماهشهر', 'خرمشهر',
+    'قم', 'پردیسان', 'کرمان', 'رفسنجان', 'سیرجان',
+    'یزد', 'میبد', 'اردکان', 'بندرعباس', 'کیش', 'قشم',
+    'ارومیه', 'خوی', 'مهاباد', 'همدان', 'ملایر', 'نهاوند',
+    'اراک', 'ساوه', 'خمین', 'قزوین', 'الوند',
+    'گرگان', 'گنبد کاووس', 'کردکوی'
+  ],
+  banks: [
+    'بانک ملی ایران', 'بانک ملت', 'بانک صادرات ایران', 'بانک تجارت', 'بانک سپه',
+    'بانک سامان', 'بانک پاسارگاد', 'بانک پارسیان', 'بانک آینده', 'بانک کشاورزی',
+    'بانک مسکن', 'بانک رفاه کارگران', 'بانک شهر', 'بانک اقتصاد نوین', 'بانک کارآفرین',
+    'بانک سینا', 'بانک دی', 'بانک گردشگری', 'بانک خاورمیانه', 'بانک سرمایه',
+    'بانک قرض‌الحسنه مهر ایران', 'بانک قرض‌الحسنه رسالت', 'پست بانک ایران',
+    'موسسه اعتباری ملل', 'موسسه اعتباری نور'
+  ],
+  documentTypes: ['تک برگ', 'منگوله‌دار', 'قولنامه‌ای', 'وکالتی', 'اوقافی', 'تعاونی', 'مشارکتی', 'مشاع'],
+  propertyFeatures: ['آسانسور', 'پارکینگ', 'انباری', 'تراس / بالکن', 'لابی', 'سرایداری', 'استخر / سونا', 'روف‌گاردن', 'پکیج', 'کولر گازی']
+};
+
 // ----------------------------------------------------
 // EXPRESS SERVER & API ROUTES
 // ----------------------------------------------------
@@ -897,6 +949,20 @@ async function startServer() {
   // Mount Developer-Only AI Workbench & Code Diagnostics Routes
   app.use('/api/dev', devAiRouter);
 
+  // Mount Server-Authoritative Finance Calculation & Payment Verification Routes
+  app.use('/api/finance', financeRouter);
+
+  // Cached Static Reference Data (provinces, cities, banks, document types)
+  app.get('/api/static/reference-data', (req, res) => {
+    const etag = `"static-ref-${STATIC_REFERENCE_DATA.version}"`;
+    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+    res.setHeader('ETag', etag);
+    if (req.headers['if-none-match'] === etag) {
+      return res.status(304).end();
+    }
+    return res.json({ success: true, data: STATIC_REFERENCE_DATA });
+  });
+
   // Initialize bot listeners
   if (cachedSettings?.telegramToken) {
     startTelegramPolling(cachedSettings.telegramToken).catch(err => console.warn('Telegram polling init notice:', err.message));
@@ -909,7 +975,7 @@ async function startServer() {
   }
 
   // API Route: Send message (Push from App to Client)
-  app.post('/api/send-message', async (req, res) => {
+  app.post('/api/send-message', authenticateUser, async (req, res) => {
     // Validate request with Zod
     const validation = sendMessageSchema.safeParse(req.body);
     if (!validation.success) {
@@ -1133,25 +1199,46 @@ async function startServer() {
       }
 
       const { settings } = validation.data;
-      const typedSettings: Record<string, any> = { ...settings };
+      const typedSettings: Record<string, any> = { ...cachedSettings, ...settings };
 
-      // Preserve AI API keys unless modified by User 1 (development)
+      const aiSecretFields = [
+        'geminiApiKey',
+        'deepseekApiKey',
+        'openaiApiKey',
+        'claudeApiKey',
+        'customAiToken'
+      ];
+      const botSecretFields = [
+        'telegramToken',
+        'baleToken',
+        'rubikaToken',
+        'smsToken'
+      ];
+
+      // Never overwrite server-stored secrets with empty strings or masked placeholders (••••)
+      for (const field of [...aiSecretFields, ...botSecretFields]) {
+        const incoming = settings[field];
+        const isEmptyOrMasked = typeof incoming !== 'string' || !incoming.trim() || incoming.includes('••••');
+        if (isEmptyOrMasked && cachedSettings?.[field]) {
+          typedSettings[field] = cachedSettings[field];
+        } else if (aiSecretFields.includes(field) && req.user?.role !== 'developer' && cachedSettings?.[field] !== undefined) {
+          // Only developer may modify AI API keys
+          typedSettings[field] = cachedSettings[field];
+        }
+      }
+
+      // Preserve AI model/provider config for non-developers
       if (req.user?.role !== 'developer' && cachedSettings) {
-        const aiKeyFields = [
+        const aiConfigFields = [
           'aiProvider',
-          'geminiApiKey',
-          'deepseekApiKey',
           'deepseekModel',
           'deepseekApiUrl',
-          'openaiApiKey',
           'openaiModel',
-          'claudeApiKey',
           'claudeModel',
           'customAiEndpoint',
-          'customAiToken',
           'customAiModel'
         ];
-        for (const field of aiKeyFields) {
+        for (const field of aiConfigFields) {
           if (cachedSettings[field] !== undefined) {
             typedSettings[field] = cachedSettings[field];
           }
@@ -1272,7 +1359,7 @@ async function startServer() {
 
   
   // API Route: Send SMS (Mock/Real)
-  app.post('/api/bot/send-sms', async (req, res) => {
+  app.post('/api/bot/send-sms', authenticateUser, async (req, res) => {
     const validation = sendSmsSchema.safeParse(req.body);
     if (!validation.success) {
       return res.json({
@@ -1370,27 +1457,28 @@ async function startServer() {
     try {
       const { provider, apiKey, model, apiUrl } = req.body || {};
       const activeProvider = (provider || cachedSettings?.aiProvider || 'gemini').toLowerCase();
+      const rawKey = typeof apiKey === 'string' && apiKey.trim() && !apiKey.includes('••••') ? apiKey.trim() : undefined;
       const testSettings = {
         ...cachedSettings,
         aiProvider: activeProvider,
         ...(activeProvider === 'deepseek' ? {
-          deepseekApiKey: apiKey || cachedSettings?.deepseekApiKey,
+          deepseekApiKey: rawKey || cachedSettings?.deepseekApiKey,
           deepseekModel: model || cachedSettings?.deepseekModel || 'deepseek-chat',
           deepseekApiUrl: apiUrl || cachedSettings?.deepseekApiUrl
         } : {}),
         ...(activeProvider === 'gemini' ? {
-          geminiApiKey: apiKey || cachedSettings?.geminiApiKey
+          geminiApiKey: rawKey || cachedSettings?.geminiApiKey
         } : {}),
         ...(activeProvider === 'openai' ? {
-          openaiApiKey: apiKey || cachedSettings?.openaiApiKey,
+          openaiApiKey: rawKey || cachedSettings?.openaiApiKey,
           openaiModel: model || cachedSettings?.openaiModel || 'gpt-4o'
         } : {}),
         ...(activeProvider === 'claude' ? {
-          claudeApiKey: apiKey || cachedSettings?.claudeApiKey,
+          claudeApiKey: rawKey || cachedSettings?.claudeApiKey,
           claudeModel: model || cachedSettings?.claudeModel || 'claude-3-5-sonnet-20241022'
         } : {}),
         ...(activeProvider === 'custom' ? {
-          customAiToken: apiKey || cachedSettings?.customAiToken,
+          customAiToken: rawKey || cachedSettings?.customAiToken,
           customAiEndpoint: apiUrl || cachedSettings?.customAiEndpoint,
           customAiModel: model || cachedSettings?.customAiModel || 'gpt-4o-mini'
         } : {})
@@ -1400,7 +1488,7 @@ async function startServer() {
         prompt: 'سلام! یک جمله کوتاه و حرفه‌ای به زبان فارسی در رابطه با اتصال موفقیت‌آمیز به سامانه هوشمند مشاورین املاک بگو.',
         provider: activeProvider as any,
         model,
-        apiKey,
+        apiKey: rawKey,
         apiUrl,
         settings: testSettings
       });
@@ -1487,7 +1575,7 @@ async function startServer() {
   });
 
   // API Route: AI Contract & Legal Clause Advisor (DeepSeek Reasoner R1 / Chat)
-  app.post('/api/ai/contract-advisor', async (req, res) => {
+  app.post('/api/ai/contract-advisor', authenticateUser, async (req, res) => {
     try {
       const {
         contractType = 'اجاره‌نامه مسکونی',
@@ -1547,7 +1635,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
   });
 
   // API Route: AI-Powered Real Estate Ad Description Generator (DeepSeek / Gemini / Multi-Provider)
-  app.post('/api/ai/generate-property-ad', async (req, res) => {
+  app.post('/api/ai/generate-property-ad', authenticateUser, async (req, res) => {
     try {
       const validation = generateDescriptionSchema.safeParse(req.body);
       if (!validation.success) {
@@ -1641,7 +1729,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
   });
 
   // API Route: AI OCR Text Extraction, Smart Tagging & Draft Response for Letters
-  app.post('/api/ai/analyze-letter', async (req, res) => {
+  app.post('/api/ai/analyze-letter', authenticateUser, async (req, res) => {
     try {
       const { imageBase64, mimeType = 'image/jpeg', letterText, agencyName } = req.body;
 
@@ -1810,7 +1898,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
 
   // API Route: AI Support Ticket & Bot Inquiries Analysis for Agency Manager
   // NOTE: AI analysis is strictly for the Agency Manager's review and is NEVER sent directly to the client!
-  app.post('/api/ai/analyze-ticket', async (req, res) => {
+  app.post('/api/ai/analyze-ticket', authenticateUser, async (req, res) => {
     try {
       const { 
         ticketNumber = `TICK-${Math.floor(1000 + Math.random() * 9000)}`,

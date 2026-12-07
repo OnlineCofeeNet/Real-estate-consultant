@@ -26,6 +26,10 @@ import { VoiceSpeechToTextButton } from '../components/VoiceSpeechToTextButton';
 import { checkDuplicateProperty, type DuplicateDetectionResult } from '../utils/propertyDuplicateChecker';
 import { getActiveUser, setActiveUser, ensureDefaultAgents, type ActiveUserState } from '../utils/activeUserManager';
 import { DeepSeekAiAssistantModal } from '../components/DeepSeekAiAssistantModal';
+import { useDebounce } from '../hooks/useDebounce';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { useStaticReferenceData } from '../utils/staticCache';
+import { compactPayload, normalizePropertyPayload } from '../utils/payloadNormalizer';
 
 const DOCUMENT_TYPES = [
   'تک‌برگ',
@@ -197,6 +201,11 @@ export default function Properties() {
     return () => window.removeEventListener('active_user_changed', handler);
   }, []);
 
+  const staticRef = useStaticReferenceData();
+  const documentTypeOptions = staticRef.documentTypes.length > 0 ? staticRef.documentTypes : DOCUMENT_TYPES;
+  const { isLocked, runWithLock } = useSubmitLock();
+  const debouncedQ = useDebounce(q, 300);
+
   // تمام فیلترهای تکمیلی پارامترهای ملک ثبتی
   const [minYearBuilt, setMinYearBuilt] = useState('');
   const [maxYearBuilt, setMaxYearBuilt] = useState('');
@@ -207,6 +216,10 @@ export default function Properties() {
   const [neighborhoodFilter, setNeighborhoodFilter] = useState('');
   const [documentTypeFilter, setDocumentTypeFilter] = useState('');
   const [ownerFilter, setOwnerFilter] = useState('');
+
+  const debouncedNeighborhoodFilter = useDebounce(neighborhoodFilter, 300);
+  const debouncedOwnerFilter = useDebounce(ownerFilter, 300);
+  const debouncedAgentFilter = useDebounce(agentFilter, 300);
 
   const handleExportToExcel = () => {
     if (filtered.length === 0) {
@@ -264,7 +277,7 @@ export default function Properties() {
   }, []);
 
   const filtered = useMemo(() => {
-    const query = q.trim().toLowerCase();
+    const query = debouncedQ.trim().toLowerCase();
     return properties
       .filter((p) => {
         if (filterType && p.propertyType !== filterType) return false;
@@ -310,8 +323,8 @@ export default function Properties() {
         if (minBathrooms && ((p.bathrooms || 0) < Number(minBathrooms))) return false;
 
         // Neighborhood / Area
-        if (neighborhoodFilter) {
-          const nf = neighborhoodFilter.toLowerCase().trim();
+        if (debouncedNeighborhoodFilter) {
+          const nf = debouncedNeighborhoodFilter.toLowerCase().trim();
           const nVal = (p.neighborhood || (p as any).areaName || p.address || '').toLowerCase();
           if (!nVal.includes(nf)) return false;
         }
@@ -320,17 +333,17 @@ export default function Properties() {
         if (documentTypeFilter && ((p as any).documentType || '') !== documentTypeFilter) return false;
 
         // Owner filter (Name or Phone)
-        if (ownerFilter) {
-          const ofLow = ownerFilter.toLowerCase().trim();
+        if (debouncedOwnerFilter) {
+          const ofLow = debouncedOwnerFilter.toLowerCase().trim();
           const oName = (p.ownerName || '').toLowerCase();
           const oPhone = (p.ownerPhone || '').toLowerCase();
           if (!oName.includes(ofLow) && !oPhone.includes(ofLow)) return false;
         }
 
         // Agent filter
-        if (agentFilter) {
+        if (debouncedAgentFilter) {
           const ag = ((p as any).agentName || (p as any).agent || p.registeredByAgentName || '').toLowerCase();
-          if (!ag.includes(agentFilter.toLowerCase())) return false;
+          if (!ag.includes(debouncedAgentFilter.toLowerCase())) return false;
         }
 
         // Role-based Agent isolation (Requirement 5: هر مباشر به مجموعه ملک‌هایی که توسط خود ثبت نموده دسترسی دارد و مدیریت به همه)
@@ -349,11 +362,11 @@ export default function Properties() {
       })
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   }, [
-    properties, q, filterType, filterTx, filterStatus,
+    properties, debouncedQ, filterType, filterTx, filterStatus,
     minArea, maxArea, minPrice, maxPrice, minDeposit, maxDeposit, minRent, maxRent,
-    minRooms, selectedFeatures, agentFilter,
+    minRooms, selectedFeatures, debouncedAgentFilter,
     minYearBuilt, maxYearBuilt, minFloor, maxFloor, minParking, minBathrooms,
-    neighborhoodFilter, documentTypeFilter, ownerFilter
+    debouncedNeighborhoodFilter, documentTypeFilter, debouncedOwnerFilter, activeUser
   ]);
 
   const openNew = () => setSearchParams({ mode: 'new' });
@@ -363,12 +376,14 @@ export default function Properties() {
   const handleDelete = async (p: Property) => {
     if (!p.id) return;
     if (!confirm(`آیا از حذف ملک «${p.title}» مطمئن هستید؟`)) return;
-    try {
-      await db.properties.delete(p.id);
-      toast.success('ملک حذف شد');
-    } catch (e: any) {
-      toast.error(e?.response?.data?.error || 'خطا در حذف ملک');
-    }
+    await runWithLock(`delete-${p.id}`, async () => {
+      try {
+        await db.properties.delete(p.id!);
+        toast.success('ملک حذف شد');
+      } catch (e: any) {
+        toast.error(e?.response?.data?.error || 'خطا در حذف ملک');
+      }
+    });
   };
 
   if (showForm) {
@@ -739,7 +754,7 @@ export default function Properties() {
                   className="input text-xs"
                 >
                   <option value="">همه انواع سند</option>
-                  {DOCUMENT_TYPES.map((dt) => (
+                  {documentTypeOptions.map((dt) => (
                     <option key={dt} value={dt}>{dt}</option>
                   ))}
                 </select>
@@ -944,7 +959,12 @@ export default function Properties() {
                 <button onClick={() => openEdit(p.id!)} className="inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 transition cursor-pointer">
                   <Pencil size={13} /> ویرایش
                 </button>
-                <button onClick={() => handleDelete(p)} className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs text-rose-600 hover:bg-rose-50 transition cursor-pointer" title="حذف">
+                <button
+                  onClick={() => handleDelete(p)}
+                  disabled={Boolean(p.id && isLocked(`delete-${p.id}`))}
+                  className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs text-rose-600 hover:bg-rose-50 disabled:opacity-50 transition cursor-pointer"
+                  title="حذف"
+                >
                   <Trash2 size={13} />
                 </button>
               </div>
@@ -1162,6 +1182,9 @@ function PropertyForm({
   onSaved: (id: number, sendToChannel?: boolean) => void;
 }) {
   const [form, setForm] = useState<Property>({ ...emptyForm, code: generatePropertyCode() });
+  const { isLocked, runWithLock } = useSubmitLock();
+  const staticRef = useStaticReferenceData();
+  const documentTypeOptions = staticRef.documentTypes.length > 0 ? staticRef.documentTypes : DOCUMENT_TYPES;
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(!!editId);
   const [sendToChannelAfterSave, setSendToChannelAfterSave] = useState(false);
@@ -1218,64 +1241,69 @@ function PropertyForm({
   };
 
   const savePayload = async (payload: Property, bypassDuplicateCheck = false) => {
-    setSaving(true);
-    try {
-      if (!bypassDuplicateCheck) {
-        // Requirement: جلوگیری از ثبت ملک تکراری بر اساس شناسه ملک، موقعیت مکانی، تلفن مالک و تلفن ساکن
-        const dupCheck = checkDuplicateProperty(payload, allProperties, form.id);
-        if (dupCheck.isDuplicate && dupCheck.matchedProperty) {
-          setSaving(false);
-          setDuplicateAlert({
-            isOpen: true,
-            matchedProperty: dupCheck.matchedProperty,
-            reasons: dupCheck.reasons,
-            pendingPayload: payload,
-          });
-          return;
-        }
-      }
-
-      let savedId: number;
-      if (form.id) {
-        await db.properties.put(payload);
-        savedId = form.id;
-        toast.success('ملک با موفقیت ویرایش شد');
-      } else {
-        savedId = await db.properties.add(payload);
-        toast.success('ملک با موفقیت ثبت شد');
-      }
-
+    await runWithLock('save-property', async () => {
+      setSaving(true);
       try {
-        const { data } = await axios.post(`/api/matching/auto-match/${savedId}`, {
-          minScore: 50,
-          markMatchedScore: 70,
-        });
-        if (data?.count > 0) {
-          toast.success(
-            `${data.count} درخواست مشابه پیدا شد${data.markedMatched ? ` · ${data.markedMatched} مورد مچ‌شده` : ''}`,
-            { duration: 5000 },
-          );
+        if (!bypassDuplicateCheck) {
+          // Requirement: جلوگیری از ثبت ملک تکراری بر اساس شناسه ملک، موقعیت مکانی، تلفن مالک و تلفن ساکن
+          const dupCheck = checkDuplicateProperty(payload, allProperties, form.id);
+          if (dupCheck.isDuplicate && dupCheck.matchedProperty) {
+            setSaving(false);
+            setDuplicateAlert({
+              isOpen: true,
+              matchedProperty: dupCheck.matchedProperty,
+              reasons: dupCheck.reasons,
+              pendingPayload: payload,
+            });
+            return;
+          }
         }
-      } catch {
-        /* مچ اختیاری */
-      }
 
-      onSaved(savedId, sendToChannelAfterSave);
-    } catch (err: any) {
-      console.error(err);
-      toast.error(err?.response?.data?.error || err?.response?.data?.message || 'خطا در ذخیره‌سازی ملک');
-    } finally {
-      setSaving(false);
-    }
+        let savedId: number;
+        if (form.id) {
+          await db.properties.put(payload);
+          savedId = form.id;
+          toast.success('ملک با موفقیت ویرایش شد');
+        } else {
+          savedId = await db.properties.add(payload);
+          toast.success('ملک با موفقیت ثبت شد');
+        }
+
+        try {
+          const { data } = await axios.post(`/api/matching/auto-match/${savedId}`, {
+            minScore: 50,
+            markMatchedScore: 70,
+          });
+          if (data?.count > 0) {
+            toast.success(
+              `${data.count} درخواست مشابه پیدا شد${data.markedMatched ? ` · ${data.markedMatched} مورد مچ‌شده` : ''}`,
+              { duration: 5000 },
+            );
+          }
+        } catch {
+          /* مچ اختیاری */
+        }
+
+        onSaved(savedId, sendToChannelAfterSave);
+      } catch (err: any) {
+        console.error(err);
+        toast.error(err?.response?.data?.error || err?.response?.data?.message || 'خطا در ذخیره‌سازی ملک');
+      } finally {
+        setSaving(false);
+      }
+    });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLocked('save-property')) return;
     if (!form.code.trim()) return toast.error('کد ملک الزامی است');
     if (!form.title.trim()) return toast.error('عنوان ملک الزامی است');
 
-    const payload: Property = {
+    const normalized = normalizePropertyPayload(form);
+    const payload: Property = compactPayload({
       ...form,
+      ...normalized,
       code: form.code.trim(),
       title: form.title.trim(),
       updatedAt: Date.now(),
@@ -1283,7 +1311,7 @@ function PropertyForm({
       listedAt: form.listedAt || Date.now(),
       isSharedOnBoard: form.isSharedOnBoard !== false,
       boardSharedAt: form.isSharedOnBoard !== false ? (form.boardSharedAt || Date.now()) : undefined,
-    };
+    }) as Property;
 
     await savePayload(payload, false);
   };
@@ -1322,9 +1350,9 @@ function PropertyForm({
           <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 transition flex items-center gap-2 text-xs font-bold">
             <X size={16} /> بازگشت به لیست
           </button>
-          <button type="submit" form="property-form" disabled={saving} className="px-5 py-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition flex items-center gap-2 text-xs font-bold disabled:opacity-60">
+          <button type="submit" form="property-form" disabled={saving || isLocked('save-property')} className="px-5 py-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition flex items-center gap-2 text-xs font-bold disabled:opacity-60 disabled:cursor-not-allowed">
             <Save size={16} />
-            {saving ? 'در حال ذخیره...' : isEdit ? 'ذخیره تغییرات' : 'ثبت ملک'}
+            {saving || isLocked('save-property') ? 'در حال ذخیره...' : isEdit ? 'ذخیره تغییرات' : 'ثبت ملک'}
           </button>
         </div>
       </div>
@@ -1414,7 +1442,7 @@ function PropertyForm({
             <Field label="نوع سند ملکی">
               <select className="input" value={form.documentType || ''} onChange={(e) => update('documentType', e.target.value)}>
                 <option value="">— انتخاب نوع سند —</option>
-                {DOCUMENT_TYPES.map((dt) => (
+                {documentTypeOptions.map((dt) => (
                   <option key={dt} value={dt}>{dt}</option>
                 ))}
               </select>
@@ -1665,38 +1693,41 @@ function PropertyForm({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
+                      disabled={isLocked('ai-ad')}
                       onClick={async () => {
-                        const toastId = toast.loading('در حال نگارش متن آگهی با هوش مصنوعی DeepSeek...');
-                        try {
-                          const res = await axios.post('/api/ai/generate-property-ad', {
-                            title: form.title || 'ملک ویژه',
-                            propertyType: form.propertyType,
-                            dealType: form.transactionType === 'sale' ? 'sale' : 'rent',
-                            area: form.area || 100,
-                            rooms: form.bedrooms || 2,
-                            floor: form.floor || 1,
-                            neighborhood: form.neighborhood || form.address || 'منطقه',
-                            price: form.price,
-                            deposit: form.deposit,
-                            monthlyRent: form.rent,
-                            features: form.features || [],
-                            tone: 'luxury'
-                          });
-                          if (res.data?.success && res.data.description) {
-                            setForm((prev) => ({ ...prev, description: res.data.description }));
-                            toast.success(`متن آگهی با موفقیت توسط هوش مصنوعی (${res.data.source || 'DeepSeek'}) تولید شد ✨`, { id: toastId });
-                          } else {
-                            toast.error('خطا در تولید متن آگهی', { id: toastId });
+                        await runWithLock('ai-ad', async () => {
+                          const toastId = toast.loading('در حال نگارش متن آگهی با هوش مصنوعی DeepSeek...');
+                          try {
+                            const res = await axios.post('/api/ai/generate-property-ad', compactPayload({
+                              title: form.title || 'ملک ویژه',
+                              propertyType: form.propertyType,
+                              dealType: form.transactionType === 'sale' ? 'sale' : 'rent',
+                              area: form.area || 100,
+                              rooms: form.bedrooms || 2,
+                              floor: form.floor || 1,
+                              neighborhood: form.neighborhood || form.address || 'منطقه',
+                              price: form.price,
+                              deposit: form.deposit,
+                              monthlyRent: form.rent,
+                              features: form.features || [],
+                              tone: 'luxury'
+                            }));
+                            if (res.data?.success && res.data.description) {
+                              setForm((prev) => ({ ...prev, description: res.data.description }));
+                              toast.success(`متن آگهی با موفقیت توسط هوش مصنوعی (${res.data.source || 'DeepSeek'}) تولید شد ✨`, { id: toastId });
+                            } else {
+                              toast.error('خطا در تولید متن آگهی', { id: toastId });
+                            }
+                          } catch (err: any) {
+                            toast.error(`خطا: ${err.message}`, { id: toastId });
                           }
-                        } catch (err: any) {
-                          toast.error(`خطا: ${err.message}`, { id: toastId });
-                        }
+                        });
                       }}
-                      className="px-2.5 py-1 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 shadow-2xs transition-all cursor-pointer ring-1 ring-blue-400/30"
+                      className="px-2.5 py-1 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-[11px] font-bold flex items-center gap-1 shadow-2xs transition-all cursor-pointer ring-1 ring-blue-400/30"
                       title="نگارش خودکار متن تبلیغاتی آگهی برای دیوار و پیام‌رسان‌ها با هوش مصنوعی DeepSeek"
                     >
                       <Sparkles size={12} className="text-yellow-300" />
-                      <span>نگارش آگهی با DeepSeek</span>
+                      <span>{isLocked('ai-ad') ? 'در حال نگارش...' : 'نگارش آگهی با DeepSeek'}</span>
                     </button>
 
                     <VoiceSpeechToTextButton

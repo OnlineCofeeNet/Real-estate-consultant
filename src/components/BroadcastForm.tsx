@@ -3,6 +3,9 @@ import axios from 'axios';
 import toast from 'react-hot-toast';
 import { Send, Users, Image as ImageIcon, MessageCircle } from 'lucide-react';
 import { toEnglishDigits } from '../utils/format';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { sanitizeUrl } from '../utils/sanitize';
+import { compactPayload, normalizeOptionalString, normalizeRequiredString } from '../utils/payloadNormalizer';
 
 interface BotUser {
   chatId: string;
@@ -18,6 +21,8 @@ export const BroadcastForm = () => {
   const [platform, setPlatform] = useState<'telegram' | 'bale' | 'rubika'>('telegram');
   const [isBroadcasting, setIsBroadcasting] = useState(false);
   const [connectedUsers, setConnectedUsers] = useState<BotUser[]>([]);
+  const { isLocked, runWithLock } = useSubmitLock();
+  const safeImageBase64 = sanitizeUrl(imageBase64);
 
   useEffect(() => {
     const fetchUsers = async () => {
@@ -36,14 +41,19 @@ export const BroadcastForm = () => {
     if (file) {
       const reader = new FileReader();
       reader.onloadend = () => {
-        setImageBase64(reader.result as string);
+        const safe = sanitizeUrl(reader.result as string);
+        if (!safe) {
+          toast.error('فرمت تصویر مجاز نیست (PNG/JPG/WEBP/GIF)');
+          return;
+        }
+        setImageBase64(safe);
       };
       reader.readAsDataURL(file);
     }
   };
 
-  const handleBroadcast = async () => {
-    if (!message.trim() && !imageBase64) {
+  const handleBroadcast = () => runWithLock('broadcast', async () => {
+    if (!message.trim() && !safeImageBase64) {
       toast.error('لطفاً متن پیام یا تصویر را وارد کنید');
       return;
     }
@@ -56,17 +66,16 @@ export const BroadcastForm = () => {
       if (target === 'group') {
         if (!groupId.trim()) {
           toast.error('لطفاً شناسه گروه را وارد کنید');
-          setIsBroadcasting(false);
           return;
         }
         
         const cleanId = toEnglishDigits(groupId).trim();
-        const res = await axios.post('/api/send-message', {
+        const res = await axios.post('/api/send-message', compactPayload({
           platform,
-          chatId: cleanId,
-          message,
-          imageBase64
-        });
+          chatId: normalizeRequiredString(cleanId),
+          message: normalizeOptionalString(message),
+          imageBase64: safeImageBase64 || undefined
+        }));
         
         if (res.data?.success) {
           toast.success('پیام با موفقیت به گروه ارسال شد');
@@ -78,7 +87,6 @@ export const BroadcastForm = () => {
         
         if (targetUsers.length === 0) {
           toast.error('کاربری در این پلتفرم یافت نشد');
-          setIsBroadcasting(false);
           return;
         }
 
@@ -86,12 +94,12 @@ export const BroadcastForm = () => {
 
         for (const user of targetUsers) {
           try {
-            const res = await axios.post('/api/send-message', {
+            const res = await axios.post('/api/send-message', compactPayload({
               platform,
-              chatId: user.chatId,
-              message,
-              imageBase64
-            });
+              chatId: normalizeRequiredString(user.chatId),
+              message: normalizeOptionalString(message),
+              imageBase64: safeImageBase64 || undefined
+            }));
             if (res.data?.success) successCount++;
             else failCount++;
           } catch (e) {
@@ -109,7 +117,7 @@ export const BroadcastForm = () => {
     } finally {
       setIsBroadcasting(false);
     }
-  };
+  });
 
   const usersCount = connectedUsers.filter(u => u.platform === platform).length;
 
@@ -214,9 +222,9 @@ export const BroadcastForm = () => {
                 )}
               </label>
               <div className="flex items-center justify-center w-full">
-                {imageBase64 ? (
+                {safeImageBase64 ? (
                   <div className="relative w-full h-32 rounded-xl overflow-hidden border border-slate-200">
-                    <img src={imageBase64} alt="Preview" className="w-full h-full object-contain bg-slate-50" />
+                    <img src={safeImageBase64} alt="Preview" className="w-full h-full object-contain bg-slate-50" />
                   </div>
                 ) : (
                   <label className="flex flex-col items-center justify-center w-full h-32 border-2 border-slate-300 border-dashed rounded-xl cursor-pointer bg-slate-50 hover:bg-slate-100 transition-colors">
@@ -235,10 +243,10 @@ export const BroadcastForm = () => {
         <div className="mt-6 flex justify-end pt-4 border-t border-slate-100">
           <button 
             onClick={handleBroadcast} 
-            disabled={isBroadcasting || (target === 'group' && !groupId.trim()) || (!message.trim() && !imageBase64)}
+            disabled={isBroadcasting || isLocked('broadcast') || (target === 'group' && !groupId.trim()) || (!message.trim() && !safeImageBase64)}
             className="bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white px-6 py-3 rounded-xl flex items-center justify-center gap-2 shadow-sm font-bold transition-colors w-full md:w-auto min-w-[200px]"
           >
-            {isBroadcasting ? (
+            {isBroadcasting || isLocked('broadcast') ? (
               <span className="flex items-center gap-2">
                 <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
                 در حال ارسال...

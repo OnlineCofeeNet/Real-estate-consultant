@@ -33,6 +33,9 @@ import type { Property, PropertyType, TransactionType, AgentProfile } from '../t
 import { BoardPropertyDetailsModal } from '../components/BoardPropertyDetailsModal';
 import { PropertyVisibilitySettingsModal } from '../components/PropertyVisibilitySettingsModal';
 import { getActiveUser, setActiveUser, ensureDefaultAgents, type ActiveUserState } from '../utils/activeUserManager';
+import { useDebounce } from '../hooks/useDebounce';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { sanitizeUrl } from '../utils/sanitize';
 import toast from 'react-hot-toast';
 
 const PROPERTY_CATEGORIES: { value: PropertyType | 'all'; label: string; icon: any }[] = [
@@ -129,10 +132,14 @@ export default function Board() {
 
   // Filter States
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebounce(searchQuery, 300);
   const [selectedCategory, setSelectedCategory] = useState<PropertyType | 'all'>('all');
   const [selectedTx, setSelectedTx] = useState<TransactionType | 'all'>('all');
   const [filterNeighborhood, setFilterNeighborhood] = useState('');
+  const debouncedFilterNeighborhood = useDebounce(filterNeighborhood, 300);
   const [filterAgent, setFilterAgent] = useState('');
+  const debouncedFilterAgent = useDebounce(filterAgent, 300);
+  const { isLocked, runWithLock } = useSubmitLock();
   const [minPrice, setMinPrice] = useState('');
   const [maxPrice, setMaxPrice] = useState('');
   const [minDeposit, setMinDeposit] = useState('');
@@ -176,15 +183,15 @@ export default function Board() {
       }
 
       // Neighborhood / Area
-      if (filterNeighborhood.trim()) {
-        const needle = filterNeighborhood.toLowerCase().trim();
+      if (debouncedFilterNeighborhood.trim()) {
+        const needle = debouncedFilterNeighborhood.toLowerCase().trim();
         const hay = `${p.neighborhood || ''} ${p.address || ''} ${(p as any).locationArea || ''}`.toLowerCase();
         if (!hay.includes(needle)) return false;
       }
 
       // Agent Filter
-      if (filterAgent.trim()) {
-        const agNeedle = filterAgent.toLowerCase().trim();
+      if (debouncedFilterAgent.trim()) {
+        const agNeedle = debouncedFilterAgent.toLowerCase().trim();
         const agName = (p.registeredByAgentName || '').toLowerCase();
         if (!agName.includes(agNeedle)) return false;
       }
@@ -218,8 +225,8 @@ export default function Board() {
       }
 
       // Text Search Query
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
+      if (debouncedSearchQuery.trim()) {
+        const q = debouncedSearchQuery.toLowerCase().trim();
         const hay = `${p.code || ''} ${p.title || ''} ${p.neighborhood || ''} ${p.address || ''} ${p.description || ''} ${p.registeredByAgentName || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
@@ -238,8 +245,8 @@ export default function Board() {
     activeUser,
     selectedCategory,
     selectedTx,
-    filterNeighborhood,
-    filterAgent,
+    debouncedFilterNeighborhood,
+    debouncedFilterAgent,
     minPrice,
     maxPrice,
     minDeposit,
@@ -250,7 +257,7 @@ export default function Board() {
     maxArea,
     bedroomCount,
     selectedAmenities,
-    searchQuery,
+    debouncedSearchQuery,
     sortBy,
   ]);
 
@@ -261,16 +268,18 @@ export default function Board() {
 
   const handleToggleShare = async (property: any) => {
     if (!property.id) return;
-    const nextState = property.isSharedOnBoard === false ? true : false;
-    try {
-      await db.properties.update(property.id, {
-        isSharedOnBoard: nextState,
-        boardSharedAt: nextState ? Date.now() : undefined,
-      });
-      toast.success(nextState ? 'ملک در تابلو به اشتراک گذاشته شد' : 'ملک از تابلو برداشته شد');
-    } catch {
-      toast.error('خطا در به‌روزرسانی وضعیت');
-    }
+    await runWithLock(`toggle-share-${property.id}`, async () => {
+      const nextState = property.isSharedOnBoard === false ? true : false;
+      try {
+        await db.properties.update(property.id, {
+          isSharedOnBoard: nextState,
+          boardSharedAt: nextState ? Date.now() : undefined,
+        });
+        toast.success(nextState ? 'ملک در تابلو به اشتراک گذاشته شد' : 'ملک از تابلو برداشته شد');
+      } catch {
+        toast.error('خطا در به‌روزرسانی وضعیت');
+      }
+    });
   };
 
   const handleSwitchRole = (role: 'manager' | 'agent', agent?: AgentProfile) => {
@@ -699,7 +708,7 @@ export default function Board() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {boardProperties.map((p) => {
             const vis = p.publicVisibilitySettings || {};
-            const thumb = primaryThumbs[p.id!];
+            const thumb = sanitizeUrl(primaryThumbs[p.id!]);
             
             // Resolve agent details and messenger IDs (Requirement: پیام‌رسان‌های روبیکا، بله، تلگرام و اینستاگرام)
             const matchedAgent = agentsList.find(a => a.id === p.registeredByAgentId) || settings?.agents?.find(a => a.id === p.registeredByAgentId);
@@ -1013,8 +1022,9 @@ export default function Board() {
 
                     <button
                       type="button"
+                      disabled={isLocked(`toggle-share-${prop.id}`)}
                       onClick={() => handleToggleShare(prop)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1 ${
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1 disabled:opacity-50 ${
                         isShared
                           ? 'bg-amber-100 text-amber-900 hover:bg-amber-200'
                           : 'bg-slate-100 text-slate-600 hover:bg-slate-200'

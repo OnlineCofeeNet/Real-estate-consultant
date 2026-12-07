@@ -111,6 +111,25 @@ function readCachedBotSettings(): Record<string, any> {
   return {};
 }
 
+function writeCachedBotSettings(nextSettings: Record<string, any>): void {
+  const p = path.join(WORKSPACE_ROOT, 'bot-settings.json');
+  fs.writeFileSync(p, JSON.stringify(nextSettings, null, 2), 'utf8');
+}
+
+function maskSecret(secret?: string): string {
+  if (!secret || typeof secret !== 'string') return '';
+  const clean = secret.trim();
+  if (!clean) return '';
+  if (clean.length <= 6) return '••••••';
+  return `${clean.slice(0, 3)}••••••${clean.slice(-4)}`;
+}
+
+function isMaskedOrEmpty(val: unknown): boolean {
+  if (typeof val !== 'string') return true;
+  const trimmed = val.trim();
+  return !trimmed || trimmed.includes('••••');
+}
+
 // Protect ALL developer routes strictly for User 1 (development / role === 'developer')
 router.use(authenticateUser, requireRole('developer'));
 
@@ -294,19 +313,20 @@ router.post('/diagnose', async (req: AuthenticatedRequest, res: Response) => {
 
     const cached = readCachedBotSettings();
     const effectiveProvider = (provider || cached.aiProvider || 'gemini').toLowerCase();
+    const rawApiKey = isMaskedOrEmpty(apiKey) ? undefined : String(apiKey).trim();
 
     const effectiveSettings = {
       ...cached,
       aiProvider: effectiveProvider,
-      ...(effectiveProvider === 'gemini' && apiKey ? { geminiApiKey: apiKey } : {}),
-      ...(effectiveProvider === 'deepseek' && apiKey ? { deepseekApiKey: apiKey } : {}),
+      ...(effectiveProvider === 'gemini' && rawApiKey ? { geminiApiKey: rawApiKey } : {}),
+      ...(effectiveProvider === 'deepseek' && rawApiKey ? { deepseekApiKey: rawApiKey } : {}),
       ...(effectiveProvider === 'deepseek' && apiUrl ? { deepseekApiUrl: apiUrl } : {}),
       ...(effectiveProvider === 'deepseek' && model ? { deepseekModel: model } : {}),
-      ...(effectiveProvider === 'openai' && apiKey ? { openaiApiKey: apiKey } : {}),
+      ...(effectiveProvider === 'openai' && rawApiKey ? { openaiApiKey: rawApiKey } : {}),
       ...(effectiveProvider === 'openai' && model ? { openaiModel: model } : {}),
-      ...(effectiveProvider === 'claude' && apiKey ? { claudeApiKey: apiKey } : {}),
+      ...(effectiveProvider === 'claude' && rawApiKey ? { claudeApiKey: rawApiKey } : {}),
       ...(effectiveProvider === 'claude' && model ? { claudeModel: model } : {}),
-      ...(effectiveProvider === 'custom' && apiKey ? { customAiToken: apiKey } : {}),
+      ...(effectiveProvider === 'custom' && rawApiKey ? { customAiToken: rawApiKey } : {}),
       ...(effectiveProvider === 'custom' && apiUrl ? { customAiEndpoint: apiUrl } : {}),
       ...(effectiveProvider === 'custom' && model ? { customAiModel: model } : {})
     };
@@ -339,7 +359,7 @@ router.post('/diagnose', async (req: AuthenticatedRequest, res: Response) => {
       systemPrompt,
       provider: effectiveProvider as any,
       model,
-      apiKey,
+      apiKey: rawApiKey,
       apiUrl,
       temperature: 0.2,
       settings: effectiveSettings
@@ -372,6 +392,84 @@ router.post('/diagnose', async (req: AuthenticatedRequest, res: Response) => {
       success: false,
       error: errMsg || 'خطا در ارتباط با سرویس هوش مصنوعی انتخاب‌شده.'
     });
+  }
+});
+
+// 8. Server-Side AI Keys Status (Never exposes plaintext keys to browser)
+router.get('/ai-keys/status', (_req: AuthenticatedRequest, res: Response) => {
+  const cached = readCachedBotSettings();
+  const gemini = process.env.GEMINI_API_KEY || cached.geminiApiKey || '';
+  const deepseek = process.env.DEEPSEEK_API_KEY || cached.deepseekApiKey || '';
+  const openai = process.env.OPENAI_API_KEY || cached.openaiApiKey || '';
+  const claude = process.env.ANTHROPIC_API_KEY || cached.claudeApiKey || '';
+  const custom = cached.customAiToken || '';
+
+  return res.json({
+    success: true,
+    aiProvider: cached.aiProvider || 'gemini',
+    models: {
+      deepseekModel: cached.deepseekModel || 'deepseek-chat',
+      deepseekApiUrl: cached.deepseekApiUrl || 'https://api.deepseek.com',
+      openaiModel: cached.openaiModel || 'gpt-4o',
+      claudeModel: cached.claudeModel || 'claude-3-5-sonnet-20241022',
+      customAiEndpoint: cached.customAiEndpoint || '',
+      customAiModel: cached.customAiModel || 'gpt-4o-mini'
+    },
+    keys: {
+      gemini: { configured: Boolean(gemini), masked: maskSecret(gemini), source: process.env.GEMINI_API_KEY ? 'env' : 'server' },
+      deepseek: { configured: Boolean(deepseek), masked: maskSecret(deepseek), source: process.env.DEEPSEEK_API_KEY ? 'env' : 'server' },
+      openai: { configured: Boolean(openai), masked: maskSecret(openai), source: process.env.OPENAI_API_KEY ? 'env' : 'server' },
+      claude: { configured: Boolean(claude), masked: maskSecret(claude), source: process.env.ANTHROPIC_API_KEY ? 'env' : 'server' },
+      custom: { configured: Boolean(custom), masked: maskSecret(custom), source: 'server' }
+    }
+  });
+});
+
+// 9. Store/Update AI Keys Strictly on Server (Developer-only)
+router.post('/ai-keys', (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const body = req.body || {};
+    const cached = readCachedBotSettings();
+    const updated: Record<string, any> = { ...cached };
+
+    if (typeof body.aiProvider === 'string' && body.aiProvider.trim()) {
+      updated.aiProvider = body.aiProvider.trim().toLowerCase();
+    }
+
+    const secretFieldMap: Array<[string, string]> = [
+      ['geminiApiKey', 'geminiApiKey'],
+      ['deepseekApiKey', 'deepseekApiKey'],
+      ['openaiApiKey', 'openaiApiKey'],
+      ['claudeApiKey', 'claudeApiKey'],
+      ['customAiToken', 'customAiToken']
+    ];
+
+    for (const [inputKey, storeKey] of secretFieldMap) {
+      if (Object.prototype.hasOwnProperty.call(body, inputKey)) {
+        const val = body[inputKey];
+        if (val === null) {
+          delete updated[storeKey];
+        } else if (typeof val === 'string' && !isMaskedOrEmpty(val)) {
+          updated[storeKey] = val.trim();
+        }
+      }
+    }
+
+    const configFields = ['deepseekModel', 'deepseekApiUrl', 'openaiModel', 'claudeModel', 'customAiEndpoint', 'customAiModel'];
+    for (const f of configFields) {
+      if (typeof body[f] === 'string') {
+        updated[f] = body[f].trim();
+      }
+    }
+
+    writeCachedBotSettings(updated);
+    return res.json({
+      success: true,
+      message: 'کلیدهای API به‌صورت امن در سرور ذخیره شدند.'
+    });
+  } catch (err: any) {
+    recordServerError('POST /api/dev/ai-keys', err);
+    return res.status(500).json({ success: false, error: 'خطا در ذخیره‌سازی امن کلیدهای هوش مصنوعی.' });
   }
 });
 

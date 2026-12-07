@@ -30,6 +30,7 @@ import moment from 'moment-jalaali';
 import toast from 'react-hot-toast';
 import { toPersianDigits, toEnglishDigits, formatCurrency } from '../utils/format';
 import type { Contract, PropertyListing } from '../types';
+import { useSubmitLock } from '../hooks/useSubmitLock';
 
 const JALALI_MONTHS = [
   'فروردین', 'اردیبهشت', 'خرداد', 
@@ -52,6 +53,7 @@ export default function Reports() {
   const contracts = useLiveQuery(() => db.contracts.toArray()) || [];
   const properties = useLiveQuery(() => db.properties.toArray()) || [];
   const settings = useLiveQuery(() => db.settings.get(1));
+  const { isLocked, runWithLock } = useSubmitLock();
 
   // Current Jalali Year
   const currentJalaliYear = parseInt(moment().format('jYYYY'), 10) || 1404;
@@ -341,7 +343,7 @@ export default function Reports() {
   }, [baseFilteredContracts]);
 
   // خروجی اکسل گزارش آماری
-  const exportToExcel = () => {
+  const exportToExcel = () => runWithLock('export-excel', async () => {
     try {
       const agencyName = settings?.agencyName || 'مشاورین املاک';
       const periodLabel = viewMode === 'yearly' 
@@ -387,7 +389,7 @@ export default function Reports() {
     } catch (err: any) {
       toast.error('خطا در صدور فایل اکسل: ' + err.message);
     }
-  };
+  });
 
   const handlePrint = () => {
     window.print();
@@ -418,8 +420,9 @@ export default function Reports() {
         <div className="flex items-center gap-2 self-end md:self-center">
           <button
             type="button"
+            disabled={isLocked('export-excel')}
             onClick={exportToExcel}
-            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             title="دانلود فایل اکسل آمار تفکیکی"
           >
             <FileSpreadsheet size={15} />

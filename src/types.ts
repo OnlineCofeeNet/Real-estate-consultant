@@ -68,6 +68,13 @@ export interface Contract {
   rentDueDay?: number; // روز موعد پرداخت اجاره در ماه (۱ الی ۳۱)
   renewalDate?: string; // تاریخ تمدید قرارداد
   renewedCount?: number; // تعداد دفعات تمدید
+  discountPercent?: number;
+  discountCode?: string;
+  discountAmount?: number;
+  quoteId?: string;
+  calculationSignature?: string;
+  party1PosVerificationSignature?: string;
+  party2PosVerificationSignature?: string;
 
   // اطلاعات مباشر / مشاور معامله
   agentName?: string; // نام و نام خانوادگی مباشر / مشاور
@@ -660,6 +667,7 @@ export interface Payment {
   status: 'completed' | 'pending' | 'failed';
   paidAt: number;
   receiptNumber?: string;
+  verificationSignature?: string;
   notes?: string;
   agencyId?: string;
 }

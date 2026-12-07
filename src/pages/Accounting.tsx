@@ -20,16 +20,23 @@ import {
 } from 'recharts';
 import num2persian from 'num2persian';
 import toast from 'react-hot-toast';
+import { useDebounce } from '../hooks/useDebounce';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { useStaticReferenceData } from '../utils/staticCache';
+import { compactPayload, normalizeOptionalString, normalizeRequiredNumber } from '../utils/payloadNormalizer';
 
 export default function Accounting() {
   const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState<'dashboard' | 'reports' | 'ledger' | 'agents' | 'cheques' | 'guarantees' | 'vouchers' | 'accounts' | 'expenses' | 'calculator'>('dashboard');
+  const { banks } = useStaticReferenceData();
+  const { isLocked, runWithLock } = useSubmitLock();
 
   // Guarantee Documents State
   const guarantees = useLiveQuery(() => db.guarantees.toArray()) || [];
   const [isGuaranteeModalOpen, setIsGuaranteeModalOpen] = useState(false);
   const [editingGuarantee, setEditingGuarantee] = useState<GuaranteeDocument | null>(null);
   const [guaranteeSearch, setGuaranteeSearch] = useState('');
+  const debouncedGuaranteeSearch = useDebounce(guaranteeSearch, 300);
   const [guaranteeTypeFilter, setGuaranteeTypeFilter] = useState<'all' | 'cheque' | 'promissory_note'>('all');
   const [guaranteePurposeFilter, setGuaranteePurposeFilter] = useState<'all' | 'eviction' | 'rent_payment' | 'both'>('all');
   const [guaranteeStatusFilter, setGuaranteeStatusFilter] = useState<string>('all');
@@ -225,119 +232,135 @@ export default function Accounting() {
   // Handle Save Cheque
   const handleSaveCheque = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!chequeForm.chequeNumber || !chequeForm.amount || !chequeForm.dueDate) {
+    const chequeNumber = normalizeOptionalString(chequeForm.chequeNumber);
+    const amount = normalizeRequiredNumber(chequeForm.amount, 0);
+    const dueDate = normalizeOptionalString(chequeForm.dueDate);
+    if (!chequeNumber || amount <= 0 || !dueDate) {
       toast.error('شماره چک، مبلغ و تاریخ سررسید الزامی است');
       return;
     }
 
-    try {
-      await db.cheques.add({
-        chequeNumber: chequeForm.chequeNumber,
-        sayadNumber: chequeForm.sayadNumber || '',
-        type: chequeForm.type || 'receivable',
-        bankName: chequeForm.bankName || 'بانک ملت',
-        amount: Number(chequeForm.amount),
-        dueDate: chequeForm.dueDate,
-        issuerName: chequeForm.issuerName || 'نامشخص',
-        recipientName: chequeForm.recipientName || 'املاک',
-        status: chequeForm.status || 'in_collection',
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        agencyId: 'default_agency'
-      });
+    await runWithLock('save-cheque', async () => {
+      try {
+        const bankName = normalizeOptionalString(chequeForm.bankName) || 'بانک ملت';
+        const issuerName = normalizeOptionalString(chequeForm.issuerName) || 'نامشخص';
+        await db.cheques.add(compactPayload({
+          chequeNumber,
+          sayadNumber: normalizeOptionalString(chequeForm.sayadNumber),
+          type: chequeForm.type || 'receivable',
+          bankName,
+          amount,
+          dueDate,
+          issuerName,
+          recipientName: normalizeOptionalString(chequeForm.recipientName) || 'املاک',
+          status: chequeForm.status || 'in_collection',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          agencyId: 'default_agency'
+        }) as ChequeRecord);
 
-      // Auto-generate accounting journal entry for receivable cheque
-      const receivableAcc = accounts.find(a => a.code === '10201')?.id || 7;
-      const customerAcc = accounts.find(a => a.code === '10301')?.id || 11;
-      
-      await createBalancedVoucher({
-        date: chequeForm.dueDate,
-        description: `دریافت چک صیادی شماره ${chequeForm.chequeNumber} عهده ${chequeForm.bankName} از ${chequeForm.issuerName}`,
-        referenceType: 'cheque',
-        referenceId: chequeForm.chequeNumber,
-        items: [
-          { accountId: receivableAcc, description: `اسناد دریافتنی چک صیادی ${chequeForm.chequeNumber}`, debit: Number(chequeForm.amount), credit: 0 },
-          { accountId: customerAcc, description: `تسویه حساب بابت دریافت چک ${chequeForm.issuerName}`, debit: 0, credit: Number(chequeForm.amount) }
-        ]
-      });
+        // Auto-generate accounting journal entry for receivable cheque
+        const receivableAcc = accounts.find(a => a.code === '10201')?.id || 7;
+        const customerAcc = accounts.find(a => a.code === '10301')?.id || 11;
+        
+        await createBalancedVoucher({
+          date: dueDate,
+          description: `دریافت چک صیادی شماره ${chequeNumber} عهده ${bankName} از ${issuerName}`,
+          referenceType: 'cheque',
+          referenceId: chequeNumber,
+          items: [
+            { accountId: receivableAcc, description: `اسناد دریافتنی چک صیادی ${chequeNumber}`, debit: amount, credit: 0 },
+            { accountId: customerAcc, description: `تسویه حساب بابت دریافت چک ${issuerName}`, debit: 0, credit: amount }
+          ]
+        });
 
-      toast.success('چک صیادی با موفقیت ثبت و سند حسابداری صادر شد');
-      setShowChequeModal(false);
-      setChequeForm({ chequeNumber: '', sayadNumber: '', bankName: 'بانک ملت', amount: 0, dueDate: '' });
-    } catch (err: any) {
-      toast.error('خطا در ثبت چک: ' + err.message);
-    }
+        toast.success('چک صیادی با موفقیت ثبت و سند حسابداری صادر شد');
+        setShowChequeModal(false);
+        setChequeForm({ chequeNumber: '', sayadNumber: '', bankName: 'بانک ملت', amount: 0, dueDate: '' });
+      } catch (err: any) {
+        toast.error('خطا در ثبت چک: ' + err.message);
+      }
+    });
   };
 
   // Change Cheque Status
   const handleUpdateChequeStatus = async (cheque: ChequeRecord, newStatus: ChequeRecord['status']) => {
-    try {
-      await db.cheques.update(cheque.id!, { status: newStatus, updatedAt: Date.now() });
+    if (!cheque.id) return;
+    await runWithLock(`cheque-status-${cheque.id}`, async () => {
+      try {
+        await db.cheques.update(cheque.id!, { status: newStatus, updatedAt: Date.now() });
 
-      // Auto voucher for collected cheque (وصول چک و واریز به بانک)
-      if (newStatus === 'collected') {
-        const bankAcc = accounts.find(a => a.code === '10103')?.id || 5; // بانک ملت
-        const receivableAcc = accounts.find(a => a.code === '10201')?.id || 7; // اسناد دریافتنی
-        await createBalancedVoucher({
-          date: new Date().toLocaleDateString('fa-IR'),
-          description: `وصول چک صیادی شماره ${cheque.chequeNumber} عهده ${cheque.bankName} و واریز به حساب بانک`,
-          referenceType: 'cheque',
-          referenceId: cheque.chequeNumber,
-          items: [
-            { accountId: bankAcc, description: `واریز وصولی چک ${cheque.chequeNumber} به بانک`, debit: cheque.amount, credit: 0 },
-            { accountId: receivableAcc, description: `بستانکاری اسناد دریافتنی چک صیادی ${cheque.chequeNumber}`, debit: 0, credit: cheque.amount }
-          ]
-        });
-        toast.success('چک وصول شد و سند واریز به بانک صادر گردید');
-      } else if (newStatus === 'bounced') {
-        toast.error('چک به عنوان برگشتی علامت‌گذاری شد');
-      } else {
-        toast.success('وضعیت چک تغییر یافت');
+        // Auto voucher for collected cheque (وصول چک و واریز به بانک)
+        if (newStatus === 'collected') {
+          const bankAcc = accounts.find(a => a.code === '10103')?.id || 5; // بانک ملت
+          const receivableAcc = accounts.find(a => a.code === '10201')?.id || 7; // اسناد دریافتنی
+          await createBalancedVoucher({
+            date: new Date().toLocaleDateString('fa-IR'),
+            description: `وصول چک صیادی شماره ${cheque.chequeNumber} عهده ${cheque.bankName} و واریز به حساب بانک`,
+            referenceType: 'cheque',
+            referenceId: cheque.chequeNumber,
+            items: [
+              { accountId: bankAcc, description: `واریز وصولی چک ${cheque.chequeNumber} به بانک`, debit: cheque.amount, credit: 0 },
+              { accountId: receivableAcc, description: `بستانکاری اسناد دریافتنی چک صیادی ${cheque.chequeNumber}`, debit: 0, credit: cheque.amount }
+            ]
+          });
+          toast.success('چک وصول شد و سند واریز به بانک صادر گردید');
+        } else if (newStatus === 'bounced') {
+          toast.error('چک به عنوان برگشتی علامت‌گذاری شد');
+        } else {
+          toast.success('وضعیت چک تغییر یافت');
+        }
+      } catch (err: any) {
+        toast.error('خطا در تغییر وضعیت چک: ' + err.message);
       }
-    } catch (err: any) {
-      toast.error('خطا در تغییر وضعیت چک: ' + err.message);
-    }
+    });
   };
 
   // Handle Save Expense
   const handleSaveExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!expenseForm.title || !expenseForm.amount) {
+    const title = normalizeOptionalString(expenseForm.title);
+    const amount = normalizeRequiredNumber(expenseForm.amount, 0);
+    if (!title || amount <= 0) {
       toast.error('عنوان و مبلغ هزینه الزامی است');
       return;
     }
 
-    try {
-      await db.expenses.add({
-        title: expenseForm.title,
-        category: expenseForm.category || 'rent_office',
-        amount: Number(expenseForm.amount),
-        date: expenseForm.date || new Date().toLocaleDateString('fa-IR'),
-        paidFromAccountId: Number(expenseForm.paidFromAccountId || 3),
-        createdAt: Date.now(),
-        agencyId: 'default_agency'
-      });
+    await runWithLock('save-expense', async () => {
+      try {
+        const expDate = normalizeOptionalString(expenseForm.date) || new Date().toLocaleDateString('fa-IR');
+        const paidFromAccountId = normalizeRequiredNumber(expenseForm.paidFromAccountId, 3);
+        await db.expenses.add(compactPayload({
+          title,
+          category: expenseForm.category || 'rent_office',
+          amount,
+          date: expDate,
+          paidFromAccountId,
+          createdAt: Date.now(),
+          agencyId: 'default_agency'
+        }) as ExpenseRecord);
 
-      // Auto voucher for expense
-      const expenseAcc = accounts.find(a => a.code === '40101')?.id || 29;
-      const bankAcc = Number(expenseForm.paidFromAccountId || 5);
+        // Auto voucher for expense
+        const expenseAcc = accounts.find(a => a.code === '40101')?.id || 29;
+        const bankAcc = normalizeRequiredNumber(expenseForm.paidFromAccountId, 5);
 
-      await createBalancedVoucher({
-        date: expenseForm.date || new Date().toLocaleDateString('fa-IR'),
-        description: `پرداخت هزینه ${expenseForm.title}`,
-        referenceType: 'expense',
-        items: [
-          { accountId: expenseAcc, description: `هزینه جاری: ${expenseForm.title}`, debit: Number(expenseForm.amount), credit: 0 },
-          { accountId: bankAcc, description: `کسر از حساب بانک/صندوق بابت ${expenseForm.title}`, debit: 0, credit: Number(expenseForm.amount) }
-        ]
-      });
+        await createBalancedVoucher({
+          date: expDate,
+          description: `پرداخت هزینه ${title}`,
+          referenceType: 'expense',
+          items: [
+            { accountId: expenseAcc, description: `هزینه جاری: ${title}`, debit: amount, credit: 0 },
+            { accountId: bankAcc, description: `کسر از حساب بانک/صندوق بابت ${title}`, debit: 0, credit: amount }
+          ]
+        });
 
-      toast.success('هزینه با موفقیت ثبت و سند حسابداری صادر گردید');
-      setShowExpenseModal(false);
-      setExpenseForm({ title: '', amount: 0 });
-    } catch (err: any) {
-      toast.error('خطا در ثبت هزینه: ' + err.message);
-    }
+        toast.success('هزینه با موفقیت ثبت و سند حسابداری صادر گردید');
+        setShowExpenseModal(false);
+        setExpenseForm({ title: '', amount: 0 });
+      } catch (err: any) {
+        toast.error('خطا در ثبت هزینه: ' + err.message);
+      }
+    });
   };
 
   // Commission Engine Calculation
@@ -1349,14 +1372,16 @@ export default function Accounting() {
                           {c.status === 'in_collection' && (
                             <>
                               <button
+                                disabled={isLocked(`cheque-status-${c.id}`)}
                                 onClick={() => handleUpdateChequeStatus(c, 'collected')}
-                                className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg text-[10px] font-bold border border-emerald-200"
+                                className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg text-[10px] font-bold border border-emerald-200 disabled:opacity-50"
                               >
                                 ثبت وصول و واریز
                               </button>
                               <button
+                                disabled={isLocked(`cheque-status-${c.id}`)}
                                 onClick={() => handleUpdateChequeStatus(c, 'bounced')}
-                                className="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-700 rounded-lg text-[10px] font-bold border border-red-200"
+                                className="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-700 rounded-lg text-[10px] font-bold border border-red-200 disabled:opacity-50"
                               >
                                 اعلام برگشت
                               </button>
@@ -1828,8 +1853,8 @@ export default function Accounting() {
                       if (guaranteeTypeFilter !== 'all' && g.documentType !== guaranteeTypeFilter) return false;
                       if (guaranteePurposeFilter !== 'all' && g.purpose !== guaranteePurposeFilter) return false;
                       if (guaranteeStatusFilter !== 'all' && g.status !== guaranteeStatusFilter) return false;
-                      if (guaranteeSearch.trim()) {
-                        const q = guaranteeSearch.toLowerCase().trim();
+                      if (debouncedGuaranteeSearch.trim()) {
+                        const q = debouncedGuaranteeSearch.toLowerCase().trim();
                         const matches = 
                           (g.serialNumber && g.serialNumber.toLowerCase().includes(q)) ||
                           (g.delivererName && g.delivererName.toLowerCase().includes(q)) ||
@@ -1896,13 +1921,16 @@ export default function Accounting() {
                               {/* Quick status change */}
                               <select
                                 value={g.status}
+                                disabled={isLocked(`guarantee-status-${g.id}`)}
                                 onChange={async (e) => {
-                                  if (g.id) {
-                                    await db.guarantees.update(g.id, { status: e.target.value as any, updatedAt: Date.now() });
+                                  if (!g.id) return;
+                                  const nextVal = e.target.value as any;
+                                  await runWithLock(`guarantee-status-${g.id}`, async () => {
+                                    await db.guarantees.update(g.id!, { status: nextVal, updatedAt: Date.now() });
                                     toast.success('وضعیت سند تغییر یافت');
-                                  }
+                                  });
                                 }}
-                                className="bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg text-[10px] p-1 font-bold focus:outline-none"
+                                className="bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg text-[10px] p-1 font-bold focus:outline-none disabled:opacity-50"
                                 title="تغییر وضعیت فیزیکی سند"
                               >
                                 <option value="with_agency">نزد املاک</option>
@@ -1928,13 +1956,16 @@ export default function Accounting() {
                               {/* Delete */}
                               <button
                                 type="button"
+                                disabled={isLocked(`guarantee-delete-${g.id}`)}
                                 onClick={async () => {
                                   if (g.id && confirm('آیا از حذف این سند ضمانت اطمینان دارید؟')) {
-                                    await db.guarantees.delete(g.id);
-                                    toast.success('سند ضمانت حذف شد');
+                                    await runWithLock(`guarantee-delete-${g.id}`, async () => {
+                                      await db.guarantees.delete(g.id!);
+                                      toast.success('سند ضمانت حذف شد');
+                                    });
                                   }
                                 }}
-                                className="w-7 h-7 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600 flex items-center justify-center transition-colors"
+                                className="w-7 h-7 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600 flex items-center justify-center transition-colors disabled:opacity-50"
                                 title="حذف"
                               >
                                 <Trash2 size={14} />
@@ -2004,10 +2035,16 @@ export default function Accounting() {
                   <label className="block text-slate-600 font-bold mb-1">نام بانک</label>
                   <input
                     type="text"
+                    list="accounting-banks-list"
                     value={chequeForm.bankName || ''}
                     onChange={e => setChequeForm(prev => ({ ...prev, bankName: e.target.value }))}
                     className="w-full p-2.5 rounded-xl border border-slate-200"
                   />
+                  <datalist id="accounting-banks-list">
+                    {banks.map(b => (
+                      <option key={b} value={b} />
+                    ))}
+                  </datalist>
                 </div>
                 <div>
                   <label className="block text-slate-600 font-bold mb-1">صاحب چک (صادرکننده) *</label>
@@ -2056,9 +2093,10 @@ export default function Accounting() {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold shadow-xs"
+                  disabled={isLocked('save-cheque')}
+                  className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold shadow-xs disabled:opacity-50"
                 >
-                  ذخیره و صدور سند
+                  {isLocked('save-cheque') ? 'در حال ثبت...' : 'ذخیره و صدور سند'}
                 </button>
               </div>
             </form>
@@ -2142,9 +2180,10 @@ export default function Accounting() {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl font-bold shadow-xs"
+                  disabled={isLocked('save-expense')}
+                  className="px-5 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl font-bold shadow-xs disabled:opacity-50"
                 >
-                  ثبت هزینه و صدور سند
+                  {isLocked('save-expense') ? 'در حال ثبت...' : 'ثبت هزینه و صدور سند'}
                 </button>
               </div>
             </form>

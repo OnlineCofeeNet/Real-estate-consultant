@@ -7,6 +7,8 @@ import type { Property, Settings } from '../types';
 import { toPersianDigits, formatCurrency, appendAgencySignature } from '../utils/format';
 import axios from 'axios';
 import toast from 'react-hot-toast';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { compactPayload, normalizeRequiredString } from '../utils/payloadNormalizer';
 
 interface SendPropertyToChannelModalProps {
   isOpen: boolean;
@@ -21,8 +23,7 @@ export const SendPropertyToChannelModal: React.FC<SendPropertyToChannelModalProp
   property,
   settings
 }) => {
-  if (!isOpen || !property) return null;
-
+  const { isLocked, runWithLock } = useSubmitLock();
   const [targetTelegram, setTargetTelegram] = useState<boolean>(Boolean(settings?.telegramAgencyId || settings?.telegramToken));
   const [targetBale, setTargetBale] = useState<boolean>(Boolean(settings?.baleAgencyId || settings?.baleToken));
   const [targetRubika, setTargetRubika] = useState<boolean>(Boolean(settings?.rubikaAgencyId || settings?.rubikaToken));
@@ -36,6 +37,7 @@ export const SendPropertyToChannelModal: React.FC<SendPropertyToChannelModalProp
 
   // Generate formatted real estate listing text
   const generateMessage = () => {
+    if (!property) return '';
     const isRent = property.transactionType === 'rent' || property.transactionType === 'mortgage' || property.transactionType === 'rent_mortgage';
     const txLabel = property.transactionType === 'sale' ? 'فروش فوری' : property.transactionType === 'mortgage' ? 'رهن کامل' : isRent ? 'رهن و اجاره' : 'واگذاری';
     const propTypeLabel = property.propertyType === 'apartment' ? 'آپارتمان' : property.propertyType === 'villa' ? 'ویلا' : property.propertyType === 'shop' ? 'مغازه/تجاری' : property.propertyType === 'office' ? 'دفتر اداری' : 'ملک';
@@ -95,16 +97,16 @@ export const SendPropertyToChannelModal: React.FC<SendPropertyToChannelModalProp
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleSendToChannels = async () => {
+  const handleSendToChannels = () => runWithLock('send-channels', async () => {
     const targets: { platform: string; chatId: string; name: string }[] = [];
-    if (targetTelegram && telegramChannel) {
-      targets.push({ platform: 'telegram', chatId: telegramChannel, name: 'کانال تلگرام' });
+    if (targetTelegram && telegramChannel.trim()) {
+      targets.push({ platform: 'telegram', chatId: telegramChannel.trim(), name: 'کانال تلگرام' });
     }
-    if (targetBale && baleChannel) {
-      targets.push({ platform: 'bale', chatId: baleChannel, name: 'کانال بله' });
+    if (targetBale && baleChannel.trim()) {
+      targets.push({ platform: 'bale', chatId: baleChannel.trim(), name: 'کانال بله' });
     }
-    if (targetRubika && rubikaChannel) {
-      targets.push({ platform: 'rubika', chatId: rubikaChannel, name: 'کانال روبیکا' });
+    if (targetRubika && rubikaChannel.trim()) {
+      targets.push({ platform: 'rubika', chatId: rubikaChannel.trim(), name: 'کانال روبیکا' });
     }
 
     if (targets.length === 0) {
@@ -115,29 +117,34 @@ export const SendPropertyToChannelModal: React.FC<SendPropertyToChannelModalProp
     setSending(true);
     let successCount = 0;
 
-    for (const t of targets) {
-      try {
-        const res = await axios.post('/api/send-message', {
-          platform: t.platform,
-          chatId: t.chatId,
-          message: postText
-        });
-        if (res.data?.success || res.data?.ok) {
-          successCount++;
+    try {
+      for (const t of targets) {
+        try {
+          const res = await axios.post('/api/send-message', compactPayload({
+            platform: t.platform,
+            chatId: normalizeRequiredString(t.chatId),
+            message: normalizeRequiredString(postText)
+          }));
+          if (res.data?.success || res.data?.ok) {
+            successCount++;
+          }
+        } catch (err) {
+          console.error(`Error sending to ${t.name}`, err);
         }
-      } catch (err) {
-        console.error(`Error sending to ${t.name}`, err);
       }
-    }
 
-    setSending(false);
-    if (successCount > 0) {
-      toast.success(`ملک با موفقیت به ${successCount} کانال/گروه ارسال گردید`);
-      onClose();
-    } else {
-      toast.error('ارسال پیام به کانال‌ها ناموفق بود. اتصال بات و عضویت در کانال را بررسی کنید.');
+      if (successCount > 0) {
+        toast.success(`ملک با موفقیت به ${successCount} کانال/گروه ارسال گردید`);
+        onClose();
+      } else {
+        toast.error('ارسال پیام به کانال‌ها ناموفق بود. اتصال بات و عضویت در کانال را بررسی کنید.');
+      }
+    } finally {
+      setSending(false);
     }
-  };
+  });
+
+  if (!isOpen || !property) return null;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto" dir="rtl">
@@ -273,11 +280,11 @@ export const SendPropertyToChannelModal: React.FC<SendPropertyToChannelModalProp
           <button
             type="button"
             onClick={handleSendToChannels}
-            disabled={sending}
+            disabled={sending || isLocked('send-channels')}
             className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-2 shadow-md shadow-indigo-200 disabled:opacity-60 cursor-pointer"
           >
-            {sending ? <RefreshCw size={15} className="animate-spin" /> : <Send size={15} />}
-            <span>{sending ? 'در حال ارسال به کانال‌ها...' : 'انتشار در کانال‌های انتخابی'}</span>
+            {sending || isLocked('send-channels') ? <RefreshCw size={15} className="animate-spin" /> : <Send size={15} />}
+            <span>{sending || isLocked('send-channels') ? 'در حال ارسال به کانال‌ها...' : 'انتشار در کانال‌های انتخابی'}</span>
           </button>
         </div>
       </div>

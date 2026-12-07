@@ -46,6 +46,9 @@ import {
   getAgencySignature,
   formatTemplateMessage,
 } from "../utils/format";
+import { useDebounce } from "../hooks/useDebounce";
+import { useSubmitLock } from "../hooks/useSubmitLock";
+import { compactPayload, normalizeCustomerPayload, normalizeOptionalString } from "../utils/payloadNormalizer";
 
 const initialCustomerForm: Partial<Customer> = {
   fullName: "",
@@ -70,6 +73,8 @@ const initialCustomerForm: Partial<Customer> = {
 
 const Customers = () => {
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebounce(search, 300);
+  const { isLocked, runWithLock } = useSubmitLock();
   const [isAdvancedSearchOpen, setIsAdvancedSearchOpen] = useState(false);
   const [minAmount, setMinAmount] = useState("");
   const [maxAmount, setMaxAmount] = useState("");
@@ -273,8 +278,8 @@ const Customers = () => {
     if (!allCustomers) return [];
     let list = allCustomers;
 
-    if (search.trim()) {
-      const q = normalizeSearchQuery(search);
+    if (debouncedSearch.trim()) {
+      const q = normalizeSearchQuery(debouncedSearch);
       list = list.filter((c) => {
         const nameMatch = normalizeSearchQuery(c.fullName).includes(q);
         const nationalIdMatch = normalizeSearchQuery(c.nationalId).includes(q);
@@ -334,7 +339,7 @@ const Customers = () => {
     }
 
     return list;
-  }, [allCustomers, search, statusFilter, contracts, minAmount, maxAmount, fromDate, toDate, agentFilter, dealTypeFilter, onlyStarredFilter, tagFilter]);
+  }, [allCustomers, debouncedSearch, statusFilter, contracts, minAmount, maxAmount, fromDate, toDate, agentFilter, dealTypeFilter, onlyStarredFilter, tagFilter]);
 
   const counts = useMemo(() => {
     if (!allCustomers)
@@ -372,7 +377,7 @@ const Customers = () => {
 
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [search, statusFilter]);
+  }, [debouncedSearch, statusFilter]);
 
   const paginatedCustomers = React.useMemo(() => {
     if (pageSize === "all") return filteredCustomers;
@@ -388,65 +393,74 @@ const Customers = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanedPhone = toEnglishDigits(formData.phone || "").trim();
-    const cleanedNationalId = toEnglishDigits(formData.nationalId || "").trim();
+    await runWithLock("save-customer", async () => {
+      const cleanedPhone = toEnglishDigits(formData.phone || "").trim();
+      const cleanedNationalId = toEnglishDigits(formData.nationalId || "").trim();
 
-    if (!formData.fullName || !cleanedPhone) {
-      toast.error("لطفا نام و شماره موبایل را وارد کنید (فیلدهای اجباری)");
-      return;
-    }
-
-    if (!/^09\d{9}$/.test(cleanedPhone)) {
-      toast.error("شماره موبایل باید ۱۱ رقمی باشد و با 09 شروع شود");
-      return;
-    }
-
-    if (cleanedNationalId.length > 0 && !/^\d{10}$/.test(cleanedNationalId)) {
-      toast.error("کد ملی باید دقیقا ۱۰ رقم باشد");
-      return;
-    }
-
-    // Check for duplicates
-    const allCustomers = await db.customers.toArray();
-    const isDuplicate = allCustomers.some(
-      (c) =>
-        c.id !== formData.id &&
-        (c.phone === cleanedPhone ||
-          (c.nationalId &&
-            cleanedNationalId &&
-            c.nationalId === cleanedNationalId)),
-    );
-
-    if (isDuplicate) {
-      toast.error("مشتری با این شماره موبایل یا کد ملی قبلا ثبت شده است!");
-      return;
-    }
-
-    try {
-      if (formData.id) {
-        await db.customers.update(formData.id, {
-          ...formData,
-          phone: cleanedPhone,
-          nationalId: cleanedNationalId,
-          phone2: toEnglishDigits(formData.phone2 || "").trim(),
-        });
-        toast.success("اطلاعات مشتری بروزرسانی شد");
-      } else {
-        await db.customers.add({
-          ...formData,
-          phone: cleanedPhone,
-          nationalId: cleanedNationalId,
-          phone2: toEnglishDigits(formData.phone2 || "").trim(),
-          roles: [],
-          createdAt: Date.now(),
-        } as Customer);
-        toast.success("مشتری با موفقیت ذخیره شد");
+      if (!formData.fullName?.trim() || !cleanedPhone) {
+        toast.error("لطفا نام و شماره موبایل را وارد کنید (فیلدهای اجباری)");
+        return;
       }
-      setIsModalOpen(false);
-      setFormData(initialCustomerForm);
-    } catch (err) {
-      toast.error("خطا در ذخیره مشتری");
-    }
+
+      if (!/^09\d{9}$/.test(cleanedPhone)) {
+        toast.error("شماره موبایل باید ۱۱ رقمی باشد و با 09 شروع شود");
+        return;
+      }
+
+      if (cleanedNationalId.length > 0 && !/^\d{10}$/.test(cleanedNationalId)) {
+        toast.error("کد ملی باید دقیقا ۱۰ رقم باشد");
+        return;
+      }
+
+      const existingCustomers = await db.customers.toArray();
+      const isDuplicate = existingCustomers.some(
+        (c) =>
+          c.id !== formData.id &&
+          (c.phone === cleanedPhone ||
+            (c.nationalId &&
+              cleanedNationalId &&
+              c.nationalId === cleanedNationalId)),
+      );
+
+      if (isDuplicate) {
+        toast.error("مشتری با این شماره موبایل یا کد ملی قبلا ثبت شده است!");
+        return;
+      }
+
+      const normalized = normalizeCustomerPayload({
+        ...formData,
+        phone: cleanedPhone,
+        nationalId: cleanedNationalId,
+      });
+
+      const payload: Customer = compactPayload({
+        ...formData,
+        ...normalized,
+        phone: cleanedPhone,
+        nationalId: cleanedNationalId,
+        createdAt: formData.createdAt || Date.now(),
+        updatedAt: Date.now(),
+      }) as Customer;
+      if (!payload.nationalId) payload.nationalId = "";
+
+      try {
+        if (formData.id) {
+          await db.customers.update(formData.id, payload as any);
+          toast.success("اطلاعات مشتری بروزرسانی شد");
+        } else {
+          await db.customers.add({
+            ...payload,
+            roles: payload.roles || [],
+            createdAt: Date.now(),
+          });
+          toast.success("مشتری با موفقیت ذخیره شد");
+        }
+        setIsModalOpen(false);
+        setFormData(initialCustomerForm);
+      } catch (err) {
+        toast.error("خطا در ذخیره مشتری");
+      }
+    });
   };
 
   const handleDeleteClick = (id: number) => {
@@ -455,13 +469,14 @@ const Customers = () => {
   };
 
   const confirmDelete = async () => {
-    if (customerToDelete !== null) {
+    if (customerToDelete === null) return;
+    await runWithLock("delete-customer", async () => {
       try {
-        const contracts = await db.contracts.toArray();
+        const allContracts = await db.contracts.toArray();
         const invoices = await db.invoices.toArray();
-        const isUsedInContract = contracts.some(c => c.party1?.id === customerToDelete || c.party2?.id === customerToDelete);
+        const isUsedInContract = allContracts.some(c => c.party1?.id === customerToDelete || c.party2?.id === customerToDelete);
         const isUsedInInvoice = invoices.some(i => i.customerId === customerToDelete);
-        
+
         if (isUsedInContract || isUsedInInvoice) {
           toast.error("این مشتری دارای سابقه مالی یا قرارداد است و قابل حذف فیزیکی نیست. لطفاً وضعیت او را به 'غیرفعال' تغییر دهید.");
         } else {
@@ -475,7 +490,7 @@ const Customers = () => {
       }
       setIsDeleteModalOpen(false);
       setCustomerToDelete(null);
-    }
+    });
   };
 
   const exportToExcel = () => {
@@ -539,47 +554,49 @@ const Customers = () => {
   };
 
   const syncFromBot = async () => {
-    try {
+    await runWithLock("sync-bot", async () => {
       const toastId = toast.loading("در حال دریافت مخاطبین از ربات...");
-      const res = await axios.get("/api/bot/connected-users");
-      if (res.data?.success && res.data.users) {
-        let imported = 0;
-        const currentCustomers = await db.customers.toArray();
-        for (const user of res.data.users) {
-          if (user.phone) {
-            const cleanPhone = toEnglishDigits(user.phone).trim();
-            const exists = currentCustomers.some(
-              (c) => toEnglishDigits(c.phone || "").trim() === cleanPhone,
-            );
-            if (!exists) {
-              await db.customers.put({
-                fullName: user.fullName || user.username || "مشتری از ربات",
-                phone: cleanPhone,
-                telegramId: user.platform === "telegram" ? user.chatId : "",
-                baleId: user.platform === "bale" ? user.chatId : "",
-                rubikaId: user.platform === "rubika" ? user.chatId : "",
-                createdAt: Date.now(),
-                roles: [],
-                customerType: "other",
-                nationalId: "",
-              });
-              imported++;
+      try {
+        const res = await axios.get("/api/bot/connected-users");
+        if (res.data?.success && res.data.users) {
+          let imported = 0;
+          const currentCustomers = await db.customers.toArray();
+          for (const user of res.data.users) {
+            if (user.phone) {
+              const cleanPhone = toEnglishDigits(user.phone).trim();
+              const exists = currentCustomers.some(
+                (c) => toEnglishDigits(c.phone || "").trim() === cleanPhone,
+              );
+              if (!exists) {
+                const payload = compactPayload({
+                  fullName: user.fullName || user.username || "مشتری از ربات",
+                  phone: cleanPhone,
+                  telegramId: user.platform === "telegram" ? normalizeOptionalString(user.chatId) : undefined,
+                  baleId: user.platform === "bale" ? normalizeOptionalString(user.chatId) : undefined,
+                  rubikaId: user.platform === "rubika" ? normalizeOptionalString(user.chatId) : undefined,
+                  createdAt: Date.now(),
+                  roles: [],
+                  customerType: "other",
+                });
+                await db.customers.put({ ...payload, nationalId: "" } as Customer);
+                imported++;
+              }
             }
           }
+          toast.success(`همگام‌سازی تکمیل شد. ${toPersianDigits(imported)} مشتری جدید اضافه گردید.`, {
+            id: toastId,
+          });
+        } else {
+          toast.error("خطا در دریافت اطلاعات از ربات", { id: toastId });
         }
-        toast.success(`همگام‌سازی تکمیل شد. ${toPersianDigits(imported)} مشتری جدید اضافه گردید.`, {
-          id: toastId,
-        });
-      } else {
-        toast.error("خطا در دریافت اطلاعات از ربات", { id: toastId });
+      } catch (err) {
+        toast.error("خطا در ارتباط با سرور", { id: toastId });
       }
-    } catch (err) {
-      toast.error("خطا در ارتباط با سرور", { id: "bot-sync" });
-    }
+    });
   };
 
   const handleSendSms = async () => {
-    if (!messageText) {
+    if (!messageText.trim()) {
       toast.error("متن پیام را وارد کنید");
       return;
     }
@@ -587,40 +604,42 @@ const Customers = () => {
       toast.error("هیچ مشتری انتخاب نشده است");
       return;
     }
-    toast.loading("در حال ارسال پیامک...", { id: "sendSms" });
-    let successCount = 0;
+    await runWithLock("send-sms", async () => {
+      toast.loading("در حال ارسال پیامک...", { id: "sendSms" });
+      let successCount = 0;
 
-    for (const cid of selectedCustomers) {
-      const customer = allCustomers?.find((c) => c.id === cid);
-      if (!customer || !customer.phone) continue;
+      for (const cid of selectedCustomers) {
+        const customer = allCustomers?.find((c) => c.id === cid);
+        if (!customer || !customer.phone) continue;
 
-      try {
-        const res = await axios.post("/api/bot/send-sms", {
-          phone: customer.phone,
-          message: `سلام ${customer.fullName}\n${messageText}`,
-        });
-        if (res.data.success) {
-          successCount++;
+        try {
+          const res = await axios.post("/api/bot/send-sms", {
+            phone: customer.phone,
+            message: `سلام ${customer.fullName}\n${messageText.trim()}`,
+          });
+          if (res.data.success) {
+            successCount++;
+          }
+        } catch (err) {
+          console.error("SMS error:", err);
         }
-      } catch (err) {
-        console.error("SMS error:", err);
       }
-    }
 
-    toast.dismiss("sendSms");
-    if (successCount > 0) {
-      toast.success(
-        `ارسال پیامک پایان یافت. موفق: ${toPersianDigits(successCount)} شماره`,
-      );
-    } else {
-      toast.error("هیچ پیامکی ارسال نشد. تنظیمات پیامک را بررسی کنید.");
-    }
-    setIsMessageModalOpen(false);
-    setMessageText("");
+      toast.dismiss("sendSms");
+      if (successCount > 0) {
+        toast.success(
+          `ارسال پیامک پایان یافت. موفق: ${toPersianDigits(successCount)} شماره`,
+        );
+      } else {
+        toast.error("هیچ پیامکی ارسال نشد. تنظیمات پیامک را بررسی کنید.");
+      }
+      setIsMessageModalOpen(false);
+      setMessageText("");
+    });
   };
 
   const handleSendMessage = async () => {
-    if (!messageText) {
+    if (!messageText.trim()) {
       toast.error("متن پیام را وارد کنید");
       return;
     }
@@ -629,118 +648,109 @@ const Customers = () => {
       return;
     }
 
-    toast.loading("در حال ارسال پیام...", { id: "sendMessage" });
-    let successCount = 0;
+    await runWithLock("send-msg", async () => {
+      toast.loading("در حال ارسال پیام...", { id: "sendMessage" });
+      let successCount = 0;
 
-    // Determine if it is a business card message to send the logo
-    const isBusinessCard =
-      messageText === settings?.defaultMessages?.businessCard;
-    const imageBase64 =
-      isBusinessCard && settings?.logoBase64 ? settings.logoBase64 : undefined;
+      const isBusinessCard =
+        messageText === settings?.defaultMessages?.businessCard;
+      const imageBase64 =
+        isBusinessCard && settings?.logoBase64 ? settings.logoBase64 : undefined;
 
-    for (const cid of selectedCustomers) {
-      const customer = allCustomers?.find((c) => c.id === cid);
-      if (!customer) continue;
+      for (const cid of selectedCustomers) {
+        const customer = allCustomers?.find((c) => c.id === cid);
+        if (!customer) continue;
 
-      const formattedText = messageText
-        .replace(/{نام_مشتری}/g, customer.fullName)
-        .replace(/{نام_املاک}/g, settings?.agencyName || "مشاور املاک")
-        .replace(/{تلفن_املاک}/g, settings?.phone1 || "")
-        .replace(/{آدرس_املاک}/g, settings?.address || "");
+        const formattedText = messageText
+          .replace(/{نام_مشتری}/g, customer.fullName)
+          .replace(/{نام_املاک}/g, settings?.agencyName || "مشاور املاک")
+          .replace(/{تلفن_املاک}/g, settings?.phone1 || "")
+          .replace(/{آدرس_املاک}/g, settings?.address || "");
 
-      const rawText = formattedText.includes(customer.fullName)
-        ? formattedText
-        : `جناب/سرکار ${customer.fullName}،\n\n${formattedText}`;
-      // Append agency IDs and information as a signature at the end of every message
-      const finalMessageText = appendAgencySignature(rawText, settings);
+        const rawText = formattedText.includes(customer.fullName)
+          ? formattedText
+          : `جناب/سرکار ${customer.fullName}،\n\n${formattedText}`;
+        const finalMessageText = appendAgencySignature(rawText, settings);
 
-      const activePlatforms = [];
-      if (settings?.telegramToken && (customer.phone)) {
-        activePlatforms.push({
-          name: "telegram",
-          token: settings.telegramToken,
-          id: customer.phone,
-        });
-      }
-      if (settings?.baleToken && (customer.phone)) {
-        activePlatforms.push({
-          name: "bale",
-          token: settings.baleToken,
-          id: customer.phone,
-        });
-      }
-      if (settings?.rubikaToken && (customer.phone)) {
-        activePlatforms.push({
-          name: "rubika",
-          token: settings.rubikaToken,
-          id: customer.phone,
-        });
-      }
+        const activePlatforms: { name: string; id: string }[] = [];
+        const tgId = normalizeOptionalString(customer.telegramId || customer.messengerId);
+        const baleId = normalizeOptionalString(customer.baleId);
+        const rubikaId = normalizeOptionalString(customer.rubikaId);
+        if (tgId) activePlatforms.push({ name: "telegram", id: tgId });
+        if (baleId) activePlatforms.push({ name: "bale", id: baleId });
+        if (rubikaId) activePlatforms.push({ name: "rubika", id: rubikaId });
 
-      if (activePlatforms.length === 0) {
-        await db.messageLogs.add({
-          date: Date.now(),
-          customerName: customer.fullName,
-          phone: customer.phone,
-          messenger: "هیچ‌کدام",
-          message: finalMessageText,
-          status: "failed",
-        });
-        continue;
-      }
-
-      for (const p of activePlatforms) {
-        const cleanChatId = toEnglishDigits(p.id).trim();
-        try {
-          const res = await axios.post("/api/send-message", {
-            platform: p.name,
-            token: p.token,
-            chatId: cleanChatId,
+        if (activePlatforms.length === 0) {
+          await db.messageLogs.add({
+            date: Date.now(),
+            customerName: customer.fullName,
+            phone: customer.phone,
+            messenger: "هیچ‌کدام",
             message: finalMessageText,
-            imageBase64,
+            status: "failed",
           });
+          continue;
+        }
 
-          if (res.data?.success) {
-            successCount++;
-
-            const resolvedId = res.data?.resolvedChatId || cleanChatId;
-            let needsUpdate = false;
-            const updatedCustomer = { ...customer };
-
-            if (
-              p.name === "telegram" &&
-              updatedCustomer.telegramId !== resolvedId
-            ) {
-              updatedCustomer.telegramId = resolvedId;
-              needsUpdate = true;
-            } else if (
-              p.name === "bale" &&
-              updatedCustomer.baleId !== resolvedId
-            ) {
-              updatedCustomer.baleId = resolvedId;
-              needsUpdate = true;
-            } else if (
-              p.name === "rubika" &&
-              updatedCustomer.rubikaId !== resolvedId
-            ) {
-              updatedCustomer.rubikaId = resolvedId;
-              needsUpdate = true;
-            }
-
-            if (needsUpdate) {
-              await db.customers.put(updatedCustomer);
-            }
-
-            await db.messageLogs.add({
-              date: Date.now(),
-              customerName: customer.fullName,
-              phone: customer.phone,
-              messenger: p.name,
-              message: finalMessageText,
-              status: "sent",
+        for (const p of activePlatforms) {
+          const cleanChatId = toEnglishDigits(p.id).trim();
+          try {
+            const res = await axios.post("/api/send-message", compactPayload({
+              platform: p.name,
               chatId: cleanChatId,
-            } as any);
-          } else {
+              message: finalMessageText,
+              imageBase64,
+            }));
+
+            if (res.data?.success) {
+              successCount++;
+
+              const resolvedId = res.data?.resolvedChatId || cleanChatId;
+              let needsUpdate = false;
+              const updatedCustomer = { ...customer };
+
+              if (p.name === "telegram" && updatedCustomer.telegramId !== resolvedId) {
+                updatedCustomer.telegramId = resolvedId;
+                needsUpdate = true;
+              } else if (p.name === "bale" && updatedCustomer.baleId !== resolvedId) {
+                updatedCustomer.baleId = resolvedId;
+                needsUpdate = true;
+              } else if (p.name === "rubika" && updatedCustomer.rubikaId !== resolvedId) {
+                updatedCustomer.rubikaId = resolvedId;
+                needsUpdate = true;
+              }
+
+              if (needsUpdate) {
+                await db.customers.put(updatedCustomer);
+              }
+
+              await db.messageLogs.add({
+                date: Date.now(),
+                customerName: customer.fullName,
+                phone: customer.phone,
+                messenger: p.name,
+                message: finalMessageText,
+                status: "sent",
+                chatId: cleanChatId,
+              } as any);
+            } else {
+              await db.messageLogs.add({
+                date: Date.now(),
+                customerName: customer.fullName,
+                phone: customer.phone,
+                messenger: p.name,
+                message: finalMessageText,
+                status: "failed",
+                chatId: cleanChatId,
+              } as any);
+            }
+          } catch (err: any) {
+            console.log(
+              "Customer message send notice:",
+              err?.response?.data?.details ||
+                err?.response?.data?.error ||
+                err.message,
+            );
             await db.messageLogs.add({
               date: Date.now(),
               customerName: customer.fullName,
@@ -751,38 +761,22 @@ const Customers = () => {
               chatId: cleanChatId,
             } as any);
           }
-        } catch (err: any) {
-          console.log(
-            "Customer message send notice:",
-            err?.response?.data?.details ||
-              err?.response?.data?.error ||
-              err.message,
-          );
-          await db.messageLogs.add({
-            date: Date.now(),
-            customerName: customer.fullName,
-            phone: customer.phone,
-            messenger: p.name,
-            message: finalMessageText,
-            status: "failed",
-            chatId: cleanChatId,
-          } as any);
         }
       }
-    }
 
-    toast.dismiss("sendMessage");
-    if (successCount > 0) {
-      toast.success(
-        `ارسال پیام پایان یافت. موفق: ${toPersianDigits(successCount)} پلتفرم`,
-      );
-    } else {
-      toast.error(
-        "هیچ پیامی ارسال نشد. مخاطبان باید ابتدا در ربات استارت (/start) زده باشند یا شناسه عددی چت آن‌ها ثبت شده باشد.",
-      );
-    }
-    setIsMessageModalOpen(false);
-    setMessageText("");
+      toast.dismiss("sendMessage");
+      if (successCount > 0) {
+        toast.success(
+          `ارسال پیام پایان یافت. موفق: ${toPersianDigits(successCount)} پلتفرم`,
+        );
+      } else {
+        toast.error(
+          "هیچ پیامی ارسال نشد. مخاطبان باید ابتدا در ربات استارت (/start) زده باشند یا شناسه عددی چت آن‌ها ثبت شده باشد.",
+        );
+      }
+      setIsMessageModalOpen(false);
+      setMessageText("");
+    });
   };
 
   return (
@@ -798,8 +792,10 @@ const Customers = () => {
           
           {selectedCustomers.length > 0 && (
             <button
+              disabled={isLocked("bulk-delete")}
               onClick={async () => {
-                if (window.confirm(`آیا از انتقال ${selectedCustomers.length} مشتری انتخاب شده به سطل بازیافت اطمینان دارید؟`)) {
+                if (!window.confirm(`آیا از انتقال ${selectedCustomers.length} مشتری انتخاب شده به سطل بازیافت اطمینان دارید؟`)) return;
+                await runWithLock("bulk-delete", async () => {
                   for (const id of selectedCustomers) {
                     const cust = await db.customers.get(id);
                     if (cust) {
@@ -807,11 +803,11 @@ const Customers = () => {
                     }
                   }
                   setSelectedCustomers([]);
-                }
+                });
               }}
-              className="bg-red-100 hover:bg-red-200 text-red-700 px-3.5 py-2.5 rounded-xl flex items-center gap-2 transition-colors shadow-sm font-bold animate-in fade-in zoom-in text-sm"
+              className="bg-red-100 hover:bg-red-200 disabled:opacity-50 disabled:cursor-not-allowed text-red-700 px-3.5 py-2.5 rounded-xl flex items-center gap-2 transition-colors shadow-sm font-bold animate-in fade-in zoom-in text-sm"
             >
-              <Trash2 size={18} /> حذف ({toPersianDigits(selectedCustomers.length)})
+              <Trash2 size={18} /> {isLocked("bulk-delete") ? "در حال حذف..." : `حذف (${toPersianDigits(selectedCustomers.length)})`}
             </button>
           )}
           {selectedCustomers.length > 0 && (
@@ -836,10 +832,11 @@ const Customers = () => {
 
           <button
             onClick={syncFromBot}
-            className="bg-indigo-50 border border-indigo-200 text-indigo-700 px-3 py-2 rounded-xl flex items-center gap-2 hover:bg-indigo-100 transition-colors shadow-sm text-sm font-bold"
+            disabled={isLocked("sync-bot")}
+            className="bg-indigo-50 border border-indigo-200 text-indigo-700 px-3 py-2 rounded-xl flex items-center gap-2 hover:bg-indigo-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors shadow-sm text-sm font-bold"
             title="مخاطبینی که در ربات استارت زده‌اند را به لیست مشتریان اضافه می‌کند"
           >
-            <Bot size={18} /> دریافت از ربات
+            <Bot size={18} /> {isLocked("sync-bot") ? "در حال دریافت..." : "دریافت از ربات"}
           </button>
           <button
             onClick={exportToExcel}
@@ -1979,9 +1976,10 @@ const Customers = () => {
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 bg-emerald-600 text-white rounded-xl py-3 hover:bg-emerald-700 font-bold shadow-sm shadow-emerald-600/20 transition-colors"
+                  disabled={isLocked("save-customer")}
+                  className="flex-1 bg-emerald-600 text-white rounded-xl py-3 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed font-bold shadow-sm shadow-emerald-600/20 transition-colors"
                 >
-                  ذخیره مشتری
+                  {isLocked("save-customer") ? "در حال ذخیره..." : "ذخیره مشتری"}
                 </button>
               </div>
             </form>
@@ -2108,15 +2106,17 @@ const Customers = () => {
                 </button>
                 <button
                   onClick={handleSendMessage}
-                  className="flex-1 bg-blue-600 text-white rounded-xl py-3 hover:bg-blue-700 font-bold shadow-sm shadow-blue-600/20 transition-colors flex justify-center items-center gap-2 text-sm"
+                  disabled={isLocked("send-msg") || isLocked("send-sms")}
+                  className="flex-1 bg-blue-600 text-white rounded-xl py-3 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed font-bold shadow-sm shadow-blue-600/20 transition-colors flex justify-center items-center gap-2 text-sm"
                 >
-                  <Send size={18} /> پیام‌رسان‌ها
+                  <Send size={18} /> {isLocked("send-msg") ? "در حال ارسال..." : "پیام‌رسان‌ها"}
                 </button>
                 <button
                   onClick={handleSendSms}
-                  className="flex-1 bg-emerald-600 text-white rounded-xl py-3 hover:bg-emerald-700 font-bold shadow-sm shadow-emerald-600/20 transition-colors flex justify-center items-center gap-2 text-sm"
+                  disabled={isLocked("send-sms") || isLocked("send-msg")}
+                  className="flex-1 bg-emerald-600 text-white rounded-xl py-3 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed font-bold shadow-sm shadow-emerald-600/20 transition-colors flex justify-center items-center gap-2 text-sm"
                 >
-                  <Smartphone size={18} /> پیامک (SMS)
+                  <Smartphone size={18} /> {isLocked("send-sms") ? "در حال ارسال..." : "پیامک (SMS)"}
                 </button>
               </div>
             </div>
@@ -2136,15 +2136,17 @@ const Customers = () => {
               <div className="flex gap-3">
                 <button
                   onClick={() => setIsDeleteModalOpen(false)}
-                  className="flex-1 bg-slate-100 text-slate-700 py-3 rounded-xl font-bold hover:bg-slate-200 transition-colors"
+                  disabled={isLocked("delete-customer")}
+                  className="flex-1 bg-slate-100 text-slate-700 py-3 rounded-xl font-bold hover:bg-slate-200 disabled:opacity-50 transition-colors"
                 >
                   انصراف
                 </button>
                 <button
                   onClick={confirmDelete}
-                  className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold hover:bg-red-700 transition-colors shadow-sm shadow-red-600/20"
+                  disabled={isLocked("delete-customer")}
+                  className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors shadow-sm shadow-red-600/20"
                 >
-                  حذف
+                  {isLocked("delete-customer") ? "در حال حذف..." : "حذف"}
                 </button>
               </div>
             </div>

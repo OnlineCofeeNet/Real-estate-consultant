@@ -9,6 +9,8 @@ import { db, useLiveQuery } from '../db/db';
 import { toPersianDigits, formatCurrency, appendAgencySignature } from '../utils/format';
 import axios from 'axios';
 import toast from 'react-hot-toast';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { sanitizeUrl } from '../utils/sanitize';
 
 interface InstagramPropertyPublisherModalProps {
   isOpen: boolean;
@@ -22,8 +24,7 @@ export const InstagramPropertyPublisherModal: React.FC<InstagramPropertyPublishe
   property
 }) => {
   const settings = useLiveQuery(() => db.settings.get(1));
-
-  if (!isOpen || !property) return null;
+  const { isLocked, runWithLock } = useSubmitLock();
 
   // Tabs: 'post' | 'story' | 'reels'
   const [activeTab, setActiveTab] = useState<'post' | 'story' | 'reels'>('post');
@@ -37,25 +38,28 @@ export const InstagramPropertyPublisherModal: React.FC<InstagramPropertyPublishe
   // AI Generated texts
   const [copiedCaption, setCopiedCaption] = useState(false);
   const [copiedScript, setCopiedScript] = useState(false);
-  const [generatingAi, setGeneratingAi] = useState(false);
 
   // Canvas refs for high-res PNG export
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   // Fetch images for this property
   useEffect(() => {
-    if (!property.id) return;
+    if (!property?.id) {
+      setPropertyImages([]);
+      return;
+    }
     axios.get(`/api/propertyMedia/${property.id}`)
       .then(({ data }) => {
         if (Array.isArray(data) && data.length > 0) {
-          const imgs = data.filter((m: any) => !m.type || m.type === 'image').map((m: any) => m.url);
-          if (imgs.length > 0) {
-            setPropertyImages(imgs);
-          }
+          const imgs = data
+            .filter((m: any) => !m.type || m.type === 'image')
+            .map((m: any) => sanitizeUrl(m.url))
+            .filter((u: string | null): u is string => Boolean(u));
+          setPropertyImages(imgs);
         }
       })
       .catch(() => {});
-  }, [property.id]);
+  }, [property?.id]);
 
   // Reels Auto-slide timer
   useEffect(() => {
@@ -75,15 +79,16 @@ export const InstagramPropertyPublisherModal: React.FC<InstagramPropertyPublishe
     };
   }, [isPlayingReel, propertyImages.length]);
 
-  const activeImgUrl = propertyImages[activeImageIndex] || null;
+  const activeImgUrl = sanitizeUrl(propertyImages[activeImageIndex] || null);
 
   // Format property labels
-  const isRent = property.transactionType === 'rent' || property.transactionType === 'mortgage' || property.transactionType === 'rent_mortgage';
-  const txLabel = property.transactionType === 'sale' ? 'فروش فوری' : property.transactionType === 'mortgage' ? 'رهن کامل' : isRent ? 'رهن و اجاره' : 'واگذاری';
-  const propTypeLabel = property.propertyType === 'apartment' ? 'آپارتمان' : property.propertyType === 'villa' ? 'ویلا' : property.propertyType === 'shop' ? 'مغازه' : property.propertyType === 'office' ? 'دفتر اداری' : 'ملک';
+  const isRent = property?.transactionType === 'rent' || property?.transactionType === 'mortgage' || property?.transactionType === 'rent_mortgage';
+  const txLabel = property?.transactionType === 'sale' ? 'فروش فوری' : property?.transactionType === 'mortgage' ? 'رهن کامل' : isRent ? 'رهن و اجاره' : 'واگذاری';
+  const propTypeLabel = property?.propertyType === 'apartment' ? 'آپارتمان' : property?.propertyType === 'villa' ? 'ویلا' : property?.propertyType === 'shop' ? 'مغازه' : property?.propertyType === 'office' ? 'دفتر اداری' : 'ملک';
 
   // 1. Instagram Post Caption
   const generatePostCaption = () => {
+    if (!property) return '';
     const lines: string[] = [];
     lines.push(`✨ ${property.title}`);
     lines.push(`💎 یک فرصت کم‌نظیر در ${property.neighborhood || 'بهترین لوکیشن منطقه'}`);
@@ -130,6 +135,7 @@ export const InstagramPropertyPublisherModal: React.FC<InstagramPropertyPublishe
 
   // 2. Instagram Story Caption / Call to Action
   const generateStoryText = () => {
+    if (!property) return '';
     return `🔥 ${txLabel}: ${propTypeLabel} ${toPersianDigits(property.area || 100)} متری در ${property.neighborhood || 'منطقه'}\n` +
       `📌 ${property.bedrooms ? `${toPersianDigits(property.bedrooms)} خواب` : ''} ${property.parkingSpaces ? '• دارای پارکینگ' : ''}\n` +
       `💰 ${property.price ? `قیمت: ${formatCurrency(property.price)}` : `رهن: ${formatCurrency(property.deposit || 0)}`}\n` +
@@ -138,6 +144,7 @@ export const InstagramPropertyPublisherModal: React.FC<InstagramPropertyPublishe
 
   // 3. Instagram Reels Script (Voiceover + Visual Hook)
   const generateReelsScript = () => {
+    if (!property) return '';
     return `🎬 سناریو و متن نریشن ریلز اینستاگرام (Reels Script):
 
 [⏱️ ثانیه ۰ تا ۳ - قلاب اول ویدیو (Hook)]:
@@ -161,6 +168,12 @@ export const InstagramPropertyPublisherModal: React.FC<InstagramPropertyPublishe
   const [postCaption, setPostCaption] = useState(generatePostCaption());
   const [reelsScript, setReelsScript] = useState(generateReelsScript());
 
+  useEffect(() => {
+    if (!property) return;
+    setPostCaption(generatePostCaption());
+    setReelsScript(generateReelsScript());
+  }, [property?.id, settings]);
+
   // Copy helpers
   const handleCopyPostCaption = () => {
     navigator.clipboard.writeText(postCaption);
@@ -177,10 +190,17 @@ export const InstagramPropertyPublisherModal: React.FC<InstagramPropertyPublishe
   };
 
   // Download Story / Post Image as PNG
-  const handleDownloadBanner = () => {
+  const handleDownloadBanner = () => runWithLock('download-banner', () => new Promise<void>((resolve) => {
+    if (!property) {
+      resolve();
+      return;
+    }
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    if (!ctx) {
+      resolve();
+      return;
+    }
 
     if (activeTab === 'story' || activeTab === 'reels') {
       // 9:16 Vertical Resolution (1080x1920)
@@ -204,51 +224,55 @@ export const InstagramPropertyPublisherModal: React.FC<InstagramPropertyPublishe
 
     // Function to render text on canvas
     const drawOverlayText = () => {
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      try {
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      // Top Agency Header
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 36px Tahoma, sans-serif';
-      ctx.textAlign = 'right';
-      ctx.fillText(settings?.agencyName || 'مشاورین املاک فراز', canvas.width - 60, 90);
+        // Top Agency Header
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 36px Tahoma, sans-serif';
+        ctx.textAlign = 'right';
+        ctx.fillText(settings?.agencyName || 'مشاورین املاک فراز', canvas.width - 60, 90);
 
-      // Top Tag
-      ctx.fillStyle = '#10b981';
-      ctx.font = 'bold 28px Tahoma, sans-serif';
-      ctx.fillText(`★ ${txLabel} (${propTypeLabel})`, canvas.width - 60, 140);
+        // Top Tag
+        ctx.fillStyle = '#10b981';
+        ctx.font = 'bold 28px Tahoma, sans-serif';
+        ctx.fillText(`★ ${txLabel} (${propTypeLabel})`, canvas.width - 60, 140);
 
-      // Property Title
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 54px Tahoma, sans-serif';
-      ctx.fillText(property.title || 'ملک ویژه', canvas.width - 60, canvas.height - 400);
+        // Property Title
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 54px Tahoma, sans-serif';
+        ctx.fillText(property.title || 'ملک ویژه', canvas.width - 60, canvas.height - 400);
 
-      // Specs
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '32px Tahoma, sans-serif';
-      const specsLine = `متراژ: ${toPersianDigits(property.area || 100)} متر | ${property.bedrooms ? `${toPersianDigits(property.bedrooms)} خوابه` : ''} | ${property.neighborhood || 'لوکیشن دنج'}`;
-      ctx.fillText(specsLine, canvas.width - 60, canvas.height - 320);
+        // Specs
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '32px Tahoma, sans-serif';
+        const specsLine = `متراژ: ${toPersianDigits(property.area || 100)} متر | ${property.bedrooms ? `${toPersianDigits(property.bedrooms)} خوابه` : ''} | ${property.neighborhood || 'لوکیشن دنج'}`;
+        ctx.fillText(specsLine, canvas.width - 60, canvas.height - 320);
 
-      // Price Tag Box
-      ctx.fillStyle = '#059669';
-      ctx.fillRect(canvas.width - 650, canvas.height - 250, 590, 80);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 36px Tahoma, sans-serif';
-      const priceText = property.price ? `قیمت: ${formatCurrency(property.price)}` : `رهن: ${formatCurrency(property.deposit || 0)}`;
-      ctx.fillText(priceText, canvas.width - 80, canvas.height - 198);
+        // Price Tag Box
+        ctx.fillStyle = '#059669';
+        ctx.fillRect(canvas.width - 650, canvas.height - 250, 590, 80);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 36px Tahoma, sans-serif';
+        const priceText = property.price ? `قیمت: ${formatCurrency(property.price)}` : `رهن: ${formatCurrency(property.deposit || 0)}`;
+        ctx.fillText(priceText, canvas.width - 80, canvas.height - 198);
 
-      // Footer Contact
-      ctx.fillStyle = '#e2e8f0';
-      ctx.font = 'bold 30px Tahoma, sans-serif';
-      ctx.fillText(`جهت بازدید و اطلاعات بیشتر تماس بگیرید: 📞 ${settings?.phone1 || 'دفتر املاک'}`, canvas.width - 60, canvas.height - 80);
+        // Footer Contact
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = 'bold 30px Tahoma, sans-serif';
+        ctx.fillText(`جهت بازدید و اطلاعات بیشتر تماس بگیرید: 📞 ${settings?.phone1 || 'دفتر املاک'}`, canvas.width - 60, canvas.height - 80);
 
-      // Convert to image and trigger download
-      const dataUrl = canvas.toDataURL('image/png');
-      const a = document.createElement('a');
-      a.href = dataUrl;
-      a.download = `${activeTab}_${property.code || 'property'}.png`;
-      a.click();
-      toast.success(`تصویر با کیفیت عالی برای ${activeTab === 'story' ? 'استوری' : activeTab === 'reels' ? 'ریلز' : 'پست'} ذخیره شد`);
+        // Convert to image and trigger download
+        const dataUrl = canvas.toDataURL('image/png');
+        const a = document.createElement('a');
+        a.href = dataUrl;
+        a.download = `${activeTab}_${property.code || 'property'}.png`;
+        a.click();
+        toast.success(`تصویر با کیفیت عالی برای ${activeTab === 'story' ? 'استوری' : activeTab === 'reels' ? 'ریلز' : 'پست'} ذخیره شد`);
+      } finally {
+        resolve();
+      }
     };
 
     if (activeImgUrl) {
@@ -271,7 +295,9 @@ export const InstagramPropertyPublisherModal: React.FC<InstagramPropertyPublishe
     } else {
       drawOverlayText();
     }
-  };
+  }));
+
+  if (!isOpen || !property) return null;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto" dir="rtl">
@@ -448,10 +474,11 @@ export const InstagramPropertyPublisherModal: React.FC<InstagramPropertyPublishe
                   <button
                     type="button"
                     onClick={handleDownloadBanner}
-                    className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+                    disabled={isLocked('download-banner')}
+                    className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     <Download size={14} />
-                    <span>دانلود تصویر پست (PNG با کیفیت ۱۰۸۰×۱۰۸۰)</span>
+                    <span>{isLocked('download-banner') ? 'در حال آماده‌سازی...' : 'دانلود تصویر پست (PNG با کیفیت ۱۰۸۰×۱۰۸۰)'}</span>
                   </button>
                 </div>
               </div>
@@ -556,10 +583,11 @@ export const InstagramPropertyPublisherModal: React.FC<InstagramPropertyPublishe
                 <button
                   type="button"
                   onClick={handleDownloadBanner}
-                  className="px-5 py-2.5 bg-purple-700 hover:bg-purple-800 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5 cursor-pointer mt-2"
+                  disabled={isLocked('download-banner')}
+                  className="px-5 py-2.5 bg-purple-700 hover:bg-purple-800 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5 cursor-pointer mt-2 disabled:opacity-50"
                 >
                   <Download size={15} />
-                  <span>دانلود بنر عمودی استوری (PNG استاندارد ۱۰۸۰×۱۹۲۰)</span>
+                  <span>{isLocked('download-banner') ? 'در حال آماده‌سازی...' : 'دانلود بنر عمودی استوری (PNG استاندارد ۱۰۸۰×۱۹۲۰)'}</span>
                 </button>
               </div>
 
@@ -744,10 +772,11 @@ export const InstagramPropertyPublisherModal: React.FC<InstagramPropertyPublishe
             <button
               type="button"
               onClick={handleDownloadBanner}
-              className="px-5 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-purple-600 hover:from-rose-700 hover:to-purple-700 text-white font-bold text-xs flex items-center gap-2 shadow-md cursor-pointer"
+              disabled={isLocked('download-banner')}
+              className="px-5 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-purple-600 hover:from-rose-700 hover:to-purple-700 text-white font-bold text-xs flex items-center gap-2 shadow-md cursor-pointer disabled:opacity-50"
             >
               <Download size={15} />
-              <span>دانلود بنر باکیفیت (PNG)</span>
+              <span>{isLocked('download-banner') ? 'در حال آماده‌سازی...' : 'دانلود بنر باکیفیت (PNG)'}</span>
             </button>
           </div>
         </div>

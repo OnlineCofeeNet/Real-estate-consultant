@@ -20,6 +20,8 @@ import {
   resetAllShortcuts 
 } from '../hooks/useKeyboardShortcuts';
 import toast from 'react-hot-toast';
+import { useDebounce } from '../hooks/useDebounce';
+import { useSubmitLock } from '../hooks/useSubmitLock';
 
 interface KeyboardShortcutsModalProps {
   isOpen: boolean;
@@ -31,6 +33,8 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({ 
   const [recordedCombo, setRecordedCombo] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'all' | 'actions' | 'navigation' | 'system'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebounce(searchQuery, 300);
+  const { isLocked, runWithLock } = useSubmitLock();
 
   if (!isOpen) return null;
 
@@ -63,11 +67,11 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({ 
     }
   };
 
-  const handleReset = () => {
+  const handleReset = () => runWithLock('reset-shortcuts', async () => {
     resetAllShortcuts();
     setEditingId(null);
     toast.success('تمامی کلیدهای میانبر به حالت پیش‌فرض کارخانه بازنشانی شدند.');
-  };
+  });
 
   const formatKeyDisplay = (keyCombo: string) => {
     return keyCombo
@@ -83,10 +87,10 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({ 
 
   const filteredShortcuts = DEFAULT_SHORTCUTS.filter(item => {
     const matchesTab = activeTab === 'all' || item.category === activeTab;
-    const matchesSearch = !searchQuery || 
-      item.title.includes(searchQuery) || 
-      item.description.includes(searchQuery) ||
-      getEffectiveShortcut(item.id).includes(searchQuery.toLowerCase());
+    const matchesSearch = !debouncedSearchQuery || 
+      item.title.includes(debouncedSearchQuery) || 
+      item.description.includes(debouncedSearchQuery) ||
+      getEffectiveShortcut(item.id).includes(debouncedSearchQuery.toLowerCase());
     return matchesTab && matchesSearch;
   });
 
@@ -230,7 +234,8 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({ 
           <button
             type="button"
             onClick={handleReset}
-            className="flex items-center gap-1.5 text-slate-600 hover:text-rose-600 px-3 py-1.5 rounded-xl hover:bg-rose-50 transition-colors"
+            disabled={isLocked('reset-shortcuts')}
+            className="flex items-center gap-1.5 text-slate-600 hover:text-rose-600 px-3 py-1.5 rounded-xl hover:bg-rose-50 transition-colors disabled:opacity-50"
             title="بازنشانی همه کلیدها به پیش‌فرض"
           >
             <RotateCcw size={14} />

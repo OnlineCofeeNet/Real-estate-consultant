@@ -475,6 +475,32 @@ export async function loginWithUserSelection(username: string): Promise<StoredSe
   }
 }
 
+export async function claimInitialPassword(username: string, password: string): Promise<StoredSession> {
+  const normalizedUsername = username.trim().toLowerCase();
+  if (!isValidPassword(password)) {
+    throw new Error('رمز عبور باید حداقل ۸ کاراکتر و شامل حروف و ارقام باشد.');
+  }
+  const { data } = await axios.post('/api/auth/claim-password', {
+    username: normalizedUsername,
+    password
+  });
+  if (!data?.success || !data?.token) {
+    throw new Error(data?.error || 'خطا در ثبت رمز عبور اولیه.');
+  }
+  clearFailedAttempts();
+  setAuthToken(data.token);
+  const session = establishSession({
+    id: data.user.id,
+    username: data.user.username,
+    displayName: data.user.displayName || data.user.username,
+    role: data.user.role,
+    roleLabel: data.user.roleLabel,
+    token: data.token
+  });
+  await writeAuthAudit(`تنظیم رمز عبور اولیه و ورود: ${data.user.username}`, String(data.user.id));
+  return session;
+}
+
 export function establishDirectAccessSession(): StoredSession {
   const session = establishSession({
     id: 2,

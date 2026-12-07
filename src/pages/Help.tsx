@@ -46,6 +46,9 @@ import {
   saveCustomShortcut, 
   resetAllShortcuts 
 } from '../hooks/useKeyboardShortcuts';
+import { useDebounce } from '../hooks/useDebounce';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { compactPayload, normalizeOptionalString } from '../utils/payloadNormalizer';
 
 export default function Help() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -83,9 +86,11 @@ export default function Help() {
   // --- SHORTCUTS TAB STATE ---
   const [shortcutCategory, setShortcutCategory] = useState<'all' | 'actions' | 'navigation' | 'system'>('all');
   const [shortcutSearch, setShortcutSearch] = useState('');
+  const debouncedShortcutSearch = useDebounce(shortcutSearch, 300);
   const [editingShortcutId, setEditingShortcutId] = useState<string | null>(null);
   const [recordedCombo, setRecordedCombo] = useState<string>('');
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const { isLocked, runWithLock } = useSubmitLock();
 
   const copyToClipboard = (text: string, fieldName: string) => {
     navigator.clipboard.writeText(text);
@@ -164,15 +169,16 @@ export default function Help() {
 
   const filteredShortcuts = DEFAULT_SHORTCUTS.filter(item => {
     const matchesCategory = shortcutCategory === 'all' || item.category === shortcutCategory;
-    const matchesSearch = !shortcutSearch || 
-      item.title.includes(shortcutSearch) || 
-      item.description.includes(shortcutSearch) ||
-      getEffectiveShortcut(item.id).includes(shortcutSearch.toLowerCase());
+    const matchesSearch = !debouncedShortcutSearch || 
+      item.title.includes(debouncedShortcutSearch) || 
+      item.description.includes(debouncedShortcutSearch) ||
+      getEffectiveShortcut(item.id).includes(debouncedShortcutSearch.toLowerCase());
     return matchesCategory && matchesSearch;
   });
 
   // --- TICKETS & CARTABLE STATE ---
   const [ticketSearch, setTicketSearch] = useState('');
+  const debouncedTicketSearch = useDebounce(ticketSearch, 300);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [ticketForm, setTicketForm] = useState<{
     senderName: string;
@@ -201,8 +207,8 @@ export default function Help() {
 
   const filteredTickets = tickets.filter(t => {
     if (statusFilter !== 'all' && t.status !== statusFilter) return false;
-    if (ticketSearch) {
-      const q = ticketSearch.toLowerCase();
+    if (debouncedTicketSearch) {
+      const q = debouncedTicketSearch.toLowerCase();
       const matchSub = t.subject?.toLowerCase().includes(q);
       const matchMsg = t.message?.toLowerCase().includes(q);
       const matchSender = t.senderName?.toLowerCase().includes(q);
@@ -212,74 +218,77 @@ export default function Help() {
     return true;
   });
 
-  const handleSubmitTicket = async (e: React.FormEvent) => {
+  const handleSubmitTicket = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!ticketForm.senderName || !ticketForm.message) {
-      toast.error('لطفاً نام فرستنده و متن پیام را وارد کنید.');
-      return;
-    }
+    return runWithLock('submit-ticket', async () => {
+      if (!ticketForm.senderName.trim() || !ticketForm.message.trim()) {
+        toast.error('لطفاً نام فرستنده و متن پیام را وارد کنید.');
+        return;
+      }
 
-    setIsSubmittingTicket(true);
-    const toastId = toast.loading('هوش مصنوعی در حال تحلیل پیام بر اساس داده‌های نرم‌افزار و آماده‌سازی پیشنهاد به مدیر...');
-    const ticketNumber = `تیکت-${moment().format('jYYjMM')}-${Math.floor(100 + Math.random() * 900)}`;
+      setIsSubmittingTicket(true);
+      const toastId = toast.loading('هوش مصنوعی در حال تحلیل پیام بر اساس داده‌های نرم‌افزار و آماده‌سازی پیشنهاد به مدیر...');
+      const ticketNumber = `تیکت-${moment().format('jYYjMM')}-${Math.floor(100 + Math.random() * 900)}`;
 
-    try {
-      const aiRes = await axios.post('/api/ai/analyze-ticket', {
-        ticketNumber,
-        senderName: ticketForm.senderName,
-        senderPhone: ticketForm.senderPhone,
-        senderPlatform: ticketForm.senderPlatform,
-        category: ticketForm.category,
-        message: ticketForm.message,
-        agencyName: agencyName
-      });
+      try {
+        const aiPayload = compactPayload({
+          ticketNumber,
+          senderName: ticketForm.senderName.trim(),
+          senderPhone: normalizeOptionalString(ticketForm.senderPhone),
+          senderPlatform: ticketForm.senderPlatform,
+          category: ticketForm.category,
+          message: ticketForm.message.trim(),
+          agencyName: normalizeOptionalString(agencyName)
+        });
+        const aiRes = await axios.post('/api/ai/analyze-ticket', aiPayload);
 
-      const analysisData = aiRes.data;
+        const analysisData = aiRes.data;
 
-      const newTicket: SupportTicket = {
-        ticketNumber,
-        agencyId: settings?.agencyId || 'default',
-        senderName: ticketForm.senderName,
-        senderPhone: ticketForm.senderPhone,
-        senderPlatform: ticketForm.senderPlatform,
-        subject: ticketForm.subject || `درخواست شماره ${ticketNumber}`,
-        message: ticketForm.message,
-        category: ticketForm.category,
-        aiAnalysis: analysisData?.aiAnalysis || 'پیام توسط هوش مصنوعی بررسی شد.',
-        aiSuggestedReply: analysisData?.aiSuggestedReply || 'پاسخ پیشنهادی آماده شد.',
-        aiDraftOptions: analysisData?.aiDraftOptions || {
-          formal: analysisData?.aiSuggestedReply || '',
-          friendly: `با سلام و احترام خدمت شما ${ticketForm.senderName} گرامی، پیام شما بررسی گردید. با احترام، ${agencyName}`,
-          short: `با سلام، پیام شما دریافت شد و در دست اقدام است. با تشکر، ${agencyName}`
-        },
-        aiModelUsed: analysisData?.model || 'gemini',
-        status: 'pending_manager',
-        createdAt: Date.now()
-      };
+        const newTicket: SupportTicket = {
+          ticketNumber,
+          agencyId: settings?.agencyId || 'default',
+          senderName: ticketForm.senderName.trim(),
+          senderPhone: normalizeOptionalString(ticketForm.senderPhone) || '',
+          senderPlatform: ticketForm.senderPlatform,
+          subject: normalizeOptionalString(ticketForm.subject) || `درخواست شماره ${ticketNumber}`,
+          message: ticketForm.message.trim(),
+          category: ticketForm.category,
+          aiAnalysis: analysisData?.aiAnalysis || 'پیام توسط هوش مصنوعی بررسی شد.',
+          aiSuggestedReply: analysisData?.aiSuggestedReply || 'پاسخ پیشنهادی آماده شد.',
+          aiDraftOptions: analysisData?.aiDraftOptions || {
+            formal: analysisData?.aiSuggestedReply || '',
+            friendly: `با سلام و احترام خدمت شما ${ticketForm.senderName.trim()} گرامی، پیام شما بررسی گردید. با احترام، ${agencyName}`,
+            short: `با سلام، پیام شما دریافت شد و در دست اقدام است. با تشکر، ${agencyName}`
+          },
+          aiModelUsed: analysisData?.model || 'gemini',
+          status: 'pending_manager',
+          createdAt: Date.now()
+        };
 
-      await db.tickets.add(newTicket);
-      toast.success(
-        'پیام توسط هوش مصنوعی بررسی شد و پاسخ پیشنهادی منحصراً جهت بررسی و تایید به کارتابل مدیر املاک ارسال گردید.',
-        { id: toastId, duration: 6000 }
-      );
+        await db.tickets.add(newTicket);
+        toast.success(
+          'پیام توسط هوش مصنوعی بررسی شد و پاسخ پیشنهادی منحصراً جهت بررسی و تایید به کارتابل مدیر املاک ارسال گردید.',
+          { id: toastId, duration: 6000 }
+        );
 
-      setTicketForm({
-        senderName: '',
-        senderPhone: '',
-        senderPlatform: 'web',
-        subject: '',
-        message: '',
-        category: 'general'
-      });
+        setTicketForm({
+          senderName: '',
+          senderPhone: '',
+          senderPlatform: 'web',
+          subject: '',
+          message: '',
+          category: 'general'
+        });
 
-      switchTab('manager_cartable');
-      setSelectedTicket(newTicket);
-      setEditedReply(newTicket.aiDraftOptions?.formal || newTicket.aiSuggestedReply || '');
-    } catch (err: any) {
-      toast.error(`خطا در ثبت و تحلیل تیکت: ${err.message}`, { id: toastId });
-    } finally {
-      setIsSubmittingTicket(false);
-    }
+        switchTab('manager_cartable');
+        setSelectedTicket(newTicket);
+        setEditedReply(newTicket.aiDraftOptions?.formal || newTicket.aiSuggestedReply || '');
+      } catch (err: any) {
+        toast.error(`خطا در ثبت و تحلیل تیکت: ${err.message}`, { id: toastId });
+      } finally {
+        setIsSubmittingTicket(false);
+      }
+    });
   };
 
   const handleSelectTicket = (t: SupportTicket) => {
@@ -295,14 +304,14 @@ export default function Help() {
     }
   };
 
-  const handleApproveAndDispatch = async () => {
+  const handleApproveAndDispatch = () => runWithLock('dispatch-ticket', async () => {
     if (!selectedTicket) return;
     if (!editedReply.trim()) {
       toast.error('متن پاسخ خالی است.');
       return;
     }
 
-    const recipient = selectedTicket.senderPhone || selectedTicket.senderName;
+    const recipient = normalizeOptionalString(selectedTicket.senderPhone) || normalizeOptionalString(selectedTicket.senderName);
     if (!recipient) {
       toast.error('شماره یا شناسه گیرنده جهت ارسال یافت نشد.');
       return;
@@ -312,26 +321,26 @@ export default function Help() {
     const toastId = toast.loading(`در حال تأیید و ارسال پاسخ مدیر به کاربر از طریق ${dispatchPlatform === 'bale' ? 'بله' : dispatchPlatform === 'telegram' ? 'تلگرام' : dispatchPlatform === 'rubika' ? 'روبیکا' : 'ایمیل'}...`);
 
     try {
-      const res = await axios.post('/api/support/approve-and-send', {
+      const res = await axios.post('/api/support/approve-and-send', compactPayload({
         ticketId: selectedTicket.id,
         ticketNumber: selectedTicket.ticketNumber,
         recipientContact: recipient,
         platform: dispatchPlatform,
-        replyMessage: editedReply,
+        replyMessage: editedReply.trim(),
         managerNote: 'تایید شده توسط مدیریت املاک'
-      });
+      }));
 
       if (res.data?.success) {
         if (selectedTicket.id) {
           await db.tickets.update(selectedTicket.id, {
             status: 'approved_sent',
-            managerApprovedReply: editedReply,
+            managerApprovedReply: editedReply.trim(),
             sentVia: dispatchPlatform,
             resolvedAt: Date.now()
           });
         }
         toast.success(`پاسخ با موفقیت به کاربر ارسال شد و وضعیت تیکت به «تایید و ارسال شده» تغییر یافت.`, { id: toastId });
-        setSelectedTicket(prev => prev ? ({ ...prev, status: 'approved_sent', managerApprovedReply: editedReply }) : null);
+        setSelectedTicket(prev => prev ? ({ ...prev, status: 'approved_sent', managerApprovedReply: editedReply.trim() }) : null);
       } else {
         toast.error(res.data?.error || 'خطا در ارسال پیام به کاربر. توکن ربات را در تنظیمات بررسی کنید.', { id: toastId });
       }
@@ -340,7 +349,7 @@ export default function Help() {
     } finally {
       setIsDispatching(false);
     }
-  };
+  });
 
   return (
     <div className="space-y-6 animate-in fade-in pb-20" dir="rtl">
@@ -1107,9 +1116,9 @@ export default function Help() {
                   <div className="pt-2 flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={isDispatching}
+                      disabled={isDispatching || isLocked('dispatch-ticket')}
                       onClick={handleApproveAndDispatch}
-                      className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 shadow-md shadow-emerald-600/20 transition-all cursor-pointer"
+                      className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 shadow-md shadow-emerald-600/20 transition-all cursor-pointer disabled:opacity-50"
                     >
                       {isDispatching ? (
                         <>
@@ -1258,8 +1267,8 @@ export default function Help() {
 
             <button
               type="submit"
-              disabled={isSubmittingTicket}
-              className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 shadow-md shadow-indigo-600/25 transition-all cursor-pointer"
+              disabled={isSubmittingTicket || isLocked('submit-ticket')}
+              className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 shadow-md shadow-indigo-600/25 transition-all cursor-pointer disabled:opacity-50"
             >
               {isSubmittingTicket ? (
                 <>

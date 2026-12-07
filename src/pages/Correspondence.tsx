@@ -43,6 +43,10 @@ import moment from 'moment-jalaali';
 import toast from 'react-hot-toast';
 import axios from 'axios';
 import { exportElementToPdf } from '../utils/pdfExport';
+import { useDebounce } from '../hooks/useDebounce';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { compactPayload, normalizeOptionalString } from '../utils/payloadNormalizer';
+import { sanitizeUrl } from '../utils/sanitize';
 
 // Standard Iranian Real Estate Templates
 const LETTER_TEMPLATES: {
@@ -122,6 +126,8 @@ export default function Correspondence() {
 
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebounce(searchQuery, 300);
+  const { isLocked, runWithLock } = useSubmitLock();
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'outgoing' | 'incoming' | 'circular'>('all');
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [tagFilter, setTagFilter] = useState<string>('all');
@@ -198,8 +204,8 @@ export default function Correspondence() {
       if (tagFilter !== 'all' && !item.tags.includes(tagFilter)) return false;
 
       // Query filter
-      if (searchQuery) {
-        const q = searchQuery.toLowerCase();
+      if (debouncedSearchQuery.trim()) {
+        const q = debouncedSearchQuery.toLowerCase().trim();
         const matchesSubject = item.subject?.toLowerCase().includes(q);
         const matchesNumber = item.letterNumber?.toLowerCase().includes(q);
         const matchesSender = item.sender?.toLowerCase().includes(q);
@@ -214,7 +220,7 @@ export default function Correspondence() {
 
       return true;
     });
-  }, [correspondences, activeTab, categoryFilter, typeFilter, tagFilter, searchQuery]);
+  }, [correspondences, activeTab, categoryFilter, typeFilter, tagFilter, debouncedSearchQuery]);
 
   // All unique tags for filter
   const allUniqueTags = useMemo(() => {
@@ -273,47 +279,49 @@ export default function Correspondence() {
       return;
     }
 
-    try {
-      const payload: CorrespondenceItem = {
-        letterNumber: letterForm.letterNumber || `۱۴۰۴/${Math.floor(100 + Math.random() * 900)}/م`,
-        letterDate: letterForm.letterDate || moment().format('jYYYY/jMM/jDD'),
-        subject: letterForm.subject.trim(),
-        category: (letterForm.category || 'outgoing') as LetterCategory,
-        letterType: (letterForm.letterType || 'official') as LetterType,
-        sender: letterForm.sender || agencyName,
-        senderPhone: letterForm.senderPhone,
-        recipient: letterForm.recipient || 'عموم مراجعین / پرسنل',
-        recipientPhone: letterForm.recipientPhone,
-        recipientEmail: letterForm.recipientEmail,
-        content: letterForm.content.trim(),
-        paperSize: (letterForm.paperSize || 'A4') as LetterPaperSize,
-        hasLetterhead: letterForm.hasLetterhead !== false,
-        hasStamp: letterForm.hasStamp !== false,
-        hasSignature: letterForm.hasSignature !== false,
-        signatureName: letterForm.signatureName || settings?.accountHolderName || 'مدیریت مشاور املاک',
-        copyTo: letterForm.copyTo,
-        attachmentsSummary: letterForm.attachmentsSummary || 'ندارد',
-        scannedImageBase64: letterForm.scannedImageBase64,
-        tags: letterForm.tags && letterForm.tags.length > 0 ? letterForm.tags : ['مکاتبه اداری'],
-        status: (letterForm.status || 'signed') as LetterStatus,
-        createdAt: Date.now(),
-        updatedAt: Date.now()
-      };
+    await runWithLock('save-letter', async () => {
+      try {
+        const payload: CorrespondenceItem = compactPayload({
+          letterNumber: normalizeOptionalString(letterForm.letterNumber) || `۱۴۰۴/${Math.floor(100 + Math.random() * 900)}/م`,
+          letterDate: normalizeOptionalString(letterForm.letterDate) || moment().format('jYYYY/jMM/jDD'),
+          subject: letterForm.subject!.trim(),
+          category: (letterForm.category || 'outgoing') as LetterCategory,
+          letterType: (letterForm.letterType || 'official') as LetterType,
+          sender: normalizeOptionalString(letterForm.sender) || agencyName,
+          senderPhone: normalizeOptionalString(letterForm.senderPhone),
+          recipient: normalizeOptionalString(letterForm.recipient) || 'عموم مراجعین / پرسنل',
+          recipientPhone: normalizeOptionalString(letterForm.recipientPhone),
+          recipientEmail: normalizeOptionalString(letterForm.recipientEmail),
+          content: letterForm.content!.trim(),
+          paperSize: (letterForm.paperSize || 'A4') as LetterPaperSize,
+          hasLetterhead: letterForm.hasLetterhead !== false,
+          hasStamp: letterForm.hasStamp !== false,
+          hasSignature: letterForm.hasSignature !== false,
+          signatureName: normalizeOptionalString(letterForm.signatureName) || settings?.accountHolderName || 'مدیریت مشاور املاک',
+          copyTo: normalizeOptionalString(letterForm.copyTo),
+          attachmentsSummary: normalizeOptionalString(letterForm.attachmentsSummary) || 'ندارد',
+          scannedImageBase64: sanitizeUrl(letterForm.scannedImageBase64) || undefined,
+          tags: letterForm.tags && letterForm.tags.length > 0 ? letterForm.tags : ['مکاتبه اداری'],
+          status: (letterForm.status || 'signed') as LetterStatus,
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        });
 
-      if (editingLetterId) {
-        await db.correspondences.update(editingLetterId, payload as any);
-        toast.success('نامه با موفقیت به‌روزرسانی شد.');
-      } else {
-        await db.correspondences.add(payload);
-        toast.success('نامه با موفقیت در دبیرخانه ذخیره گردید.');
+        if (editingLetterId) {
+          await db.correspondences.update(editingLetterId, payload as any);
+          toast.success('نامه با موفقیت به‌روزرسانی شد.');
+        } else {
+          await db.correspondences.add(payload);
+          toast.success('نامه با موفقیت در دبیرخانه ذخیره گردید.');
+        }
+
+        // Reset and go to All
+        setEditingLetterId(null);
+        setActiveTab('all');
+      } catch (err: any) {
+        toast.error(`خطا در ذخیره نامه: ${err.message}`);
       }
-
-      // Reset and go to All
-      setEditingLetterId(null);
-      setActiveTab('all');
-    } catch (err: any) {
-      toast.error(`خطا در ذخیره نامه: ${err.message}`);
-    }
+    });
   };
 
   // Edit existing letter
@@ -327,10 +335,11 @@ export default function Correspondence() {
   // Delete letter
   const handleDeleteLetter = async (id?: number) => {
     if (!id) return;
-    if (window.confirm('آیا از حذف این نامه از بایگانی اطمینان دارید؟')) {
+    if (!window.confirm('آیا از حذف این نامه از بایگانی اطمینان دارید؟')) return;
+    await runWithLock(`delete-letter-${id}`, async () => {
       await db.correspondences.delete(id);
       toast.success('نامه با موفقیت حذف شد.');
-    }
+    });
   };
 
   // Handle Scanning / Image Upload for AI
@@ -354,78 +363,82 @@ export default function Correspondence() {
       return;
     }
 
-    setIsAiLoading(true);
-    try {
-      const res = await axios.post('/api/ai/analyze-letter', {
-        imageBase64: scannedImage,
-        agencyName: agencyName
-      });
+    await runWithLock('ai-ocr', async () => {
+      setIsAiLoading(true);
+      try {
+        const res = await axios.post('/api/ai/analyze-letter', compactPayload({
+          imageBase64: scannedImage,
+          agencyName: agencyName
+        }));
 
-      if (res.data?.success) {
-        const drafts = res.data.draftResponses || {
-          formal: res.data.suggestedDraftResponse || `بسمه تعالی\nعطف به نامه واصله پیرامون موضوع مطروحه، به اطلاع می‌رساند موارد مورد نظر بررسی گردیده و جهت ادامه مراحل در دست اقدام می‌باشد.\nبا احترام، مدیریت ${agencyName}`,
-          friendly: `با سلام و احترام،\nنامه شما پیرامون موضوع «${res.data.subject || 'معامله ملک'}» دریافت و بررسی شد. جهت هماهنگی و گفت‌وگو پیرامون جزئیات، خوشحال می‌شویم در اولین فرصت در دفتر املاک میزبان شما باشیم.\nبا احترام، ${agencyName}`,
-          short: `با سلام، نامه شما در دبیرخانه مشاور املاک «${agencyName}» ثبت شد و در دست بررسی است. جهت کسب اطلاعات بیشتر با شماره‌های دفتر تماس بگیرید.`
-        };
+        if (res.data?.success) {
+          const drafts = res.data.draftResponses || {
+            formal: res.data.suggestedDraftResponse || `بسمه تعالی\nعطف به نامه واصله پیرامون موضوع مطروحه، به اطلاع می‌رساند موارد مورد نظر بررسی گردیده و جهت ادامه مراحل در دست اقدام می‌باشد.\nبا احترام، مدیریت ${agencyName}`,
+            friendly: `با سلام و احترام،\nنامه شما پیرامون موضوع «${res.data.subject || 'معامله ملک'}» دریافت و بررسی شد. جهت هماهنگی و گفت‌وگو پیرامون جزئیات، خوشحال می‌شویم در اولین فرصت در دفتر املاک میزبان شما باشیم.\nبا احترام، ${agencyName}`,
+            short: `با سلام، نامه شما در دبیرخانه مشاور املاک «${agencyName}» ثبت شد و در دست بررسی است. جهت کسب اطلاعات بیشتر با شماره‌های دفتر تماس بگیرید.`
+          };
 
-        setAiResult({
-          extractedText: res.data.extractedText,
-          subject: res.data.subject,
-          sender: res.data.sender,
-          letterDate: res.data.letterDate,
-          letterNumber: res.data.letterNumber,
-          letterType: res.data.letterType,
-          tags: res.data.tags || ['وارده', 'هوش مصنوعی'],
-          suggestedDraftResponse: drafts.formal,
-          draftResponses: drafts
-        });
-        toast.success('استخراج متن، برچسب‌گذاری و تدوین ۳ پیشنهاد پاسخ (رسمی، دوستانه، کوتاه) انجام شد!');
-      } else {
-        toast.error(res.data?.error || 'خطا در تحلیل هوش مصنوعی');
+          setAiResult({
+            extractedText: res.data.extractedText,
+            subject: res.data.subject,
+            sender: res.data.sender,
+            letterDate: res.data.letterDate,
+            letterNumber: res.data.letterNumber,
+            letterType: res.data.letterType,
+            tags: res.data.tags || ['وارده', 'هوش مصنوعی'],
+            suggestedDraftResponse: drafts.formal,
+            draftResponses: drafts
+          });
+          toast.success('استخراج متن، برچسب‌گذاری و تدوین ۳ پیشنهاد پاسخ (رسمی، دوستانه، کوتاه) انجام شد!');
+        } else {
+          toast.error(res.data?.error || 'خطا در تحلیل هوش مصنوعی');
+        }
+      } catch (err: any) {
+        toast.error(`خطا در برقراری ارتباط با سرویس هوش مصنوعی: ${err.message}`);
+      } finally {
+        setIsAiLoading(false);
       }
-    } catch (err: any) {
-      toast.error(`خطا در برقراری ارتباط با سرویس هوش مصنوعی: ${err.message}`);
-    } finally {
-      setIsAiLoading(false);
-    }
+    });
   };
 
   // Save scanned incoming letter
   const handleSaveScannedLetter = async () => {
     if (!aiResult) return;
-    try {
-      const activeDraft = (aiResult.draftResponses && aiResult.draftResponses[selectedDraftTone]) || aiResult.suggestedDraftResponse;
-      const payload: CorrespondenceItem = {
-        letterNumber: aiResult.letterNumber || `وارده-${Math.floor(1000 + Math.random() * 9000)}`,
-        letterDate: aiResult.letterDate || moment().format('jYYYY/jMM/jDD'),
-        subject: aiResult.subject,
-        category: 'incoming',
-        letterType: aiResult.letterType || 'official',
-        sender: aiResult.sender || 'مشتری / متقاضی محترم',
-        recipient: agencyName,
-        content: aiResult.extractedText,
-        paperSize: 'A4',
-        hasLetterhead: false,
-        hasStamp: false,
-        hasSignature: false,
-        scannedImageBase64: scannedImage || undefined,
-        tags: aiResult.tags,
-        aiExtractedText: aiResult.extractedText,
-        aiSuggestedReply: activeDraft,
-        aiDraftReplies: aiResult.draftResponses,
-        status: 'archived',
-        createdAt: Date.now(),
-        updatedAt: Date.now()
-      };
+    await runWithLock('save-scanned', async () => {
+      try {
+        const activeDraft = (aiResult.draftResponses && aiResult.draftResponses[selectedDraftTone]) || aiResult.suggestedDraftResponse;
+        const payload: CorrespondenceItem = compactPayload({
+          letterNumber: normalizeOptionalString(aiResult.letterNumber) || `وارده-${Math.floor(1000 + Math.random() * 9000)}`,
+          letterDate: normalizeOptionalString(aiResult.letterDate) || moment().format('jYYYY/jMM/jDD'),
+          subject: normalizeOptionalString(aiResult.subject) || 'نامه وارده',
+          category: 'incoming',
+          letterType: aiResult.letterType || 'official',
+          sender: normalizeOptionalString(aiResult.sender) || 'مشتری / متقاضی محترم',
+          recipient: agencyName,
+          content: aiResult.extractedText,
+          paperSize: 'A4',
+          hasLetterhead: false,
+          hasStamp: false,
+          hasSignature: false,
+          scannedImageBase64: sanitizeUrl(scannedImage) || undefined,
+          tags: aiResult.tags,
+          aiExtractedText: aiResult.extractedText,
+          aiSuggestedReply: activeDraft,
+          aiDraftReplies: aiResult.draftResponses,
+          status: 'archived',
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        });
 
-      await db.correspondences.add(payload);
-      toast.success('نامه دریافتی با موفقیت اسکن، برچسب‌گذاری و بایگانی شد.');
-      setScannedImage(null);
-      setAiResult(null);
-      setActiveTab('incoming');
-    } catch (err: any) {
-      toast.error(`خطا: ${err.message}`);
-    }
+        await db.correspondences.add(payload);
+        toast.success('نامه دریافتی با موفقیت اسکن، برچسب‌گذاری و بایگانی شد.');
+        setScannedImage(null);
+        setAiResult(null);
+        setActiveTab('incoming');
+      } catch (err: any) {
+        toast.error(`خطا: ${err.message}`);
+      }
+    });
   };
 
   // Use AI draft response to create an outgoing reply letter
@@ -458,37 +471,39 @@ export default function Correspondence() {
 
   // Send letter via Bot (Telegram, Bale, Rubika)
   const handleSendViaBot = async () => {
-    const contact = letterForm.recipientPhone || letterForm.recipient;
+    const contact = normalizeOptionalString(letterForm.recipientPhone) || normalizeOptionalString(letterForm.recipient);
     if (!contact) {
       toast.error('لطفاً شماره تماس یا شناسه چت گیرنده را وارد نمایید.');
       return;
     }
-    if (!letterForm.content) {
+    if (!letterForm.content?.trim()) {
       toast.error('متن نامه خالی است.');
       return;
     }
 
-    setIsSendingViaBot(true);
-    try {
-      const res = await axios.post('/api/correspondence/send-letter', {
-        platform: selectedBotPlatform,
-        recipientContact: contact,
-        letterTitle: letterForm.subject,
-        letterNumber: letterForm.letterNumber,
-        letterContent: letterForm.content,
-        agencyName: agencyName
-      });
+    await runWithLock('send-bot', async () => {
+      setIsSendingViaBot(true);
+      try {
+        const res = await axios.post('/api/correspondence/send-letter', compactPayload({
+          platform: selectedBotPlatform,
+          recipientContact: contact,
+          letterTitle: normalizeOptionalString(letterForm.subject),
+          letterNumber: normalizeOptionalString(letterForm.letterNumber),
+          letterContent: letterForm.content!.trim(),
+          agencyName: agencyName
+        }));
 
-      if (res.data?.success) {
-        toast.success(`نامه با موفقیت از طریق ربات ${selectedBotPlatform === 'bale' ? 'بله' : selectedBotPlatform === 'rubika' ? 'روبیکا' : 'تلگرام'} برای ${contact} ارسال شد.`);
-      } else {
-        toast.error(res.data?.error || res.data?.details || 'خطا در ارسال پیام');
+        if (res.data?.success) {
+          toast.success(`نامه با موفقیت از طریق ربات ${selectedBotPlatform === 'bale' ? 'بله' : selectedBotPlatform === 'rubika' ? 'روبیکا' : 'تلگرام'} برای ${contact} ارسال شد.`);
+        } else {
+          toast.error(res.data?.error || res.data?.details || 'خطا در ارسال پیام');
+        }
+      } catch (err: any) {
+        toast.error(`خطا: ${err.message}`);
+      } finally {
+        setIsSendingViaBot(false);
       }
-    } catch (err: any) {
-      toast.error(`خطا: ${err.message}`);
-    } finally {
-      setIsSendingViaBot(false);
-    }
+    });
   };
 
   // Print Letter
@@ -709,10 +724,10 @@ export default function Correspondence() {
               </label>
 
               <div className="border-2 border-dashed border-purple-300 hover:border-purple-500 rounded-3xl p-6 text-center bg-purple-50/30 transition-all flex flex-col items-center justify-center min-h-[220px]">
-                {scannedImage ? (
+                {sanitizeUrl(scannedImage) ? (
                   <div className="relative group w-full flex flex-col items-center">
                     <img 
-                      src={scannedImage} 
+                      src={sanitizeUrl(scannedImage)!} 
                       alt="اسکن نامه" 
                       className="max-h-60 rounded-xl object-contain border border-purple-200 shadow-sm" 
                     />
@@ -744,10 +759,10 @@ export default function Correspondence() {
 
               <button
                 type="button"
-                disabled={!scannedImage || isAiLoading}
+                disabled={!scannedImage || isAiLoading || isLocked('ai-ocr')}
                 onClick={handleRunAiAnalysis}
                 className={`w-full py-3 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 shadow-md transition-all ${
-                  !scannedImage || isAiLoading
+                  !scannedImage || isAiLoading || isLocked('ai-ocr')
                     ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
                     : 'bg-purple-600 hover:bg-purple-700 text-white shadow-purple-600/25'
                 }`}
@@ -879,10 +894,11 @@ export default function Correspondence() {
                   <div className="pt-2 flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={isLocked('save-scanned')}
                       onClick={handleSaveScannedLetter}
-                      className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs shadow-xs"
+                      className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs shadow-xs disabled:opacity-50"
                     >
-                      ذخیره نامه وارده در بایگانی
+                      {isLocked('save-scanned') ? 'در حال ذخیره...' : 'ذخیره نامه وارده در بایگانی'}
                     </button>
                     <button
                       type="button"
@@ -1141,12 +1157,12 @@ export default function Correspondence() {
 
                   <button
                     type="button"
-                    disabled={isSendingViaBot}
+                    disabled={isSendingViaBot || isLocked('send-bot')}
                     onClick={handleSendViaBot}
-                    className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs"
+                    className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs disabled:opacity-50"
                   >
                     <Send size={13} />
-                    <span>ارسال فوری به مخاطب</span>
+                    <span>{isSendingViaBot || isLocked('send-bot') ? 'در حال ارسال...' : 'ارسال فوری به مخاطب'}</span>
                   </button>
                 </div>
               </div>
@@ -1171,10 +1187,11 @@ export default function Correspondence() {
                   </button>
                   <button
                     type="button"
+                    disabled={isLocked('save-letter')}
                     onClick={handleSaveLetter}
-                    className="px-6 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-600/20"
+                    className="px-6 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-600/20 disabled:opacity-50"
                   >
-                    {editingLetterId ? 'ذخیره تغییرات' : 'ثبت در دبیرخانه'}
+                    {isLocked('save-letter') ? 'در حال ثبت...' : (editingLetterId ? 'ذخیره تغییرات' : 'ثبت در دبیرخانه')}
                   </button>
                 </div>
               </div>
@@ -1191,15 +1208,16 @@ export default function Correspondence() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => exportElementToPdf(printAreaRef.current, {
+                  disabled={isLocked('export-pdf')}
+                  onClick={() => runWithLock('export-pdf', () => exportElementToPdf(printAreaRef.current, {
                     fileName: `نامه_${(letterForm.letterNumber || 'اداری').replace(/[\/\\?%*:|"<>]/g, '-')}.pdf`,
                     paperSize: letterForm.paperSize === 'A5' ? 'a5' : 'a4'
-                  })}
-                  className="px-3 py-1 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-800 rounded-xl text-xs font-bold flex items-center gap-1 shadow-2xs cursor-pointer"
+                  }))}
+                  className="px-3 py-1 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-800 rounded-xl text-xs font-bold flex items-center gap-1 shadow-2xs cursor-pointer disabled:opacity-50"
                   title="دانلود و ذخیره مستقیم فایل PDF نامه در سیستم بدون نیاز به پرینتر"
                 >
                   <Download size={14} className="text-indigo-600" />
-                  <span>خروجی PDF</span>
+                  <span>{isLocked('export-pdf') ? 'در حال تولید...' : 'خروجی PDF'}</span>
                 </button>
                 <button
                   type="button"
@@ -1225,9 +1243,9 @@ export default function Correspondence() {
                   <div className="flex items-start justify-between">
                     {/* Logo & Agency Name */}
                     <div className="flex items-center gap-3">
-                      {settings?.logoBase64 ? (
+                      {sanitizeUrl(settings?.logoBase64) ? (
                         <img 
-                          src={settings.logoBase64} 
+                          src={sanitizeUrl(settings?.logoBase64)!} 
                           alt="لوگو" 
                           className="w-14 h-14 object-contain rounded-xl" 
                         />
@@ -1294,9 +1312,9 @@ export default function Correspondence() {
 
                   <div className="relative w-28 h-20 flex items-center justify-center">
                     {/* Stamp */}
-                    {letterForm.hasStamp && settings?.stampBase64 && (
+                    {letterForm.hasStamp && sanitizeUrl(settings?.stampBase64) && (
                       <img 
-                        src={settings.stampBase64} 
+                        src={sanitizeUrl(settings?.stampBase64)!} 
                         alt="مهر" 
                         className="absolute w-24 h-24 object-contain opacity-85 rotate-[-8deg] pointer-events-none" 
                       />
@@ -1460,8 +1478,9 @@ export default function Correspondence() {
 
                       <button
                         type="button"
+                        disabled={isLocked(`delete-letter-${letter.id}`)}
                         onClick={() => handleDeleteLetter(letter.id)}
-                        className="p-1.5 text-rose-500 hover:text-rose-700 rounded-lg hover:bg-rose-50 transition-colors"
+                        className="p-1.5 text-rose-500 hover:text-rose-700 rounded-lg hover:bg-rose-50 transition-colors disabled:opacity-50"
                         title="حذف نامه"
                       >
                         <Trash2 size={15} />

@@ -49,6 +49,7 @@ import {
   formatAuthError,
   fetchAvailableUsers,
   loginWithUserSelection,
+  claimInitialPassword,
   loginWithPattern,
   loginWithBiometric,
   type AppPermission,
@@ -56,6 +57,7 @@ import {
 } from '../services/auth';
 import { PatternLock } from './PatternLock';
 import { verifyBiometric } from '../utils/biometricAuth';
+import { useSubmitLock } from '../hooks/useSubmitLock';
 import type { UserRole } from '../types';
 import toast from 'react-hot-toast';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -111,6 +113,7 @@ const UserSelectionGate = () => {
   const [loading, setLoading] = useState(true);
   const [selectingUsername, setSelectingUsername] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const { runWithLock, isLocked } = useSubmitLock();
 
   useEffect(() => {
     fetchAvailableUsers()
@@ -124,16 +127,18 @@ const UserSelectionGate = () => {
   }, []);
 
   const handleSelect = async (username: string) => {
-    setError('');
-    setSelectingUsername(username);
-    try {
-      const session = await loginWithUserSelection(username);
-      toast.success(`خوش آمدید · ورود به عنوان ${session.displayName || session.username}`);
-      window.location.reload();
-    } catch (e: any) {
-      setError(formatAuthError(e, 'ورود انجام نشد.'));
-      setSelectingUsername(null);
-    }
+    await runWithLock('select-user', async () => {
+      setError('');
+      setSelectingUsername(username);
+      try {
+        const session = await loginWithUserSelection(username);
+        toast.success(`خوش آمدید · ورود به عنوان ${session.displayName || session.username}`);
+        window.location.reload();
+      } catch (e: any) {
+        setError(formatAuthError(e, 'ورود انجام نشد.'));
+        setSelectingUsername(null);
+      }
+    });
   };
 
   const getCardStyle = (role: UserRole) => {
@@ -212,7 +217,7 @@ const UserSelectionGate = () => {
 
                   <button
                     type="button"
-                    disabled={selectingUsername !== null}
+                    disabled={selectingUsername !== null || isLocked('select-user')}
                     onClick={() => handleSelect(u.username)}
                     className={`w-full py-2.5 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${st.btn}`}
                   >
@@ -476,51 +481,55 @@ const LoginForm = ({ onSwitch }: { onSwitch: (mode: string) => void }) => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
+  const [needsClaim, setNeedsClaim] = useState(false);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { runWithLock, isLocked } = useSubmitLock();
+  const busy = isLocked('login');
 
   const settings = useLiveQuery(() => db.settings.get(1));
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    setError('');
-    if (!username.trim()) return setError('لطفاً نام کاربری را وارد نمایید.');
-    if (!password) return setError('لطفاً رمز عبور را وارد نمایید.');
+    await runWithLock('login', async () => {
+      setError('');
+      if (!username.trim()) return setError('لطفاً نام کاربری را وارد نمایید.');
+      if (!password) return setError('لطفاً رمز عبور را وارد نمایید.');
 
-    setBusy(true);
-    try {
-      await login(username.trim(), password);
-      toast.success('ورود با موفقیت انجام شد ✨');
-      window.location.reload();
-    } catch (e: any) {
-      setError(formatAuthError(e, 'نام کاربری یا رمز عبور اشتباه است.'));
-    } finally {
-      setBusy(false);
-    }
+      try {
+        if (needsClaim) {
+          await claimInitialPassword(username.trim(), password);
+          toast.success('رمز عبور اولیه ثبت و ورود با موفقیت انجام شد ✨');
+          window.location.reload();
+          return;
+        }
+        await login(username.trim(), password);
+        toast.success('ورود با موفقیت انجام شد ✨');
+        window.location.reload();
+      } catch (e: any) {
+        const code = e?.response?.data?.code;
+        if (code === 'PASSWORD_SETUP_REQUIRED') {
+          setNeedsClaim(true);
+        }
+        setError(formatAuthError(e, 'نام کاربری یا رمز عبور اشتباه است.'));
+      }
+    });
   };
 
   const handleBiometricLogin = async () => {
-    setBusy(true);
-    setError('');
-    try {
-      const bioRes = await verifyBiometric(settings?.biometricCredentialId);
-      if (!bioRes.success) {
-        throw new Error(bioRes.error || 'احراز هویت بیومتریک انجام نشد.');
+    await runWithLock('login', async () => {
+      setError('');
+      try {
+        const bioRes = await verifyBiometric(settings?.biometricCredentialId);
+        if (!bioRes.success) {
+          throw new Error(bioRes.error || 'احراز هویت بیومتریک انجام نشد.');
+        }
+        await loginWithBiometric();
+        toast.success('ورود با اثر انگشت با موفقیت انجام شد ✨');
+        window.location.reload();
+      } catch (e: any) {
+        setError(formatAuthError(e, 'خطا در احراز هویت بیومتریک یا عدم پاسخ حسگر.'));
       }
-      await loginWithBiometric();
-      toast.success('ورود با اثر انگشت با موفقیت انجام شد ✨');
-      window.location.reload();
-    } catch (e: any) {
-      setError(formatAuthError(e, 'خطا در احراز هویت بیومتریک یا عدم پاسخ حسگر.'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleQuickAdmin = () => {
-    setUsername('admin');
-    setPassword('Admin@1234');
-    toast.success('اطلاعات پیش‌فرض مدیر سامانه درج شد');
+    });
   };
 
   return (
@@ -633,20 +642,16 @@ const LoginForm = ({ onSwitch }: { onSwitch: (mode: string) => void }) => {
           ) : (
             <>
               <LockKeyhole size={18} />
-              <span>ورود به سامانه</span>
+              <span>{needsClaim ? 'تنظیم رمز اولیه و ورود به سامانه' : 'ورود به سامانه'}</span>
             </>
           )}
         </button>
 
-        {/* Quick Admin Auto-fill for convenience */}
-        <button
-          type="button"
-          onClick={handleQuickAdmin}
-          className="w-full py-2 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
-        >
-          <Sparkles size={13} className="text-amber-500" />
-          <span>ورود سریع با حساب مدیر (admin / Admin@1234)</span>
-        </button>
+        {needsClaim && (
+          <div className="bg-amber-50 border border-amber-200 text-amber-800 p-3 rounded-xl text-xs font-medium">
+            برای این حساب کاربری هنوز رمزی تنظیم نشده است. یک رمز عبور جدید (حداقل ۸ کاراکتر شامل حروف و عدد) وارد کرده و دکمه ورود را بزنید.
+          </div>
+        )}
 
         {/* Alternative Authentication: Biometric / Fingerprint & Pattern Lock */}
         <div className="grid grid-cols-2 gap-2 pt-1">
@@ -736,53 +741,52 @@ const BotRecoveryCenter = ({ onBack }: { onBack: () => void }) => {
   const [newPassword, setNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [sentInfo, setSentInfo] = useState<{ username: string; message: string; testCode?: string } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { runWithLock, isLocked } = useSubmitLock();
+  const busy = isLocked('bot-recovery');
   const [error, setError] = useState('');
 
   const handleSendCode = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-    if (!identifier.trim()) {
-      setError('لطفاً نام کاربری یا شماره موبایل ثبت شده را وارد نمایید.');
-      return;
-    }
+    await runWithLock('bot-recovery', async () => {
+      setError('');
+      if (!identifier.trim()) {
+        setError('لطفاً نام کاربری یا شماره موبایل ثبت شده را وارد نمایید.');
+        return;
+      }
 
-    setBusy(true);
-    try {
-      const res = await sendBotRecoveryOtp(identifier.trim(), platform);
-      setSentInfo(res);
-      setStep(2);
-      toast.success(res.message || 'کد بازیابی ارسال گردید.');
-    } catch (err: any) {
-      setError(formatAuthError(err, 'خطا در ارسال کد بازیابی'));
-    } finally {
-      setBusy(false);
-    }
+      try {
+        const res = await sendBotRecoveryOtp(identifier.trim(), platform);
+        setSentInfo(res);
+        setStep(2);
+        toast.success(res.message || 'کد بازیابی ارسال گردید.');
+      } catch (err: any) {
+        setError(formatAuthError(err, 'خطا در ارسال کد بازیابی'));
+      }
+    });
   };
 
   const handleVerifyAndReset = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-    if (!otpCode.trim() || otpCode.trim().length < 5) {
-      setError('لطفاً کد تایید ۵ رقمی را کامل وارد نمایید.');
-      return;
-    }
+    await runWithLock('bot-recovery', async () => {
+      setError('');
+      if (!otpCode.trim() || otpCode.trim().length < 5) {
+        setError('لطفاً کد تایید ۵ رقمی را کامل وارد نمایید.');
+        return;
+      }
 
-    setBusy(true);
-    try {
-      const usernameToVerify = sentInfo?.username || identifier.trim();
-      const res = await verifyBotRecoveryAndResetPassword(usernameToVerify, otpCode.trim(), newPassword || undefined);
-      toast.success(res.message || 'هویت تایید شد!');
-      
-      // Auto-login if token was issued
-      setTimeout(() => {
-        window.location.reload();
-      }, 500);
-    } catch (err: any) {
-      setError(formatAuthError(err, 'کد تایید نامعتبر یا منقضی شده است.'));
-    } finally {
-      setBusy(false);
-    }
+      try {
+        const usernameToVerify = sentInfo?.username || identifier.trim();
+        const res = await verifyBotRecoveryAndResetPassword(usernameToVerify, otpCode.trim(), newPassword || undefined);
+        toast.success(res.message || 'هویت تایید شد!');
+        
+        // Auto-login if token was issued
+        setTimeout(() => {
+          window.location.reload();
+        }, 500);
+      } catch (err: any) {
+        setError(formatAuthError(err, 'کد تایید نامعتبر یا منقضی شده است.'));
+      }
+    });
   };
 
   return (
@@ -1006,26 +1010,26 @@ const RecoverUsername = ({ onBack, onGoToBot }: { onBack: () => void; onGoToBot:
   const [emailOrPhone, setEmailOrPhone] = useState('');
   const [result, setResult] = useState<string[]>([]);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { runWithLock, isLocked } = useSubmitLock();
+  const busy = isLocked('recover-username');
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    setError('');
-    if (!emailOrPhone.trim()) {
-      setError('لطفاً شماره موبایل یا ایمیل را وارد نمایید.');
-      return;
-    }
+    await runWithLock('recover-username', async () => {
+      setError('');
+      if (!emailOrPhone.trim()) {
+        setError('لطفاً شماره موبایل یا ایمیل را وارد نمایید.');
+        return;
+      }
 
-    setBusy(true);
-    try {
-      const matches = await recoverUsername(emailOrPhone.trim());
-      setResult(matches);
-      toast.success('نام کاربری با موفقیت شناسایی شد.');
-    } catch (e: any) {
-      setError(formatAuthError(e, 'حسابی با این مشخصات یافت نشد.'));
-    } finally {
-      setBusy(false);
-    }
+      try {
+        const matches = await recoverUsername(emailOrPhone.trim());
+        setResult(matches);
+        toast.success('نام کاربری با موفقیت شناسایی شد.');
+      } catch (e: any) {
+        setError(formatAuthError(e, 'حسابی با این مشخصات یافت نشد.'));
+      }
+    });
   };
 
   return (
@@ -1127,51 +1131,50 @@ const RecoverPassword = ({ onBack, onGoToBot }: { onBack: () => void; onGoToBot:
   const [newPassword, setNewPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { runWithLock, isLocked } = useSubmitLock();
+  const busy = isLocked('recover-password');
 
   const handleFetchQuestions = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-    if (!username.trim()) {
-      setError('لطفاً نام کاربری را وارد نمایید.');
-      return;
-    }
+    await runWithLock('recover-password', async () => {
+      setError('');
+      if (!username.trim()) {
+        setError('لطفاً نام کاربری را وارد نمایید.');
+        return;
+      }
 
-    setBusy(true);
-    try {
-      const qs = await getUserSecurityQuestions(username.trim());
-      setQ1(qs.q1);
-      setQ2(qs.q2);
-      setStep(2);
-    } catch (e: any) {
-      setError(formatAuthError(e, 'نام کاربری یافت نشد.'));
-    } finally {
-      setBusy(false);
-    }
+      try {
+        const qs = await getUserSecurityQuestions(username.trim());
+        setQ1(qs.q1);
+        setQ2(qs.q2);
+        setStep(2);
+      } catch (e: any) {
+        setError(formatAuthError(e, 'نام کاربری یافت نشد.'));
+      }
+    });
   };
 
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-    if (!a1.trim() || !a2.trim()) {
-      setError('لطفاً به هر دو سوال امنیتی پاسخ دهید.');
-      return;
-    }
-    if (!newPassword || newPassword.length < 8) {
-      setError('رمز عبور جدید باید حداقل ۸ کاراکتر و شامل حروف و ارقام باشد.');
-      return;
-    }
+    await runWithLock('recover-password', async () => {
+      setError('');
+      if (!a1.trim() || !a2.trim()) {
+        setError('لطفاً به هر دو سوال امنیتی پاسخ دهید.');
+        return;
+      }
+      if (!newPassword || newPassword.length < 8) {
+        setError('رمز عبور جدید باید حداقل ۸ کاراکتر و شامل حروف و ارقام باشد.');
+        return;
+      }
 
-    setBusy(true);
-    try {
-      await recoverPassword(username.trim(), a1.trim(), a2.trim(), newPassword);
-      toast.success('رمز عبور شما با موفقیت تغییر کرد ✨ اکنون می‌توانید وارد شوید.');
-      onBack();
-    } catch (e: any) {
-      setError(formatAuthError(e, 'پاسخ سوالات امنیتی نادرست است.'));
-    } finally {
-      setBusy(false);
-    }
+      try {
+        await recoverPassword(username.trim(), a1.trim(), a2.trim(), newPassword);
+        toast.success('رمز عبور شما با موفقیت تغییر کرد ✨ اکنون می‌توانید وارد شوید.');
+        onBack();
+      } catch (e: any) {
+        setError(formatAuthError(e, 'پاسخ سوالات امنیتی نادرست است.'));
+      }
+    });
   };
 
   return (
@@ -1319,25 +1322,25 @@ const Register = ({ onBack }: { onBack: () => void }) => {
   const [q2, setQ2] = useState('نام اولین مشاور املاک شما چیست؟');
   const [a2, setA2] = useState('');
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { runWithLock, isLocked } = useSubmitLock();
+  const busy = isLocked('register');
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    setError('');
-    if (!username.trim()) return setError('نام کاربری الزامی است.');
-    if (!password || password.length < 8) return setError('رمز عبور باید حداقل ۸ کاراکتر باشد.');
-    if (!phone.trim()) return setError('شماره موبایل الزامی است.');
+    await runWithLock('register', async () => {
+      setError('');
+      if (!username.trim()) return setError('نام کاربری الزامی است.');
+      if (!password || password.length < 8) return setError('رمز عبور باید حداقل ۸ کاراکتر باشد.');
+      if (!phone.trim()) return setError('شماره موبایل الزامی است.');
 
-    setBusy(true);
-    try {
-      await registerUser(username.trim(), password, email.trim(), phone.trim(), q1, a1, q2, a2);
-      toast.success('ثبت‌نام با موفقیت انجام شد. حساب شما پس از تأیید مدیر فعال خواهد شد.');
-      onBack();
-    } catch (e: any) {
-      setError(formatAuthError(e, 'خطا در ثبت‌نام کاربر.'));
-    } finally {
-      setBusy(false);
-    }
+      try {
+        await registerUser(username.trim(), password, email.trim(), phone.trim(), q1, a1, q2, a2);
+        toast.success('ثبت‌نام با موفقیت انجام شد. حساب شما پس از تأیید مدیر فعال خواهد شد.');
+        onBack();
+      } catch (e: any) {
+        setError(formatAuthError(e, 'خطا در ثبت‌نام کاربر.'));
+      }
+    });
   };
 
   return (

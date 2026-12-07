@@ -24,6 +24,9 @@ import {
   generateICSContent, 
   downloadICSFile 
 } from '../utils/calendarSync';
+import { useDebounce } from '../hooks/useDebounce';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { sanitizeUrl } from '../utils/sanitize';
 
 interface CalendarSyncModalProps {
   isOpen: boolean;
@@ -42,6 +45,8 @@ export const CalendarSyncModal: React.FC<CalendarSyncModalProps> = ({
 
   const [activeTab, setActiveTab] = useState<'all' | 'contracts' | 'cheques'>('all');
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebounce(searchTerm, 300);
+  const { isLocked, runWithLock } = useSubmitLock();
 
   // Collect all calendar events from contracts and cheques
   const allEvents = useMemo(() => {
@@ -129,16 +134,16 @@ export const CalendarSyncModal: React.FC<CalendarSyncModalProps> = ({
       if (activeTab === 'contracts' && ev.category !== 'contract_expiry') return false;
       if (activeTab === 'cheques' && ev.category !== 'cheque_due') return false;
 
-      if (searchTerm.trim()) {
-        const needle = searchTerm.toLowerCase();
+      if (debouncedSearchTerm.trim()) {
+        const needle = debouncedSearchTerm.toLowerCase();
         const haystack = `${ev.title} ${ev.description} ${ev.jalaliDate} ${ev.partyName || ''} ${ev.code || ''}`.toLowerCase();
         if (!haystack.includes(needle)) return false;
       }
       return true;
     });
-  }, [allEvents, activeTab, searchTerm, targetContractId]);
+  }, [allEvents, activeTab, debouncedSearchTerm, targetContractId]);
 
-  const handleDownloadAllICS = () => {
+  const handleDownloadAllICS = () => runWithLock('download-all-ics', async () => {
     if (filteredEvents.length === 0) {
       toast.error('رویدادی برای ذخیره وجود ندارد.');
       return;
@@ -153,7 +158,7 @@ export const CalendarSyncModal: React.FC<CalendarSyncModalProps> = ({
 
     downloadICSFile(`Faraz-ERP-Calendar-${Date.now()}.ics`, icsString);
     toast.success('فایل استاندارد تقویم (.ics) ایجاد و دانلود شد. می‌توانید آن را در اوتلوک یا تقویم گوشی باز کنید.');
-  };
+  });
 
   if (!isOpen) return null;
 
@@ -233,11 +238,12 @@ export const CalendarSyncModal: React.FC<CalendarSyncModalProps> = ({
             <button
               type="button"
               onClick={handleDownloadAllICS}
-              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center gap-1.5 shrink-0 cursor-pointer"
+              disabled={isLocked('download-all-ics')}
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
               title="خروجی تقویم یکپارچه برای اوتلوک و تقویم گوشی"
             >
               <Download size={15} />
-              <span className="hidden sm:inline">دانلود تقویم (.ics)</span>
+              <span className="hidden sm:inline">{isLocked('download-all-ics') ? 'در حال آماده‌سازی...' : 'دانلود تقویم (.ics)'}</span>
             </button>
           </div>
         </div>
@@ -265,19 +271,19 @@ export const CalendarSyncModal: React.FC<CalendarSyncModalProps> = ({
             </div>
           ) : (
             filteredEvents.map((ev) => {
-              const googleUrl = createGoogleCalendarUrl({
+              const googleUrl = sanitizeUrl(createGoogleCalendarUrl({
                 title: ev.title,
                 description: ev.description,
                 location: ev.location,
                 jalaliDate: ev.jalaliDate
-              });
+              })) || '#';
 
-              const outlookUrl = createOutlookCalendarUrl({
+              const outlookUrl = sanitizeUrl(createOutlookCalendarUrl({
                 title: ev.title,
                 description: ev.description,
                 location: ev.location,
                 jalaliDate: ev.jalaliDate
-              });
+              })) || '#';
 
               const isContract = ev.category === 'contract_expiry';
 
@@ -347,7 +353,8 @@ export const CalendarSyncModal: React.FC<CalendarSyncModalProps> = ({
                     {/* Download single ICS */}
                     <button
                       type="button"
-                      onClick={() => {
+                      disabled={isLocked(`download-ics-${ev.id}`)}
+                      onClick={() => runWithLock(`download-ics-${ev.id}`, async () => {
                         const ics = generateICSContent([{
                           id: ev.id,
                           title: ev.title,
@@ -357,8 +364,8 @@ export const CalendarSyncModal: React.FC<CalendarSyncModalProps> = ({
                         }]);
                         downloadICSFile(`${ev.id}.ics`, ics);
                         toast.success('فایل رویداد تقویم دانلود شد');
-                      }}
-                      className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 transition"
+                      })}
+                      className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 transition disabled:opacity-50"
                       title="دانلود فایل .ics"
                     >
                       <Download size={14} />

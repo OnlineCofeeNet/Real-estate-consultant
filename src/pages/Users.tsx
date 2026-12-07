@@ -4,11 +4,15 @@ import { createUserByAdmin, updateServerUserRole, fetchServerUsers, formatAuthEr
 import { UserPlus, X } from 'lucide-react';
 import { Shield, ShieldAlert, Check, UserCheck, Search, ShieldCheck, RefreshCw } from 'lucide-react';
 import type { AuthUser, UserRole } from '../types';
+import { useDebounce } from '../hooks/useDebounce';
+import { useSubmitLock } from '../hooks/useSubmitLock';
 import toast from 'react-hot-toast';
 
 export default function Users() {
   const users = useLiveQuery(() => db.users.toArray()) || [];
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 300);
+  const { isLocked, runWithLock } = useSubmitLock();
   const [showAddModal, setShowAddModal] = useState(false);
   const [newUser, setNewUser] = useState({ username: '', password: '', email: '', phone: '', role: 'agent' });
   const [syncing, setSyncing] = useState(false);
@@ -53,27 +57,37 @@ export default function Users() {
 
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      await createUserByAdmin(newUser.username, newUser.password, newUser.email, newUser.phone, newUser.role);
-      toast.success('کاربر با موفقیت اضافه شد');
-      setShowAddModal(false);
-      setNewUser({ username: '', password: '', email: '', phone: '', role: 'agent' });
-      await syncUsersFromServer();
-    } catch(err: any) {
-      toast.error(formatAuthError(err, 'خطا در افزودن کاربر'));
-    }
+    await runWithLock('add-user', async () => {
+      try {
+        await createUserByAdmin(newUser.username.trim(), newUser.password, newUser.email.trim(), newUser.phone.trim(), newUser.role);
+        toast.success('کاربر با موفقیت اضافه شد');
+        setShowAddModal(false);
+        setNewUser({ username: '', password: '', email: '', phone: '', role: 'agent' });
+        await syncUsersFromServer();
+      } catch(err: any) {
+        toast.error(formatAuthError(err, 'خطا در افزودن کاربر'));
+      }
+    });
   };
 
-  const filteredUsers = users.filter(u => u.username.includes(search.toLowerCase()) || (u.email && u.email.includes(search)) || (u.phone && u.phone.includes(search)));
+  const normalizedQuery = debouncedSearch.trim().toLowerCase();
+  const filteredUsers = users.filter(u =>
+    !normalizedQuery ||
+    u.username.toLowerCase().includes(normalizedQuery) ||
+    (u.email && u.email.toLowerCase().includes(normalizedQuery)) ||
+    (u.phone && u.phone.includes(normalizedQuery))
+  );
 
   const changeRole = async (userId: number, newRole: UserRole) => {
-    try {
-      await updateServerUserRole(userId, newRole);
-      await db.users.update(userId, { role: newRole });
-      toast.success('سطح دسترسی کاربر تغییر کرد.');
-    } catch (e: any) {
-      toast.error(formatAuthError(e, 'تغییر سطح دسترسی ناموفق بود.'));
-    }
+    await runWithLock(`role-${userId}`, async () => {
+      try {
+        await updateServerUserRole(userId, newRole);
+        await db.users.update(userId, { role: newRole });
+        toast.success('سطح دسترسی کاربر تغییر کرد.');
+      } catch (e: any) {
+        toast.error(formatAuthError(e, 'تغییر سطح دسترسی ناموفق بود.'));
+      }
+    });
   };
 
   const roleLabels: Record<UserRole, string> = {
@@ -143,8 +157,9 @@ export default function Users() {
                   <td className="py-4 px-4">
                     <select 
                       value={user.role} 
+                      disabled={isLocked(`role-${user.id}`)}
                       onChange={(e) => changeRole(user.id!, e.target.value as UserRole)}
-                      className={`w-full bg-slate-100 border-none outline-none py-2 px-3 rounded-lg text-sm font-medium ${user.role === 'developer' ? 'text-indigo-700 bg-indigo-50' : user.role === 'admin' ? 'text-red-700 bg-red-50' : 'text-slate-800'}`}
+                      className={`w-full bg-slate-100 border-none outline-none py-2 px-3 rounded-lg text-sm font-medium disabled:opacity-50 ${user.role === 'developer' ? 'text-indigo-700 bg-indigo-50' : user.role === 'admin' ? 'text-red-700 bg-red-50' : 'text-slate-800'}`}
                     >
                       <option value="developer">{roleLabels.developer}</option>
                       <option value="admin">{roleLabels.admin}</option>
@@ -207,8 +222,8 @@ export default function Users() {
                   <option value="developer">توسعه‌دهنده سیستم (Development)</option>
                 </select>
               </div>
-              <button type="submit" className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-sm transition-colors mt-6">
-                ذخیره کاربر
+              <button type="submit" disabled={isLocked('add-user')} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-sm transition-colors mt-6 disabled:opacity-50">
+                {isLocked('add-user') ? 'در حال ذخیره...' : 'ذخیره کاربر'}
               </button>
             </form>
           </div>

@@ -10,6 +10,9 @@ import { toPersianDigits, formatCurrency, appendAgencySignature } from '../utils
 import { db, useLiveQuery } from '../db/db';
 import axios from 'axios';
 import toast from 'react-hot-toast';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { sanitizeUrl } from '../utils/sanitize';
+import { compactPayload, normalizeOptionalNumber, normalizeOptionalString, normalizeRequiredString, normalizeStringArray } from '../utils/payloadNormalizer';
 
 interface AutoPropertyBroadcastModalProps {
   isOpen: boolean;
@@ -25,8 +28,7 @@ export const AutoPropertyBroadcastModal: React.FC<AutoPropertyBroadcastModalProp
   onOpenInstagramModal
 }) => {
   const settings = useLiveQuery(() => db.settings.get(1));
-
-  if (!isOpen || !property) return null;
+  const { isLocked, runWithLock } = useSubmitLock();
 
   // Selected Channels & Groups (Telegram, Bale, Rubika)
   const [targetTelegram, setTargetTelegram] = useState<boolean>(true);
@@ -52,11 +54,14 @@ export const AutoPropertyBroadcastModal: React.FC<AutoPropertyBroadcastModalProp
 
   // Fetch images associated with this property from API / Dexie
   useEffect(() => {
-    if (!property.id) return;
+    if (!property?.id) return;
     axios.get(`/api/propertyMedia/${property.id}`)
       .then(({ data }) => {
         if (Array.isArray(data) && data.length > 0) {
-          const imgs = data.filter((m: any) => !m.type || m.type === 'image').map((m: any) => m.url);
+          const imgs = data
+            .filter((m: any) => !m.type || m.type === 'image')
+            .map((m: any) => sanitizeUrl(m.url))
+            .filter((u: string | null): u is string => Boolean(u));
           setPropertyImages(imgs);
           if (imgs.length > 0) setSelectedImage(imgs[0]);
         }
@@ -64,10 +69,11 @@ export const AutoPropertyBroadcastModal: React.FC<AutoPropertyBroadcastModalProp
       .catch(() => {
         // Fallback: check if primary image is cached
       });
-  }, [property.id]);
+  }, [property?.id]);
 
   // Generate marketing description with STRICT EXCLUSION of owner & resident info
   const generateCleanMarketingMessage = (customAiText?: string) => {
+    if (!property) return '';
     const isRent = property.transactionType === 'rent' || property.transactionType === 'mortgage' || property.transactionType === 'rent_mortgage';
     const txLabel = property.transactionType === 'sale' ? 'فروش فوری' : property.transactionType === 'mortgage' ? 'رهن کامل' : isRent ? 'رهن و اجاره' : 'واگذاری ویژه';
     const propTypeLabel = property.propertyType === 'apartment' ? 'آپارتمان' : property.propertyType === 'villa' ? 'ویلا' : property.propertyType === 'shop' ? 'مغازه / تجاری' : property.propertyType === 'office' ? 'دفتر اداری' : 'ملک';
@@ -126,23 +132,24 @@ export const AutoPropertyBroadcastModal: React.FC<AutoPropertyBroadcastModalProp
   }, [property, settings]);
 
   // Call Gemini AI on backend to generate high-converting Persian copy
-  const handleGenerateAiDescription = async () => {
+  const handleGenerateAiDescription = () => runWithLock('generate-ai-ad', async () => {
+    if (!property) return;
     setGeneratingAi(true);
     try {
-      const res = await axios.post('/api/ai/generate-property-ad', {
-        title: property.title,
-        dealType: property.dealType || property.transactionType || 'sale',
-        propertyType: property.propertyType || 'apartment',
-        area: property.area || 100,
-        rooms: property.bedrooms || 2,
-        floor: property.floor || 1,
-        neighborhood: property.neighborhood || 'محدوده دنج منطقه',
-        price: property.price,
-        deposit: property.deposit,
-        monthlyRent: property.rent || property.monthlyRent,
-        features: property.features || ['پارکینگ', 'آسانسور', 'انباری'],
+      const res = await axios.post('/api/ai/generate-property-ad', compactPayload({
+        title: normalizeRequiredString(property.title, 'ملک'),
+        dealType: normalizeRequiredString(property.dealType || property.transactionType, 'sale'),
+        propertyType: normalizeRequiredString(property.propertyType, 'apartment'),
+        area: normalizeOptionalNumber(property.area) || 100,
+        rooms: normalizeOptionalNumber(property.bedrooms) || 2,
+        floor: normalizeOptionalNumber(property.floor, true) ?? 1,
+        neighborhood: normalizeOptionalString(property.neighborhood) || 'محدوده دنج منطقه',
+        price: normalizeOptionalNumber(property.price),
+        deposit: normalizeOptionalNumber(property.deposit),
+        monthlyRent: normalizeOptionalNumber(property.rent || property.monthlyRent),
+        features: normalizeStringArray(property.features).length > 0 ? normalizeStringArray(property.features) : ['پارکینگ', 'آسانسور', 'انباری'],
         tone: aiTone
-      });
+      }));
 
       if (res.data?.description) {
         const fullMessage = generateCleanMarketingMessage(res.data.description);
@@ -154,7 +161,7 @@ export const AutoPropertyBroadcastModal: React.FC<AutoPropertyBroadcastModalProp
     } finally {
       setGeneratingAi(false);
     }
-  };
+  });
 
   const handleCopy = () => {
     navigator.clipboard.writeText(postText);
@@ -164,16 +171,16 @@ export const AutoPropertyBroadcastModal: React.FC<AutoPropertyBroadcastModalProp
   };
 
   // Broadcast to selected groups and channels
-  const handleBroadcast = async () => {
+  const handleBroadcast = () => runWithLock('broadcast-channels', async () => {
     const targets: { platform: 'telegram' | 'bale' | 'rubika'; chatId: string; name: string }[] = [];
-    if (targetTelegram && telegramTarget) {
-      targets.push({ platform: 'telegram', chatId: telegramTarget, name: 'کانال/گروه تلگرام' });
+    if (targetTelegram && telegramTarget.trim()) {
+      targets.push({ platform: 'telegram', chatId: telegramTarget.trim(), name: 'کانال/گروه تلگرام' });
     }
-    if (targetBale && baleTarget) {
-      targets.push({ platform: 'bale', chatId: baleTarget, name: 'کانال/گروه بله' });
+    if (targetBale && baleTarget.trim()) {
+      targets.push({ platform: 'bale', chatId: baleTarget.trim(), name: 'کانال/گروه بله' });
     }
-    if (targetRubika && rubikaTarget) {
-      targets.push({ platform: 'rubika', chatId: rubikaTarget, name: 'کانال روبیکا' });
+    if (targetRubika && rubikaTarget.trim()) {
+      targets.push({ platform: 'rubika', chatId: rubikaTarget.trim(), name: 'کانال روبیکا' });
     }
 
     if (targets.length === 0) {
@@ -184,43 +191,48 @@ export const AutoPropertyBroadcastModal: React.FC<AutoPropertyBroadcastModalProp
     setSending(true);
     let successCount = 0;
     const errors: string[] = [];
+    const safeSelectedImg = attachImage ? sanitizeUrl(selectedImage) : null;
 
-    // Save auto-broadcast preference
-    if (settings) {
-      await db.settings.update(1, { autoBroadcastOnCreate: autoSendNextTime });
-    }
-
-    for (const t of targets) {
-      try {
-        const res = await axios.post('/api/send-message', {
-          platform: t.platform,
-          chatId: t.chatId,
-          message: postText,
-          imageBase64: attachImage && selectedImage ? selectedImage : undefined
-        });
-
-        if (res.data?.success || res.data?.ok) {
-          successCount++;
-        } else {
-          errors.push(`${t.name}: ${res.data?.error || 'ارسال ناموفق'}`);
-        }
-      } catch (err: any) {
-        errors.push(`${t.name}: ${err.message}`);
+    try {
+      // Save auto-broadcast preference
+      if (settings) {
+        await db.settings.update(1, { autoBroadcastOnCreate: autoSendNextTime });
       }
-    }
 
-    setSending(false);
+      for (const t of targets) {
+        try {
+          const res = await axios.post('/api/send-message', compactPayload({
+            platform: t.platform,
+            chatId: normalizeRequiredString(t.chatId),
+            message: normalizeRequiredString(postText),
+            imageBase64: safeSelectedImg || undefined
+          }));
 
-    if (successCount > 0) {
-      toast.success(
-        `ملک با موفقیت همراه با تصویر و مشخصات به ${toPersianDigits(successCount)} کانال/گروه بات ارسال گردید! 🎉`,
-        { duration: 5000 }
-      );
-      onClose();
-    } else {
-      toast.error('ارسال به کانال‌ها ناموفق بود. عضویت بات در کانال یا دسترسی ادمین را بررسی فرمایید.');
+          if (res.data?.success || res.data?.ok) {
+            successCount++;
+          } else {
+            errors.push(`${t.name}: ${res.data?.error || 'ارسال ناموفق'}`);
+          }
+        } catch (err: any) {
+          errors.push(`${t.name}: ${err.message}`);
+        }
+      }
+
+      if (successCount > 0) {
+        toast.success(
+          `ملک با موفقیت همراه با تصویر و مشخصات به ${toPersianDigits(successCount)} کانال/گروه بات ارسال گردید! 🎉`,
+          { duration: 5000 }
+        );
+        onClose();
+      } else {
+        toast.error('ارسال به کانال‌ها ناموفق بود. عضویت بات در کانال یا دسترسی ادمین را بررسی فرمایید.');
+      }
+    } finally {
+      setSending(false);
     }
-  };
+  });
+
+  if (!isOpen || !property) return null;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto" dir="rtl">
@@ -298,25 +310,29 @@ export const AutoPropertyBroadcastModal: React.FC<AutoPropertyBroadcastModalProp
               <div>
                 {propertyImages.length > 0 ? (
                   <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
-                    {propertyImages.map((imgUrl, idx) => (
+                    {propertyImages.map((imgUrl, idx) => {
+                      const safeImg = sanitizeUrl(imgUrl);
+                      if (!safeImg) return null;
+                      return (
                       <button
                         key={idx}
                         type="button"
-                        onClick={() => setSelectedImage(imgUrl)}
+                        onClick={() => setSelectedImage(safeImg)}
                         className={`relative w-20 h-16 rounded-xl overflow-hidden border-2 transition-all shrink-0 cursor-pointer ${
-                          selectedImage === imgUrl 
+                          selectedImage === safeImg 
                             ? 'border-indigo-600 ring-2 ring-indigo-500/20 shadow-sm' 
                             : 'border-slate-200 hover:border-slate-300 opacity-75'
                         }`}
                       >
-                        <img src={imgUrl} alt={`عکس ${idx + 1}`} className="w-full h-full object-cover" />
-                        {selectedImage === imgUrl && (
+                        <img src={safeImg} alt={`عکس ${idx + 1}`} className="w-full h-full object-cover" />
+                        {selectedImage === safeImg && (
                           <span className="absolute top-1 right-1 bg-indigo-600 text-white rounded-full p-0.5">
                             <Check size={10} />
                           </span>
                         )}
                       </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : (
                   <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3 text-amber-800 text-xs flex items-center gap-2">
@@ -360,11 +376,11 @@ export const AutoPropertyBroadcastModal: React.FC<AutoPropertyBroadcastModalProp
                 <button
                   type="button"
                   onClick={handleGenerateAiDescription}
-                  disabled={generatingAi}
+                  disabled={generatingAi || isLocked('generate-ai-ad')}
                   className="px-3.5 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs disabled:opacity-50 cursor-pointer"
                 >
-                  {generatingAi ? <RefreshCw size={13} className="animate-spin" /> : <Sparkles size={13} />}
-                  <span>{generatingAi ? 'در حال نگارش...' : 'تولید متن با AI'}</span>
+                  {generatingAi || isLocked('generate-ai-ad') ? <RefreshCw size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                  <span>{generatingAi || isLocked('generate-ai-ad') ? 'در حال نگارش...' : 'تولید متن با AI'}</span>
                 </button>
               </div>
             </div>
@@ -528,11 +544,11 @@ export const AutoPropertyBroadcastModal: React.FC<AutoPropertyBroadcastModalProp
             <button
               type="button"
               onClick={handleBroadcast}
-              disabled={sending}
+              disabled={sending || isLocked('broadcast-channels')}
               className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-2 shadow-md shadow-indigo-200 disabled:opacity-60 cursor-pointer"
             >
-              {sending ? <RefreshCw size={15} className="animate-spin" /> : <Send size={15} />}
-              <span>{sending ? 'در حال ارسال به کانال‌ها و گروه‌ها...' : 'ارسال به کانال‌ها و گروه‌های انتخابی'}</span>
+              {sending || isLocked('broadcast-channels') ? <RefreshCw size={15} className="animate-spin" /> : <Send size={15} />}
+              <span>{sending || isLocked('broadcast-channels') ? 'در حال ارسال به کانال‌ها و گروه‌ها...' : 'ارسال به کانال‌ها و گروه‌های انتخابی'}</span>
             </button>
           </div>
         </div>

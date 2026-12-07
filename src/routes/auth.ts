@@ -120,8 +120,16 @@ router.post('/login', (req: Request, res: Response) => {
     const usersList = readServerUsers();
     const user = usersList.find(u => u.username === username);
 
-    if (!user || !user.passwordHash || !user.salt) {
+    if (!user) {
       return res.status(401).json({ success: false, error: 'نام کاربری یا رمز عبور اشتباه است.' });
+    }
+
+    if (!user.passwordHash || !user.salt) {
+      return res.status(401).json({
+        success: false,
+        code: 'PASSWORD_SETUP_REQUIRED',
+        error: 'برای این حساب هنوز رمز عبور اولیه تعیین نشده است. لطفاً ابتدا رمز عبور تعیین کنید.'
+      });
     }
 
     const isValid = verifyPassword(password, user.salt, user.passwordHash);
@@ -193,6 +201,7 @@ router.get('/available-users', (_req: Request, res: Response) => {
         role: u.role,
         roleLabel: ROLE_LABELS_FA[u.role] || u.role,
         description: u.description || '',
+        needsPasswordSetup: !u.passwordHash,
         permissions: ROLE_PERMISSIONS[u.role] || []
       }));
 
@@ -200,6 +209,56 @@ router.get('/available-users', (_req: Request, res: Response) => {
       success: true,
       authEnabled,
       users: selectable
+    });
+  } catch (error) {
+    return res.status(500).json(safeError(error));
+  }
+});
+
+// 3.1.1. Claim / Set Initial Password for an unclaimed core account (only when passwordHash is empty)
+router.post('/claim-password', (req: Request, res: Response) => {
+  const username = normalizeUsername(req.body?.username);
+  const password = req.body?.password;
+
+  if (!username || !validPassword(password)) {
+    return res.status(400).json({
+      success: false,
+      error: 'نام کاربری معتبر و رمز عبور حداقل ۸ کاراکتر شامل حروف و عدد الزامی است.'
+    });
+  }
+
+  try {
+    const usersList = readServerUsers();
+    const user = usersList.find(u => u.username.toLowerCase() === username);
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'حساب کاربری یافت نشد.' });
+    }
+    if (user.passwordHash && user.salt) {
+      return res.status(409).json({ success: false, error: 'برای این حساب قبلاً رمز عبور ثبت شده است.' });
+    }
+
+    const salt = randomBytes(16).toString('base64');
+    user.salt = salt;
+    user.passwordHash = hashPassword(password, salt);
+    user.lastLoginAt = Date.now();
+    saveServerUsers(usersList);
+
+    const role = user.role || 'user';
+    const token = createToken({ userId: user.id, username: user.username, role });
+
+    return res.json({
+      success: true,
+      token,
+      user: {
+        id: user.id,
+        username: user.username,
+        displayName: user.displayName || user.username,
+        role,
+        roleLabel: ROLE_LABELS_FA[role] || role,
+        email: user.email,
+        phone: user.phone
+      },
+      permissions: ROLE_PERMISSIONS[role] || []
     });
   } catch (error) {
     return res.status(500).json(safeError(error));

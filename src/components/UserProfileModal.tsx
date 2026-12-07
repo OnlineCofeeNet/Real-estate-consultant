@@ -3,6 +3,8 @@ import { X, User, Phone, Shield } from 'lucide-react';
 import { db } from '../db/db';
 import { getSession } from '../services/auth';
 import toast from 'react-hot-toast';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { compactPayload, normalizeOptionalPhone, normalizeOptionalString, normalizeRequiredString } from '../utils/payloadNormalizer';
 
 export const UserProfileModal = ({ onClose }: { onClose: () => void }) => {
   const session = getSession();
@@ -13,6 +15,7 @@ export const UserProfileModal = ({ onClose }: { onClose: () => void }) => {
   const [a2, setA2] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const { isLocked, runWithLock } = useSubmitLock();
 
   useEffect(() => {
     if (!session) return;
@@ -26,31 +29,48 @@ export const UserProfileModal = ({ onClose }: { onClose: () => void }) => {
     });
   }, [session]);
 
-  const save = async (e: React.FormEvent) => {
+  const save = (e: React.FormEvent) => {
     e.preventDefault();
     if (!session) return;
-    setSaving(true);
-    try {
-      const payload: any = { phone, securityQuestion1: q1, securityQuestion2: q2 };
-      
-      // Update answers if provided
-      if (a1 || a2) {
-        const { derivePasswordHash } = await import('../services/auth');
-        const user = await db.users.get(session.userId);
-        if (user && user.salt) {
-          if (a1) payload.securityAnswer1Hash = await derivePasswordHash(a1.trim().toLowerCase(), user.salt);
-          if (a2) payload.securityAnswer2Hash = await derivePasswordHash(a2.trim().toLowerCase(), user.salt);
-        }
+    void runWithLock('save-profile', async () => {
+      const cleanPhone = normalizeOptionalPhone(phone);
+      const cleanQ1 = normalizeRequiredString(q1);
+      const cleanQ2 = normalizeRequiredString(q2);
+      if (!cleanPhone) {
+        toast.error('شماره موبایل معتبر نیست');
+        return;
       }
 
-      await db.users.update(session.userId, payload);
-      toast.success('تنظیمات امنیتی با موفقیت بروز شد');
-      onClose();
-    } catch (err: any) {
-      toast.error(err.message || 'خطا در بروزرسانی');
-    } finally {
-      setSaving(false);
-    }
+      setSaving(true);
+      try {
+        const payload: any = compactPayload({
+          phone: cleanPhone,
+          securityQuestion1: cleanQ1,
+          securityQuestion2: cleanQ2
+        });
+
+        const cleanA1 = normalizeOptionalString(a1);
+        const cleanA2 = normalizeOptionalString(a2);
+
+        // Update answers if provided
+        if (cleanA1 || cleanA2) {
+          const { derivePasswordHash } = await import('../services/auth');
+          const user = await db.users.get(session.userId);
+          if (user && user.salt) {
+            if (cleanA1) payload.securityAnswer1Hash = await derivePasswordHash(cleanA1.toLowerCase(), user.salt);
+            if (cleanA2) payload.securityAnswer2Hash = await derivePasswordHash(cleanA2.toLowerCase(), user.salt);
+          }
+        }
+
+        await db.users.update(session.userId, payload);
+        toast.success('تنظیمات امنیتی با موفقیت بروز شد');
+        onClose();
+      } catch (err: any) {
+        toast.error(err.message || 'خطا در بروزرسانی');
+      } finally {
+        setSaving(false);
+      }
+    });
   };
 
   if (loading) return null;
@@ -94,8 +114,8 @@ export const UserProfileModal = ({ onClose }: { onClose: () => void }) => {
             <input value={a2} onChange={e => setA2(e.target.value)} className="w-full border border-slate-200 rounded-xl px-4 py-2.5 outline-none focus:border-emerald-500 transition-colors bg-slate-50" />
           </div>
 
-          <button type="submit" disabled={saving} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-sm transition-colors mt-6 disabled:opacity-50">
-            {saving ? 'در حال ذخیره...' : 'ذخیره تنظیمات'}
+          <button type="submit" disabled={saving || isLocked('save-profile')} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-sm transition-colors mt-6 disabled:opacity-50">
+            {saving || isLocked('save-profile') ? 'در حال ذخیره...' : 'ذخیره تنظیمات'}
           </button>
         </form>
       </div>

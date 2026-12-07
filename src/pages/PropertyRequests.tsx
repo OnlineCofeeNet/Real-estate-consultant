@@ -16,6 +16,9 @@ import type {
 } from '../types';
 import { toPersianDigits, toEnglishDigits, normalizeSearchQuery } from '../utils/format';
 import { SendPropertyToCustomerModal } from '../components/SendPropertyToCustomerModal';
+import { useDebounce } from '../hooks/useDebounce';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { compactPayload, normalizeOptionalNumber, normalizeOptionalString } from '../utils/payloadNormalizer';
 
 const TX: { value: TransactionType; label: string }[] = [
   { value: 'sale', label: 'خرید / فروش' },
@@ -84,6 +87,8 @@ export default function PropertyRequests() {
 
   // Basic & Advanced Search Filters
   const [q, setQ] = useState('');
+  const debouncedQ = useDebounce(q, 300);
+  const { isLocked, runWithLock } = useSubmitLock();
   const [filterTx, setFilterTx] = useState<TransactionType | ''>('');
   const [filterType, setFilterType] = useState<PropertyType | ''>('');
   const [filterStatus, setFilterStatus] = useState<RequestStatus | ''>('');
@@ -182,8 +187,8 @@ export default function PropertyRequests() {
       }
 
       // 10. Text query (searches customer name, phone, title, description, notes, preferred neighborhoods)
-      if (q.trim()) {
-        const query = normalizeSearchQuery(q);
+      if (debouncedQ.trim()) {
+        const query = normalizeSearchQuery(debouncedQ);
         const customer = customers.find(c => c.id === r.customerId || c.phone === (r as any).customerPhone);
         const custName = normalizeSearchQuery(customer?.fullName || (r as any).customerName);
         const custPhone = normalizeSearchQuery(customer?.phone || (r as any).customerPhone);
@@ -206,7 +211,7 @@ export default function PropertyRequests() {
       return true;
     }).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   }, [
-    requests, customers, q, filterTx, filterType, filterStatus, filterSource,
+    requests, customers, debouncedQ, filterTx, filterType, filterStatus, filterSource,
     filterMinArea, filterMaxArea, filterMinBudget, filterMaxBudget, filterMaxDeposit,
     filterMaxRent, filterMinRooms, filterDateFrom, filterDateTo
   ]);
@@ -246,62 +251,66 @@ export default function PropertyRequests() {
   };
 
   const save = async () => { 
-    if (!form.customerId) {
-      toast.error('متقاضی را انتخاب کنید');
-      return;
-    }
-    const customer = customers.find(c => c.id === Number(form.customerId));
-    const now = Date.now(); 
-    const payload: PropertyRequest = { 
-      customerId: Number(form.customerId), 
-      customerName: customer?.fullName,
-      customerPhone: customer?.phone,
-      title: form.title || undefined, 
-      transactionType: form.transactionType, 
-      dealType: (form.transactionType === 'rent' || form.transactionType === 'rent_mortgage' || form.transactionType === 'mortgage') ? 'rent' : 'sale',
-      propertyType: form.propertyType || undefined, 
-      status: form.status, 
-      minPrice: money(form.minPrice), 
-      maxPrice: money(form.maxPrice), 
-      minDeposit: money(form.minDeposit), 
-      maxDeposit: money(form.maxDeposit), 
-      minRent: money(form.minRent), 
-      maxRent: money(form.maxRent), 
-      minArea: Number(form.minArea) || undefined, 
-      maxArea: Number(form.maxArea) || undefined, 
-      minBedrooms: Number(form.minBedrooms) || undefined, 
-      maxBedrooms: Number(form.maxBedrooms) || undefined, 
-      description: form.description || undefined, 
-      notes: form.notes || undefined, 
-      source: form.source, 
-      createdAt: editing ? (requests.find(r => r.id === editing)?.createdAt || now) : now, 
-      updatedAt: now 
-    }; 
-
-    try { 
-      if (editing) {
-        await db.propertyRequests.update(editing, payload as any); 
-        toast.success('تقاضای ملک با موفقیت ویرایش شد');
-      } else {
-        await db.propertyRequests.add(payload); 
-        toast.success('تقاضای جدید با موفقیت ثبت شد');
+    await runWithLock('save-request', async () => {
+      if (!form.customerId) {
+        toast.error('متقاضی را انتخاب کنید');
+        return;
       }
-      setEditing(null); 
-      setForm(empty); 
-      setShowForm(false); 
-    } catch (e: any) { 
-      toast.error(e?.response?.data?.error || 'ثبت تقاضا ناموفق بود'); 
-    } 
+      const customer = customers.find(c => c.id === Number(form.customerId));
+      const now = Date.now(); 
+      const payload: PropertyRequest = compactPayload({ 
+        customerId: Number(form.customerId), 
+        customerName: normalizeOptionalString(customer?.fullName),
+        customerPhone: normalizeOptionalString(customer?.phone),
+        title: normalizeOptionalString(form.title), 
+        transactionType: form.transactionType, 
+        dealType: (form.transactionType === 'rent' || form.transactionType === 'rent_mortgage' || form.transactionType === 'mortgage') ? 'rent' : 'sale',
+        propertyType: form.propertyType || undefined, 
+        status: form.status, 
+        minPrice: money(form.minPrice), 
+        maxPrice: money(form.maxPrice), 
+        minDeposit: money(form.minDeposit), 
+        maxDeposit: money(form.maxDeposit), 
+        minRent: money(form.minRent), 
+        maxRent: money(form.maxRent), 
+        minArea: normalizeOptionalNumber(form.minArea), 
+        maxArea: normalizeOptionalNumber(form.maxArea), 
+        minBedrooms: normalizeOptionalNumber(form.minBedrooms), 
+        maxBedrooms: normalizeOptionalNumber(form.maxBedrooms), 
+        description: normalizeOptionalString(form.description), 
+        notes: normalizeOptionalString(form.notes), 
+        source: form.source, 
+        createdAt: editing ? (requests.find(r => r.id === editing)?.createdAt || now) : now, 
+        updatedAt: now 
+      }) as PropertyRequest; 
+
+      try { 
+        if (editing) {
+          await db.propertyRequests.update(editing, payload as any); 
+          toast.success('تقاضای ملک با موفقیت ویرایش شد');
+        } else {
+          await db.propertyRequests.add(payload); 
+          toast.success('تقاضای جدید با موفقیت ثبت شد');
+        }
+        setEditing(null); 
+        setForm(empty); 
+        setShowForm(false); 
+      } catch (e: any) { 
+        toast.error(e?.response?.data?.error || 'ثبت تقاضا ناموفق بود'); 
+      } 
+    });
   };
 
   const remove = async (r: PropertyRequest) => { 
     if (!r.id || !confirm(`آیا از حذف تقاضای «${r.title || 'انتخاب‌شده'}» اطمینان دارید؟`)) return; 
-    try { 
-      await db.propertyRequests.delete(r.id); 
-      toast.success('تقاضا حذف شد'); 
-    } catch { 
-      toast.error('حذف تقاضا ناموفق بود'); 
-    } 
+    await runWithLock(`delete-${r.id}`, async () => {
+      try { 
+        await db.propertyRequests.delete(r.id!); 
+        toast.success('تقاضا حذف شد'); 
+      } catch { 
+        toast.error('حذف تقاضا ناموفق بود'); 
+      } 
+    });
   };
 
   const getCustomer = (r: PropertyRequest) => {
@@ -578,7 +587,8 @@ export default function PropertyRequests() {
           form={form} 
           customers={customers} 
           set={setFormField} 
-          save={save} 
+          save={save}
+          saving={isLocked('save-request')}
           cancel={() => {
             setEditing(null);
             setForm(empty);
@@ -695,8 +705,9 @@ export default function PropertyRequests() {
                       <span>ویرایش</span>
                     </button>
                     <button 
-                      onClick={() => remove(r)} 
-                      className="px-2.5 py-1.5 rounded-lg text-rose-600 hover:bg-rose-50 font-bold inline-flex items-center gap-1 transition"
+                      onClick={() => remove(r)}
+                      disabled={Boolean(r.id && isLocked(`delete-${r.id}`))}
+                      className="px-2.5 py-1.5 rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-50 font-bold inline-flex items-center gap-1 transition"
                     >
                       <Trash2 size={13} />
                       <span>حذف</span>
@@ -730,13 +741,15 @@ function Form({
   form, 
   customers, 
   set, 
-  save, 
+  save,
+  saving = false,
   cancel 
 }: { 
   form: typeof empty; 
   customers: Customer[]; 
   set: (k: keyof typeof empty, v: string) => void; 
-  save: () => void; 
+  save: () => void;
+  saving?: boolean;
   cancel: () => void; 
 }) { 
   return (
@@ -887,17 +900,19 @@ function Form({
       <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
         <button 
           type="button"
-          onClick={cancel} 
-          className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 transition"
+          onClick={cancel}
+          disabled={saving}
+          className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 transition"
         >
           انصراف
         </button>
         <button 
           type="button"
-          onClick={save} 
-          className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs transition"
+          onClick={save}
+          disabled={saving}
+          className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed shadow-xs transition"
         >
-          ذخیره تقاضا
+          {saving ? 'در حال ذخیره...' : 'ذخیره تقاضا'}
         </button>
       </div>
     </section>

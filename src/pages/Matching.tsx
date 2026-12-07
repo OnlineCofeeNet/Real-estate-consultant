@@ -6,6 +6,8 @@ import {
 } from 'lucide-react';
 import { db, useLiveQuery } from '../db/db';
 import type { Customer, PropertyRequest, TransactionType, RequestStatus } from '../types';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { compactPayload, normalizeOptionalNumber, normalizeOptionalString } from '../utils/payloadNormalizer';
 
 type BreakdownItem = {
   key: string;
@@ -66,6 +68,7 @@ export default function Matching() {
   const [showForm, setShowForm] = useState(false);
   const [sharingId, setSharingId] = useState<number | null>(null);
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  const { isLocked, runWithLock } = useSubmitLock();
 
   const [form, setForm] = useState({
     customerId: '' as string | number,
@@ -102,7 +105,7 @@ export default function Matching() {
   const customerName = (id?: number) =>
     customers.find((c: Customer) => c.id === id)?.fullName || `مشتری #${id}`;
 
-  const runMatch = async (requestId: number) => {
+  const runMatch = (requestId: number) => runWithLock('run-match', async () => {
     setSelectedId(requestId);
     setMatching(true);
     setExpandedId(null);
@@ -115,68 +118,72 @@ export default function Matching() {
     } finally {
       setMatching(false);
     }
-  };
+  });
 
-  const changeStatus = async (id: number, status: RequestStatus, e: React.MouseEvent) => {
+  const changeStatus = (id: number, status: RequestStatus, e: React.MouseEvent) => {
     e.stopPropagation();
-    try {
-      await axios.put(`/api/matching/requests/${id}`, { status });
-      toast.success(`وضعیت: ${STATUS_LABEL[status] || status}`);
-      await loadRequests();
-    } catch {
-      toast.error('خطا در تغییر وضعیت');
-    }
+    return runWithLock(`status-${id}`, async () => {
+      try {
+        await axios.put(`/api/matching/requests/${id}`, { status });
+        toast.success(`وضعیت: ${STATUS_LABEL[status] || status}`);
+        await loadRequests();
+      } catch {
+        toast.error('خطا در تغییر وضعیت');
+      }
+    });
   };
 
-  const submitRequest = async (e: React.FormEvent) => {
+  const submitRequest = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.customerId) return toast.error('مشتری را انتخاب کنید');
-    try {
-      const payload: any = {
-        customerId: Number(form.customerId),
-        title: form.title || undefined,
-        transactionType: form.transactionType,
-        propertyType: form.propertyType || undefined,
-        status: 'open',
-        minPrice: form.minPrice ? Number(form.minPrice) : undefined,
-        maxPrice: form.maxPrice ? Number(form.maxPrice) : undefined,
-        minDeposit: form.minDeposit ? Number(form.minDeposit) : undefined,
-        maxDeposit: form.maxDeposit ? Number(form.maxDeposit) : undefined,
-        minRent: form.minRent ? Number(form.minRent) : undefined,
-        maxRent: form.maxRent ? Number(form.maxRent) : undefined,
-        minArea: form.minArea ? Number(form.minArea) : undefined,
-        maxArea: form.maxArea ? Number(form.maxArea) : undefined,
-        minBedrooms: form.minBedrooms ? Number(form.minBedrooms) : undefined,
-        description: form.description || undefined,
-      };
-      await axios.post('/api/matching/requests', payload);
-      toast.success('درخواست ثبت شد');
-      setShowForm(false);
-      await loadRequests();
-    } catch (err: any) {
-      toast.error(err?.response?.data?.error || 'خطا در ثبت درخواست');
-    }
+    return runWithLock('submit-request', async () => {
+      if (!form.customerId) return toast.error('مشتری را انتخاب کنید');
+      try {
+        const payload = compactPayload({
+          customerId: Number(form.customerId),
+          title: normalizeOptionalString(form.title),
+          transactionType: form.transactionType,
+          propertyType: normalizeOptionalString(form.propertyType),
+          status: 'open',
+          minPrice: normalizeOptionalNumber(form.minPrice),
+          maxPrice: normalizeOptionalNumber(form.maxPrice),
+          minDeposit: normalizeOptionalNumber(form.minDeposit),
+          maxDeposit: normalizeOptionalNumber(form.maxDeposit),
+          minRent: normalizeOptionalNumber(form.minRent),
+          maxRent: normalizeOptionalNumber(form.maxRent),
+          minArea: normalizeOptionalNumber(form.minArea),
+          maxArea: normalizeOptionalNumber(form.maxArea),
+          minBedrooms: normalizeOptionalNumber(form.minBedrooms),
+          description: normalizeOptionalString(form.description),
+        });
+        await axios.post('/api/matching/requests', payload);
+        toast.success('درخواست ثبت شد');
+        setShowForm(false);
+        await loadRequests();
+      } catch (err: any) {
+        toast.error(err?.response?.data?.error || 'خطا در ثبت درخواست');
+      }
+    });
   };
 
-  const shareToCustomer = async (propertyId: number, score: number) => {
+  const shareToCustomer = (propertyId: number, score: number) => runWithLock(`share-${propertyId}`, async () => {
     if (!selectedId) return;
     const req = requests.find((r) => r.id === selectedId);
     if (!req) return;
     setSharingId(propertyId);
     try {
-      const { data } = await axios.post('/api/matching/share', {
+      const { data } = await axios.post('/api/matching/share', compactPayload({
         propertyId,
         customerId: req.customerId,
         requestId: req.id,
         matchScore: score,
-      });
+      }));
       toast.success(`ارسال شد از طریق ${data.channel === 'sms' ? 'پیامک' : data.channel}`);
     } catch (err: any) {
       toast.error(err?.response?.data?.error || 'ارسال ناموفق');
     } finally {
       setSharingId(null);
     }
-  };
+  });
 
   return (
     <div className="space-y-5" dir="rtl">
@@ -239,8 +246,9 @@ export default function Matching() {
                       <button
                         key={s}
                         type="button"
+                        disabled={isLocked(`status-${r.id}`)}
                         onClick={(e) => changeStatus(r.id!, s, e)}
-                        className={`text-[10px] px-2 py-0.5 rounded border ${
+                        className={`text-[10px] px-2 py-0.5 rounded border disabled:opacity-50 ${
                           r.status === s ? 'border-emerald-500 bg-emerald-50 text-emerald-700' : 'border-slate-200 text-slate-500'
                         }`}
                       >
@@ -337,7 +345,7 @@ export default function Matching() {
 
                     <button
                       type="button"
-                      disabled={sharingId === m.property.id}
+                      disabled={sharingId === m.property.id || isLocked(`share-${m.property.id}`)}
                       onClick={() => shareToCustomer(m.property.id, m.score)}
                       className="w-full mt-1 inline-flex items-center justify-center gap-2 py-2 rounded-lg bg-slate-900 text-white text-sm hover:bg-slate-800 disabled:opacity-60"
                     >
@@ -451,8 +459,12 @@ export default function Matching() {
                 onChange={(e) => setForm({ ...form, description: e.target.value })} />
             </label>
 
-            <button type="submit" className="w-full py-2.5 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-700">
-              ثبت درخواست
+            <button
+              type="submit"
+              disabled={isLocked('submit-request')}
+              className="w-full py-2.5 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {isLocked('submit-request') ? 'در حال ثبت...' : 'ثبت درخواست'}
             </button>
           </form>
         </div>

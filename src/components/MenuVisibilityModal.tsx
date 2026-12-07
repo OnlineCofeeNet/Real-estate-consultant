@@ -24,6 +24,8 @@ import {
 import { ALL_MENU_ITEMS, DEFAULT_MENU_VISIBILITY, type NavMenuItemConfig } from '../utils/menuConfig';
 import { db, useLiveQuery } from '../db/db';
 import toast from 'react-hot-toast';
+import { useDebounce } from '../hooks/useDebounce';
+import { useSubmitLock } from '../hooks/useSubmitLock';
 
 interface Props {
   isOpen: boolean;
@@ -37,6 +39,8 @@ export const MenuVisibilityModal: React.FC<Props> = ({ isOpen, onClose, currentV
   const showBottomNav = settings?.showBottomNav !== false;
 
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebounce(searchTerm, 300);
+  const { isLocked, runWithLock } = useSubmitLock();
   const [visibility, setVisibility] = useState<Record<string, boolean>>(() => {
     return { ...DEFAULT_MENU_VISIBILITY, ...(currentVisibility || {}) };
   });
@@ -62,7 +66,7 @@ export const MenuVisibilityModal: React.FC<Props> = ({ isOpen, onClose, currentV
     }
   };
 
-  const handleToggle = async (itemId: string, canHide: boolean) => {
+  const handleToggle = (itemId: string, canHide: boolean) => runWithLock(`toggle-${itemId}`, async () => {
     if (!canHide) {
       toast.error('منوی تنظیمات جهت دسترسی همیشگی به پیکربندی نمی‌تواند پنهان شود');
       return;
@@ -84,9 +88,9 @@ export const MenuVisibilityModal: React.FC<Props> = ({ isOpen, onClose, currentV
     } catch {
       toast.error('خطا در ذخیره وضعیت منو');
     }
-  };
+  });
 
-  const handleShowAll = async () => {
+  const handleShowAll = () => runWithLock('show-all', async () => {
     const allVisible: Record<string, boolean> = {};
     ALL_MENU_ITEMS.forEach(m => {
       allVisible[m.id] = true;
@@ -101,9 +105,9 @@ export const MenuVisibilityModal: React.FC<Props> = ({ isOpen, onClose, currentV
     } catch {
       toast.error('خطا در اعمال تغییرات');
     }
-  };
+  });
 
-  const handleResetDefault = async () => {
+  const handleResetDefault = () => runWithLock('reset-default', async () => {
     setVisibility(DEFAULT_MENU_VISIBILITY);
     try {
       const currentSettings = await db.settings.get(1);
@@ -114,10 +118,10 @@ export const MenuVisibilityModal: React.FC<Props> = ({ isOpen, onClose, currentV
     } catch {
       toast.error('خطا در بازنشانی');
     }
-  };
+  });
 
   const filteredItems = ALL_MENU_ITEMS.filter(item => 
-    item.label.includes(searchTerm) || item.description.includes(searchTerm)
+    item.label.includes(debouncedSearchTerm) || item.description.includes(debouncedSearchTerm)
   );
 
   const visibleCount = ALL_MENU_ITEMS.filter(item => 
@@ -169,7 +173,8 @@ export const MenuVisibilityModal: React.FC<Props> = ({ isOpen, onClose, currentV
             <button
               type="button"
               onClick={handleShowAll}
-              className="text-xs font-bold px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 flex items-center gap-1.5 transition-colors"
+              disabled={isLocked('show-all')}
+              className="text-xs font-bold px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 flex items-center gap-1.5 transition-colors disabled:opacity-50"
             >
               <Eye size={14} className="text-emerald-600" />
               نمایش همه
@@ -177,7 +182,8 @@ export const MenuVisibilityModal: React.FC<Props> = ({ isOpen, onClose, currentV
             <button
               type="button"
               onClick={handleResetDefault}
-              className="text-xs font-bold px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 flex items-center gap-1.5 transition-colors"
+              disabled={isLocked('reset-default')}
+              className="text-xs font-bold px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 flex items-center gap-1.5 transition-colors disabled:opacity-50"
             >
               <RotateCcw size={13} className="text-amber-600" />
               حالت پیش‌فرض
@@ -199,12 +205,13 @@ export const MenuVisibilityModal: React.FC<Props> = ({ isOpen, onClose, currentV
             </div>
             <button
               type="button"
-              onClick={async () => {
+              disabled={isLocked('toggle-top-header')}
+              onClick={() => runWithLock('toggle-top-header', async () => {
                 const nextVal = !showTopHeader;
                 await db.settings.update(1, { showTopHeader: nextVal });
                 toast.success(nextVal ? 'منوی بالایی فعال شد' : 'منوی بالایی پنهان شد');
-              }}
-              className={`px-3 py-1 rounded-lg font-bold text-xs flex items-center gap-1 transition-all ${
+              })}
+              className={`px-3 py-1 rounded-lg font-bold text-xs flex items-center gap-1 transition-all disabled:opacity-50 ${
                 showTopHeader 
                   ? 'bg-emerald-100 text-emerald-800' 
                   : 'bg-slate-200 text-slate-600'
@@ -227,12 +234,13 @@ export const MenuVisibilityModal: React.FC<Props> = ({ isOpen, onClose, currentV
             </div>
             <button
               type="button"
-              onClick={async () => {
+              disabled={isLocked('toggle-bottom-nav')}
+              onClick={() => runWithLock('toggle-bottom-nav', async () => {
                 const nextVal = !showBottomNav;
                 await db.settings.update(1, { showBottomNav: nextVal });
                 toast.success(nextVal ? 'منوی پایینی فعال شد' : 'منوی پایینی پنهان شد');
-              }}
-              className={`px-3 py-1 rounded-lg font-bold text-xs flex items-center gap-1 transition-all ${
+              })}
+              className={`px-3 py-1 rounded-lg font-bold text-xs flex items-center gap-1 transition-all disabled:opacity-50 ${
                 showBottomNav 
                   ? 'bg-emerald-100 text-emerald-800' 
                   : 'bg-slate-200 text-slate-600'
@@ -294,7 +302,7 @@ export const MenuVisibilityModal: React.FC<Props> = ({ isOpen, onClose, currentV
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    disabled={!item.canHide}
+                    disabled={!item.canHide || isLocked(`toggle-${item.id}`)}
                     onClick={() => handleToggle(item.id, item.canHide)}
                     className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
                       !item.canHide

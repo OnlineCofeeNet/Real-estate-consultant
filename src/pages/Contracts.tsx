@@ -33,6 +33,9 @@ import { PersianDatePicker } from '../components/PersianDatePicker';
 import { ContractDocumentScannerModal } from '../components/ContractDocumentScannerModal';
 import { CalendarSyncModal } from '../components/CalendarSyncModal';
 import { DeepSeekAiAssistantModal } from '../components/DeepSeekAiAssistantModal';
+import { useDebounce } from '../hooks/useDebounce';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { normalizeContractPayload, compactPayload } from '../utils/payloadNormalizer';
 
 import DatePicker from 'react-multi-date-picker';
 import persian from 'react-date-object/calendars/persian';
@@ -90,8 +93,11 @@ const Contracts = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
 
+  const { isLocked, runWithLock } = useSubmitLock();
   const [search1, setSearch1] = useState('');
   const [search2, setSearch2] = useState('');
+  const debouncedSearch1 = useDebounce(search1, 300);
+  const debouncedSearch2 = useDebounce(search2, 300);
   
   const [showInvoice, setShowInvoice] = useState(false);
   const [isReprintMode, setIsReprintMode] = useState(false);
@@ -130,6 +136,7 @@ const Contracts = () => {
 
   // List filters and search
   const [listSearch, setListSearch] = useState('');
+  const debouncedListSearch = useDebounce(listSearch, 300);
   const [listFilter, setListFilter] = useState<'all' | 'rent' | 'sale' | 'cheque'>('all');
   const [listDateFrom, setListDateFrom] = useState('');
   const [listDateTo, setListDateTo] = useState('');
@@ -152,157 +159,231 @@ const Contracts = () => {
   const [customCommissionRate, setCustomCommissionRate] = useState<number | ''>('');
   const [customTaxRate, setCustomTaxRate] = useState<number | ''>('');
 
-  const calculateTotal = () => {
-    let commission = 0;
-    const effectiveCommissionRate = customCommissionRate !== '' ? Number(customCommissionRate) : (settings?.commissionRate || 1);
-    const effectiveTaxRate = customTaxRate !== '' ? Number(customTaxRate) : (settings?.taxRate ?? 10);
+  const calculateTotal = async () => {
+    await runWithLock('calculate', async () => {
+      try {
+        const res = await axios.post('/api/finance/calculate-invoice', compactPayload({
+          dealType: contractData.type === 'sale' ? 'sale' : 'rent',
+          price: Number(contractData.price || 0),
+          rent: Number(contractData.rent || 0),
+          discountPercent: Number(contractData.discountPercent || 0),
+          discountCode: contractData.discountCode?.trim() || undefined,
+          agentCommissionPercent: contractData.agentCommissionPercent !== undefined
+            ? Number(contractData.agentCommissionPercent)
+            : undefined
+        }));
 
-    if (contractData.type === 'sale') {
-      // فروش: تعرفه قانونی نرخ کمیسیون از ارزش کل معامله
-      commission = Math.round(((contractData.price || 0) * effectiveCommissionRate) / 100);
-    } else {
-      // فرمول قانونی رهن و اجاره: ۲۵٪ (یک چهارم) مجموع اجاره‌بها و معادل اجاره‌ی رهن (هر ۱ میلیون = ۳۰ هزار تومان یا ۳٪)
-      const equivalentRent = (contractData.rent || 0) + ((contractData.price || 0) * 0.03);
-      commission = Math.round(equivalentRent * 0.25);
-    }
-    
-    const tax = Math.round((commission * effectiveTaxRate) / 100);
-    const total = commission + tax;
-    
-    // سهم مباشر / مشاور معامله در صورت انتخاب
-    let agentShareAmount = 0;
-    if (contractData.agentName && contractData.agentCommissionPercent) {
-      agentShareAmount = Math.round((commission * Number(contractData.agentCommissionPercent)) / 100);
-    }
+        if (!res.data?.success || !res.data?.data) {
+          toast.error(res.data?.error || 'خطا در محاسبه رسمی کمیسیون از سرور');
+          return;
+        }
 
-    setContractData({
-      ...contractData,
-      commission,
-      tax,
-      totalPayable: total,
-      agentShareAmount
+        const q = res.data.data;
+        setContractData(prev => ({
+          ...prev,
+          commission: q.netCommission,
+          tax: q.tax,
+          totalPayable: q.totalPayable,
+          discountPercent: q.discountPercent,
+          discountCode: q.discountCode,
+          discountAmount: q.discountAmount,
+          agentShareAmount: q.agentShareAmount,
+          quoteId: q.quoteId,
+          calculationSignature: q.signature,
+          // Reset POS verification if amounts changed
+          party1PosStatus: undefined,
+          party2PosStatus: undefined,
+          party1PosReceipt: undefined,
+          party2PosReceipt: undefined,
+          party1PosVerificationSignature: undefined,
+          party2PosVerificationSignature: undefined
+        }));
+
+        toast.success('محاسبه قانونی کمیسیون، تخفیف و مالیات توسط سرور انجام و امضا شد');
+        setStep(3);
+      } catch (err: any) {
+        const msg = err?.response?.data?.error || 'خطا در برقراری ارتباط با سرور جهت محاسبه معتبر فاکتور';
+        toast.error(msg);
+      }
     });
-    
-    toast.success('محاسبه قانونی کمیسیون و مالیات انجام شد');
-    setStep(3);
   };
 
-  const handleSave = async () => {
-    if (!contractData.party1 || !contractData.party2) {
-      toast.error('لطفا اطلاعات طرفین را کامل کنید');
-      return;
-    }
-    
-    if (!contractData.contractNumber) {
-      toast.error('شماره قرارداد الزامی است');
-      return;
-    }
-
-    try {
-      // Check for duplicate contract number
-      const existingContract = await db.contracts.where('contractNumber').equals(contractData.contractNumber).first();
-      if (existingContract) {
-        toast.error('شماره قرارداد وارد شده تکراری است. امکان ثبت دو قرارداد با یک شماره وجود ندارد.');
-        return;
-      }
-
-      const newId = await db.contracts.add({
-        ...contractData,
-        status: 'completed',
-        createdAt: Date.now()
-      } as Contract);
-      
   const sendAutoSms = async (contract: Partial<Contract>) => {
     if (!settings?.autoSendSmsInvoice || !settings?.smsProvider || settings.smsProvider === 'none') return;
     try {
       const amount = contract.totalPayable || 0;
       const tpl = settings.smsTemplateText || 'فاکتور شماره {contract} صادر شد. مبلغ قابل پرداخت: {amount} تومان.';
-      
+
       if (contract.party1?.phone) {
         const msg1 = tpl
           .replace('{name}', contract.party1.fullName || '')
           .replace('{contract}', contract.contractNumber || '')
           .replace('{amount}', toPersianDigits(amount.toString()));
-        axios.post('/api/bot/send-sms', { phone: contract.party1.phone, message: msg1 }).catch(()=>console.log('sms fail'));
+        axios.post('/api/bot/send-sms', { phone: contract.party1.phone, message: msg1 }).catch(() => console.log('sms fail'));
       }
       if (contract.party2?.phone) {
         const msg2 = tpl
           .replace('{name}', contract.party2.fullName || '')
           .replace('{contract}', contract.contractNumber || '')
           .replace('{amount}', toPersianDigits(amount.toString()));
-        axios.post('/api/bot/send-sms', { phone: contract.party2.phone, message: msg2 }).catch(()=>console.log('sms fail'));
+        axios.post('/api/bot/send-sms', { phone: contract.party2.phone, message: msg2 }).catch(() => console.log('sms fail'));
       }
-    } catch(e) {}
+    } catch {}
   };
 
-      toast.success('قرارداد با موفقیت ثبت شد');
-      sendAutoSms({ ...contractData, totalPayable: (contractData.commission || 0) + (contractData.tax || 0) });
+  const handleSave = async () => {
+    await runWithLock('save', async () => {
+      if (!contractData.party1 || !contractData.party2) {
+        toast.error('لطفا اطلاعات طرفین را کامل کنید');
+        return;
+      }
 
-      // Automatically issue balanced double-entry accounting voucher
+      if (!contractData.contractNumber) {
+        toast.error('شماره قرارداد الزامی است');
+        return;
+      }
+
+      if (!contractData.quoteId || !contractData.calculationSignature) {
+        toast.error('محاسبه سرور فاکتور نامعتبر یا منقضی شده است؛ لطفاً مرحله محاسبه را مجدداً انجام دهید.');
+        return;
+      }
+
       try {
-        await createContractJournalEntry({
-          contractNumber: contractData.contractNumber || String(newId),
-          date: contractData.date || defaultStartDate,
-          type: contractData.type || 'sale',
-          commission: contractData.commission || 0,
-          tax: contractData.tax || 0,
-          totalPayable: (contractData.commission || 0) + (contractData.tax || 0),
-          party1PaymentMethod: contractData.party1PaymentMethod,
-          party2PaymentMethod: contractData.party2PaymentMethod,
-          party1Name: contractData.party1?.fullName,
-          party2Name: contractData.party2?.fullName,
-          agentName: contractData.agentName,
-          agentPhone: contractData.agentPhone,
-          agentLicenseCode: contractData.agentLicenseCode,
-          agentCommissionPercent: contractData.agentCommissionPercent,
-          agentShareAmount: contractData.agentShareAmount
-        });
-      } catch (accErr: any) {
-        console.warn('Accounting voucher notice:', accErr.message);
-      }
-
-      // Update tenant in customers collection for 1-year automation
-      if (contractData.type === 'rent') {
-        const tenant = (contractData.party1Role === 'مستأجر' ? contractData.party1 : contractData.party2) || contractData.party2;
-        if (tenant?.id) {
-          await db.customers.update(tenant.id, {
-            contractStartDate: contractData.date,
-            contractEndDate: contractData.endDate,
-            rentDueDay: contractData.rentDueDay || 1
-          });
+        // Check for duplicate contract number
+        const existingContract = await db.contracts.where('contractNumber').equals(contractData.contractNumber).first();
+        if (existingContract) {
+          toast.error('شماره قرارداد وارد شده تکراری است. امکان ثبت دو قرارداد با یک شماره وجود ندارد.');
+          return;
         }
+
+        // Verify totals server-side before saving so client DOM/state tampering cannot alter payable amounts
+        const verifyQuoteRes = await axios.post('/api/finance/calculate-invoice', compactPayload({
+          dealType: contractData.type === 'sale' ? 'sale' : 'rent',
+          price: Number(contractData.price || 0),
+          rent: Number(contractData.rent || 0),
+          discountPercent: Number(contractData.discountPercent || 0),
+          discountCode: contractData.discountCode?.trim() || undefined,
+          agentCommissionPercent: contractData.agentCommissionPercent !== undefined
+            ? Number(contractData.agentCommissionPercent)
+            : undefined
+        }));
+
+        if (!verifyQuoteRes.data?.success || !verifyQuoteRes.data?.data) {
+          toast.error('تأیید نهایی مبلغ از سرور ناموفق بود.');
+          return;
+        }
+
+        const authQuote = verifyQuoteRes.data.data;
+        const normalizedFields = normalizeContractPayload(contractData);
+        const contractToSave = compactPayload({
+          ...contractData,
+          ...normalizedFields,
+          commission: authQuote.netCommission,
+          tax: authQuote.tax,
+          totalPayable: authQuote.totalPayable,
+          discountPercent: authQuote.discountPercent,
+          discountCode: authQuote.discountCode,
+          discountAmount: authQuote.discountAmount,
+          agentShareAmount: authQuote.agentShareAmount,
+          quoteId: authQuote.quoteId,
+          calculationSignature: authQuote.signature,
+          status: 'completed' as const,
+          createdAt: Date.now()
+        }) as Contract;
+
+        const newId = await db.contracts.add(contractToSave);
+
+        // Register corresponding invoice in Dexie for Finance tracking
+        const p1Paid = contractToSave.party1PaymentMethod && contractToSave.party1PaymentMethod !== 'cheque' && contractToSave.party1PaymentMethod !== 'credit'
+          ? authQuote.party1Share
+          : 0;
+        const p2Paid = contractToSave.party2PaymentMethod && contractToSave.party2PaymentMethod !== 'cheque' && contractToSave.party2PaymentMethod !== 'credit'
+          ? authQuote.party2Share
+          : 0;
+        const initialPaid = Math.min(authQuote.totalPayable, p1Paid + p2Paid);
+        await db.invoices.add(compactPayload({
+          invoiceNumber: `INV-${contractToSave.contractNumber}`,
+          contractNumber: contractToSave.contractNumber,
+          customerId: contractToSave.party1?.id,
+          customerName: `${contractToSave.party1?.fullName || ''} / ${contractToSave.party2?.fullName || ''}`.trim(),
+          total: authQuote.totalPayable,
+          paidAmount: initialPaid,
+          issuedAt: Date.now(),
+          status: initialPaid >= authQuote.totalPayable ? 'paid' : initialPaid > 0 ? 'partial' : 'unpaid'
+        }) as any);
+
+        toast.success('قرارداد با موفقیت ثبت شد');
+        sendAutoSms(contractToSave);
+
+        // Automatically issue balanced double-entry accounting voucher
+        try {
+          await createContractJournalEntry({
+            contractNumber: contractToSave.contractNumber || String(newId),
+            date: contractToSave.date || defaultStartDate,
+            type: contractToSave.type || 'sale',
+            commission: contractToSave.commission || 0,
+            tax: contractToSave.tax || 0,
+            totalPayable: contractToSave.totalPayable || 0,
+            party1PaymentMethod: contractToSave.party1PaymentMethod,
+            party2PaymentMethod: contractToSave.party2PaymentMethod,
+            party1Name: contractToSave.party1?.fullName,
+            party2Name: contractToSave.party2?.fullName,
+            agentName: contractToSave.agentName,
+            agentPhone: contractToSave.agentPhone,
+            agentLicenseCode: contractToSave.agentLicenseCode,
+            agentCommissionPercent: contractToSave.agentCommissionPercent,
+            agentShareAmount: contractToSave.agentShareAmount
+          });
+        } catch (accErr: any) {
+          console.warn('Accounting voucher notice:', accErr.message);
+        }
+
+        // Update tenant in customers collection for 1-year automation
+        if (contractToSave.type === 'rent') {
+          const tenant = (contractToSave.party1Role === 'مستأجر' ? contractToSave.party1 : contractToSave.party2) || contractToSave.party2;
+          if (tenant?.id) {
+            await db.customers.update(tenant.id, {
+              contractStartDate: contractToSave.date,
+              contractEndDate: contractToSave.endDate,
+              rentDueDay: contractToSave.rentDueDay || 1
+            });
+          }
+        }
+
+        // Auto-send messages if enabled
+        if (settings?.autoSendInvoices) {
+          const messageText = createInvoiceMessengerMessage(contractToSave, settings, false);
+          setTimeout(() => {
+            if (contractToSave.party1) sendAutoMessage(contractToSave.party1, messageText);
+            if (contractToSave.party2) sendAutoMessage(contractToSave.party2, messageText);
+          }, 1000);
+        }
+
+        setContractData({ ...contractToSave, id: newId });
+        setIsReprintMode(false);
+        setShowInvoice(true);
+      } catch (err: any) {
+        toast.error(err?.response?.data?.error || 'خطا در ثبت قرارداد');
       }
-      
-      // Auto-send messages if enabled
-      if (settings?.autoSendInvoices) {
-        const messageText = createInvoiceMessengerMessage(contractData, settings, false);
-        setTimeout(() => {
-           if (contractData.party1) sendAutoMessage(contractData.party1, messageText);
-           if (contractData.party2) sendAutoMessage(contractData.party2, messageText);
-        }, 1000);
-      }
-      
-      setContractData(prev => ({ ...prev, id: newId }));
-      setIsReprintMode(false);
-      setShowInvoice(true);
-    } catch (error) {
-      toast.error('خطا در ثبت قرارداد');
-    }
+    });
   };
 
   const sendAutoMessage = async (customer: Customer, text: string) => {
     const finalMessage = appendAgencySignature(text, settings);
     const activePlatforms = [];
-    if (settings?.telegramToken && (customer.phone)) activePlatforms.push({ name: 'telegram', token: settings.telegramToken, id: customer.phone });
-    if (settings?.baleToken && (customer.phone)) activePlatforms.push({ name: 'bale', token: settings.baleToken, id: customer.phone });
-    if (settings?.rubikaToken && (customer.phone)) activePlatforms.push({ name: 'rubika', token: settings.rubikaToken, id: customer.phone });
+    const tgTarget = customer.telegramId?.trim() || customer.messengerId?.trim();
+    const baleTarget = customer.baleId?.trim() || customer.messengerId?.trim();
+    const rubikaTarget = customer.rubikaId?.trim() || customer.messengerId?.trim();
+
+    if (settings?.telegramToken && tgTarget) activePlatforms.push({ name: 'telegram', token: settings.telegramToken, id: tgTarget });
+    if (settings?.baleToken && baleTarget) activePlatforms.push({ name: 'bale', token: settings.baleToken, id: baleTarget });
+    if (settings?.rubikaToken && rubikaTarget) activePlatforms.push({ name: 'rubika', token: settings.rubikaToken, id: rubikaTarget });
 
     for (const p of activePlatforms) {
       const cleanChatId = toEnglishDigits(p.id).trim();
       try {
         const res = await axios.post('/api/send-message', {
           platform: p.name,
-          token: p.token,
           chatId: cleanChatId,
           message: finalMessage
         });
@@ -315,7 +396,7 @@ const Contracts = () => {
           status: res.data?.success ? 'sent' : 'failed',
           chatId: cleanChatId
         } as any);
-      } catch (err) {
+      } catch {
         await db.messageLogs.add({
           date: Date.now(),
           customerName: customer.fullName,
@@ -346,60 +427,63 @@ const Contracts = () => {
   };
 
   const executeResend = async () => {
-    if (!resendContract) return;
+    await runWithLock('resend', async () => {
+      if (!resendContract) return;
 
-    setIsResending(true);
-    const toastId = toast.loading('در حال ارسال مجدد فاکتور به پیام‌رسان‌ها (با ذکر چاپ مجدد)...');
+      setIsResending(true);
+      const toastId = toast.loading('در حال ارسال مجدد فاکتور به پیام‌رسان‌ها (با ذکر چاپ مجدد)...');
 
-    const recipients: { customer: Customer; role: string }[] = [];
-    if ((resendTarget === 'party1' || resendTarget === 'both') && resendContract.party1) {
-      recipients.push({ customer: resendContract.party1, role: resendContract.party1Role || 'طرف اول' });
-    }
-    if ((resendTarget === 'party2' || resendTarget === 'both') && resendContract.party2) {
-      recipients.push({ customer: resendContract.party2, role: resendContract.party2Role || 'طرف دوم' });
-    }
-
-    if (recipients.length === 0) {
-      toast.error('هیچ مخاطبی برای ارسال انتخاب نشده است', { id: toastId });
-      setIsResending(false);
-      return;
-    }
-
-    let successCount = 0;
-
-    for (const { customer } of recipients) {
-      const activePlatforms = [];
-      if ((resendPlatform === 'all' || resendPlatform === 'telegram') && settings?.telegramToken && (customer.phone)) {
-        activePlatforms.push({ name: 'telegram', token: settings.telegramToken, id: customer.phone });
+      const recipients: { customer: Customer; role: string }[] = [];
+      if ((resendTarget === 'party1' || resendTarget === 'both') && resendContract.party1) {
+        recipients.push({ customer: resendContract.party1, role: resendContract.party1Role || 'طرف اول' });
       }
-      if ((resendPlatform === 'all' || resendPlatform === 'bale') && settings?.baleToken && (customer.phone)) {
-        activePlatforms.push({ name: 'bale', token: settings.baleToken, id: customer.phone });
-      }
-      if ((resendPlatform === 'all' || resendPlatform === 'rubika') && settings?.rubikaToken && (customer.phone)) {
-        activePlatforms.push({ name: 'rubika', token: settings.rubikaToken, id: customer.phone });
+      if ((resendTarget === 'party2' || resendTarget === 'both') && resendContract.party2) {
+        recipients.push({ customer: resendContract.party2, role: resendContract.party2Role || 'طرف دوم' });
       }
 
-      for (const p of activePlatforms) {
-        const cleanChatId = toEnglishDigits(p.id).trim();
-        try {
-          const res = await axios.post('/api/send-message', {
-            platform: p.name,
-            token: p.token,
-            chatId: cleanChatId,
-            message: resendMessageText
-          });
-          if (res.data?.success) {
+      if (recipients.length === 0) {
+        toast.error('هیچ مخاطبی برای ارسال انتخاب نشده است', { id: toastId });
+        setIsResending(false);
+        return;
+      }
+
+      let successCount = 0;
+
+      for (const { customer } of recipients) {
+        const activePlatforms = [];
+        const tgId = customer.telegramId?.trim() || customer.messengerId?.trim();
+        const baleId = customer.baleId?.trim() || customer.messengerId?.trim();
+        const rubikaId = customer.rubikaId?.trim() || customer.messengerId?.trim();
+
+        if ((resendPlatform === 'all' || resendPlatform === 'telegram') && settings?.telegramToken && tgId) {
+          activePlatforms.push({ name: 'telegram', token: settings.telegramToken, id: tgId });
+        }
+        if ((resendPlatform === 'all' || resendPlatform === 'bale') && settings?.baleToken && baleId) {
+          activePlatforms.push({ name: 'bale', token: settings.baleToken, id: baleId });
+        }
+        if ((resendPlatform === 'all' || resendPlatform === 'rubika') && settings?.rubikaToken && rubikaId) {
+          activePlatforms.push({ name: 'rubika', token: settings.rubikaToken, id: rubikaId });
+        }
+
+        for (const p of activePlatforms) {
+          const cleanChatId = toEnglishDigits(p.id).trim();
+          try {
+            const res = await axios.post('/api/send-message', {
+              platform: p.name,
+              chatId: cleanChatId,
+              message: resendMessageText
+            });
             await db.messageLogs.add({
               date: Date.now(),
               customerName: customer.fullName,
               phone: customer.phone,
               messenger: p.name,
               message: resendMessageText,
-              status: 'sent',
+              status: res.data?.success ? 'sent' : 'failed',
               chatId: cleanChatId
             } as any);
-            successCount++;
-          } else {
+            if (res.data?.success) successCount++;
+          } catch {
             await db.messageLogs.add({
               date: Date.now(),
               customerName: customer.fullName,
@@ -410,28 +494,18 @@ const Contracts = () => {
               chatId: cleanChatId
             } as any);
           }
-        } catch (err) {
-          await db.messageLogs.add({
-            date: Date.now(),
-            customerName: customer.fullName,
-            phone: customer.phone,
-            messenger: p.name,
-            message: resendMessageText,
-            status: 'failed',
-            chatId: cleanChatId
-          } as any);
         }
       }
-    }
 
-    setIsResending(false);
-    toast.dismiss(toastId);
-    if (successCount > 0) {
-      toast.success(`فاکتور چاپ مجدد با موفقیت برای ${toPersianDigits(successCount)} پیام‌رسان ارسال شد.`);
-      setResendModalOpen(false);
-    } else {
-      toast.error('ارسال پیام با خطا مواجه شد. لطفاً توکن پیام‌رسان‌ها و آیدی مخاطبان را بررسی فرمایید.');
-    }
+      setIsResending(false);
+      toast.dismiss(toastId);
+      if (successCount > 0) {
+        toast.success(`فاکتور چاپ مجدد با موفقیت برای ${toPersianDigits(successCount)} پیام‌رسان ارسال شد.`);
+        setResendModalOpen(false);
+      } else {
+        toast.error('ارسال پیام با خطا مواجه شد. لطفاً توکن پیام‌رسان‌ها و آیدی مخاطبان را بررسی فرمایید.');
+      }
+    });
   };
 
   // Open Contract Renewal Modal
@@ -448,100 +522,161 @@ const Contracts = () => {
   };
 
   const executeRenewal = async () => {
-    if (!renewalContract || !renewalContract.id) return;
+    await runWithLock('renewal', async () => {
+      if (!renewalContract || !renewalContract.id) return;
 
-    try {
-      const updatedCount = (renewalContract.renewedCount || 0) + 1;
-      let commission = 0;
-      if (renewalContract.type === 'sale') {
-        commission = (renewalPrice * (settings?.commissionRate || 1)) / 100;
-      } else {
-        const equivalentRent = renewalRent + (renewalPrice * 0.03);
-        commission = equivalentRent * 0.25;
-      }
-      const tax = (commission * (settings?.taxRate ?? 10)) / 100;
-      const totalPayable = commission + tax;
+      try {
+        const res = await axios.post('/api/finance/calculate-invoice', compactPayload({
+          dealType: renewalContract.type === 'sale' ? 'sale' : 'rent',
+          price: Number(renewalPrice || 0),
+          rent: Number(renewalRent || 0),
+          agentCommissionPercent: renewalContract.agentCommissionPercent
+        }));
 
-      await db.contracts.update(renewalContract.id, {
-        date: renewalStartDate,
-        renewalDate: renewalStartDate,
-        endDate: renewalEndDate,
-        renewedCount: updatedCount,
-        status: 'renewed',
-        price: renewalPrice,
-        rent: renewalRent,
-        rentDueDay: renewalRentDueDay,
-        commission,
-        tax,
-        totalPayable
-      });
+        if (!res.data?.success || !res.data?.data) {
+          toast.error('محاسبه رسمی تمدید از سرور ناموفق بود');
+          return;
+        }
+        const q = res.data.data;
+        const updatedCount = (renewalContract.renewedCount || 0) + 1;
 
-      // Update tenant in customers table so auto-messages run for the renewed year
-      const tenant = (renewalContract.party1Role === 'مستأجر' ? renewalContract.party1 : renewalContract.party2) || renewalContract.party2;
-      if (tenant?.id) {
-        await db.customers.update(tenant.id, {
-          contractStartDate: renewalStartDate,
-          contractEndDate: renewalEndDate,
-          rentDueDay: renewalRentDueDay
+        await db.contracts.update(renewalContract.id, {
+          date: renewalStartDate,
+          renewalDate: renewalStartDate,
+          endDate: renewalEndDate,
+          renewedCount: updatedCount,
+          status: 'renewed',
+          price: renewalPrice,
+          rent: renewalRent,
+          rentDueDay: renewalRentDueDay,
+          commission: q.netCommission,
+          tax: q.tax,
+          totalPayable: q.totalPayable,
+          quoteId: q.quoteId,
+          calculationSignature: q.signature
         });
-      }
 
-      toast.success(`قرارداد برای ۱ سال تمدید شد (تا تاریخ ${toPersianDigits(renewalEndDate)}). یادآورهای هوشمند مجدداً فعال شدند.`);
-      setRenewalModalOpen(false);
-    } catch (err) {
-      toast.error('خطا در ثبت تمدید قرارداد');
-    }
+        const tenant = (renewalContract.party1Role === 'مستأجر' ? renewalContract.party1 : renewalContract.party2) || renewalContract.party2;
+        if (tenant?.id) {
+          await db.customers.update(tenant.id, {
+            contractStartDate: renewalStartDate,
+            contractEndDate: renewalEndDate,
+            rentDueDay: renewalRentDueDay
+          });
+        }
+
+        toast.success(`قرارداد برای ۱ سال تمدید شد (تا تاریخ ${toPersianDigits(renewalEndDate)}). یادآورهای هوشمند مجدداً فعال شدند.`);
+        setRenewalModalOpen(false);
+      } catch (err: any) {
+        toast.error(err?.response?.data?.error || 'خطا در ثبت تمدید قرارداد');
+      }
+    });
   };
 
   const generatePDF = async () => {
-    const element = document.getElementById('invoice-print-area');
-    if (!element) return;
-    
-    toast.loading('در حال تولید و ارسال PDF...', { id: 'pdf' });
-    try {
-      const canvas = await html2canvas(element, { scale: 2 });
-      const imgData = canvas.toDataURL('image/png');
-      const pdf = new jsPDF('p', 'mm', 'a4');
-      const pdfWidth = pdf.internal.pageSize.getWidth();
-      const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
-      
-      pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, pdfHeight);
-      pdf.save(`invoice-${contractData.contractNumber}.pdf`);
+    await runWithLock('pdf', async () => {
+      const element = document.getElementById('invoice-print-area');
+      if (!element) return;
 
-      toast.success('فایل PDF با موفقیت تولید شد', { id: 'pdf' });
-    } catch (err) {
-      toast.error('خطا در تولید PDF', { id: 'pdf' });
-    }
-  };
+      toast.loading('در حال تولید و ارسال PDF...', { id: 'pdf' });
+      try {
+        const canvas = await html2canvas(element, { scale: 2 });
+        const imgData = canvas.toDataURL('image/png');
+        const pdf = new jsPDF('p', 'mm', 'a4');
+        const pdfWidth = pdf.internal.pageSize.getWidth();
+        const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
 
-  const processPOS1 = () => {
-    toast.loading('در حال ارسال به دستگاه کارتخوان طرف اول...', { id: 'pos1' });
-    setTimeout(() => {
-      setContractData({ ...contractData, party1PosStatus: 'success', party1PosReceipt: Math.floor(Math.random() * 100000000).toString() });
-      toast.success('تراکنش طرف اول با موفقیت انجام شد', { id: 'pos1' });
-    }, 2000);
-  };
+        pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, pdfHeight);
+        pdf.save(`invoice-${contractData.contractNumber}.pdf`);
 
-  const processPOS2 = () => {
-    toast.loading('در حال ارسال به دستگاه کارتخوان طرف دوم...', { id: 'pos2' });
-    setTimeout(() => {
-      setContractData({ ...contractData, party2PosStatus: 'success', party2PosReceipt: Math.floor(Math.random() * 100000000).toString() });
-      toast.success('تراکنش طرف دوم با موفقیت انجام شد', { id: 'pos2' });
-    }, 2000);
-  };
-
-  
-  const handleBulkDeleteContracts = async () => {
-    if (selectedContracts.size === 0) return;
-    if (window.confirm(`آیا از انتقال ${selectedContracts.size} قرارداد به سطل بازیافت اطمینان دارید؟`)) {
-      for (const id of selectedContracts) {
-        const item = await db.contracts.get(id);
-        if (item) {
-          await moveToTrash('contract', id, `قرارداد شماره ${item.contractNumber || id}`, item);
-        }
+        toast.success('فایل PDF با موفقیت تولید شد', { id: 'pdf' });
+      } catch {
+        toast.error('خطا در تولید PDF', { id: 'pdf' });
       }
-      setSelectedContracts(new Set());
-    }
+    });
+  };
+
+  const processPOS1 = async () => {
+    await runWithLock('pos1', async () => {
+      if (!contractData.quoteId) {
+        toast.error('ابتدا در مرحله ۲ فاکتور را توسط سرور محاسبه کنید.');
+        return;
+      }
+      toast.loading('در حال ارسال و تأیید تراکنش طرف اول در سرور...', { id: 'pos1' });
+      try {
+        const clientAmount = Math.round((contractData.totalPayable || 0) / 2);
+        const res = await axios.post('/api/finance/verify-payment', compactPayload({
+          quoteId: contractData.quoteId,
+          party: 'party1',
+          paymentMethod: 'pos',
+          clientAmount,
+          terminalId: settings?.posTerminalId
+        }));
+        if (!res.data?.success || !res.data?.data) {
+          toast.error(res.data?.error || 'تأیید تراکنش کارتخوان در سرور ناموفق بود', { id: 'pos1' });
+          return;
+        }
+        const verified = res.data.data;
+        setContractData(prev => ({
+          ...prev,
+          party1PosStatus: 'success',
+          party1PosReceipt: verified.receiptNumber,
+          party1PosVerificationSignature: verified.verificationSignature
+        }));
+        toast.success(`تراکنش طرف اول با تأیید سرور انجام شد (کد رهگیری: ${verified.receiptNumber})`, { id: 'pos1' });
+      } catch (err: any) {
+        toast.error(err?.response?.data?.error || 'خطا در تأیید پرداخت کارتخوان', { id: 'pos1' });
+      }
+    });
+  };
+
+  const processPOS2 = async () => {
+    await runWithLock('pos2', async () => {
+      if (!contractData.quoteId) {
+        toast.error('ابتدا در مرحله ۲ فاکتور را توسط سرور محاسبه کنید.');
+        return;
+      }
+      toast.loading('در حال ارسال و تأیید تراکنش طرف دوم در سرور...', { id: 'pos2' });
+      try {
+        const clientAmount = (contractData.totalPayable || 0) - Math.round((contractData.totalPayable || 0) / 2);
+        const res = await axios.post('/api/finance/verify-payment', compactPayload({
+          quoteId: contractData.quoteId,
+          party: 'party2',
+          paymentMethod: 'pos',
+          clientAmount,
+          terminalId: settings?.posTerminalId
+        }));
+        if (!res.data?.success || !res.data?.data) {
+          toast.error(res.data?.error || 'تأیید تراکنش کارتخوان در سرور ناموفق بود', { id: 'pos2' });
+          return;
+        }
+        const verified = res.data.data;
+        setContractData(prev => ({
+          ...prev,
+          party2PosStatus: 'success',
+          party2PosReceipt: verified.receiptNumber,
+          party2PosVerificationSignature: verified.verificationSignature
+        }));
+        toast.success(`تراکنش طرف دوم با تأیید سرور انجام شد (کد رهگیری: ${verified.receiptNumber})`, { id: 'pos2' });
+      } catch (err: any) {
+        toast.error(err?.response?.data?.error || 'خطا در تأیید پرداخت کارتخوان', { id: 'pos2' });
+      }
+    });
+  };
+
+  const handleBulkDeleteContracts = async () => {
+    await runWithLock('bulk-delete', async () => {
+      if (selectedContracts.size === 0) return;
+      if (window.confirm(`آیا از انتقال ${selectedContracts.size} قرارداد به سطل بازیافت اطمینان دارید؟`)) {
+        for (const id of selectedContracts) {
+          const item = await db.contracts.get(id);
+          if (item) {
+            await moveToTrash('contract', id, `قرارداد شماره ${item.contractNumber || id}`, item);
+          }
+        }
+        setSelectedContracts(new Set());
+      }
+    });
   };
 
   const toggleSelectAll = (isAll: boolean, currentListIds: number[]) => {
@@ -564,15 +699,17 @@ const Contracts = () => {
   };
 
   const handleDeleteContract = async (id: number) => {
-    if (window.confirm('آیا از حذف این قرارداد و انتقال به سطل بازیافت اطمینان دارید؟')) {
-      const item = await db.contracts.get(id);
-      if (item) {
-        await moveToTrash('contract', id, `قرارداد شماره ${item.contractNumber || id}`, item);
+    await runWithLock(`delete-${id}`, async () => {
+      if (window.confirm('آیا از حذف این قرارداد و انتقال به سطل بازیافت اطمینان دارید؟')) {
+        const item = await db.contracts.get(id);
+        if (item) {
+          await moveToTrash('contract', id, `قرارداد شماره ${item.contractNumber || id}`, item);
+        }
+        if (contractData.id === id) {
+          setShowInvoice(false);
+        }
       }
-      if (contractData.id === id) {
-        setShowInvoice(false);
-      }
-    }
+    });
   };
 
   const resetForm = () => {
@@ -613,9 +750,9 @@ const Contracts = () => {
       }
     }
 
-    // Search query
-    if (!listSearch.trim()) return true;
-    const query = normalizeSearchQuery(listSearch);
+    // Debounced Search query
+    if (!debouncedListSearch.trim()) return true;
+    const query = normalizeSearchQuery(debouncedListSearch);
     const contractNum = normalizeSearchQuery(c.contractNumber);
     const party1Name = normalizeSearchQuery(c.party1?.fullName);
     const party2Name = normalizeSearchQuery(c.party2?.fullName);
@@ -1099,7 +1236,8 @@ const Contracts = () => {
                               )}
                               <button
                                 onClick={() => handleDeleteContract(c.id!)}
-                                className="text-slate-400 hover:text-red-600 hover:bg-red-50 p-1.5 rounded-lg transition-colors"
+                                disabled={isLocked(`delete-${c.id}`)}
+                                className="text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed p-1.5 rounded-lg transition-colors"
                                 title="حذف قرارداد"
                               >
                                 <Trash2 size={15} />
@@ -1225,7 +1363,8 @@ const Contracts = () => {
                         )}
                         <button
                           onClick={() => handleDeleteContract(c.id!)}
-                          className="text-slate-400 hover:text-red-600 p-2 rounded-lg hover:bg-red-50"
+                          disabled={isLocked(`delete-${c.id}`)}
+                          className="text-slate-400 hover:text-red-600 disabled:opacity-40 disabled:cursor-not-allowed p-2 rounded-lg hover:bg-red-50"
                         >
                           <Trash2 size={15} />
                         </button>
@@ -1242,10 +1381,11 @@ const Contracts = () => {
                 {selectedContracts.size > 0 && (
                   <button
                     onClick={handleBulkDeleteContracts}
-                    className="flex items-center gap-2 px-3 py-1.5 bg-red-100 text-red-700 hover:bg-red-200 rounded-lg text-xs font-bold transition-colors"
+                    disabled={isLocked('bulk-delete')}
+                    className="flex items-center gap-2 px-3 py-1.5 bg-red-100 text-red-700 hover:bg-red-200 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg text-xs font-bold transition-colors"
                   >
                     <Trash2 size={14} />
-                    حذف موارد انتخاب شده ({selectedContracts.size})
+                    {isLocked('bulk-delete') ? 'در حال حذف...' : `حذف موارد انتخاب شده (${selectedContracts.size})`}
                   </button>
                 )}
                 
@@ -1356,12 +1496,12 @@ const Contracts = () => {
                             value={search1}
                             onChange={(e) => setSearch1(e.target.value)}
                           />
-                          {search1 && customers && (
+                          {debouncedSearch1 && customers && (
                             <div className="absolute z-10 w-full mt-1 bg-white border border-slate-200 rounded shadow-lg max-h-40 overflow-y-auto">
                               {customers.filter(c => 
-                                normalizeSearchQuery(c.fullName).includes(normalizeSearchQuery(search1)) ||
-                                normalizeSearchQuery(c.phone).includes(normalizeSearchQuery(search1)) ||
-                                normalizeSearchQuery(c.nationalId).includes(normalizeSearchQuery(search1))
+                                normalizeSearchQuery(c.fullName).includes(normalizeSearchQuery(debouncedSearch1)) ||
+                                normalizeSearchQuery(c.phone).includes(normalizeSearchQuery(debouncedSearch1)) ||
+                                normalizeSearchQuery(c.nationalId).includes(normalizeSearchQuery(debouncedSearch1))
                               ).map(c => (
                                 <div 
                                   key={c.id} 
@@ -1436,12 +1576,12 @@ const Contracts = () => {
                             value={search2}
                             onChange={(e) => setSearch2(e.target.value)}
                           />
-                          {search2 && customers && (
+                          {debouncedSearch2 && customers && (
                             <div className="absolute z-10 w-full mt-1 bg-white border border-slate-200 rounded shadow-lg max-h-40 overflow-y-auto">
                               {customers.filter(c => 
-                                normalizeSearchQuery(c.fullName).includes(normalizeSearchQuery(search2)) ||
-                                normalizeSearchQuery(c.phone).includes(normalizeSearchQuery(search2)) ||
-                                normalizeSearchQuery(c.nationalId).includes(normalizeSearchQuery(search2))
+                                normalizeSearchQuery(c.fullName).includes(normalizeSearchQuery(debouncedSearch2)) ||
+                                normalizeSearchQuery(c.phone).includes(normalizeSearchQuery(debouncedSearch2)) ||
+                                normalizeSearchQuery(c.nationalId).includes(normalizeSearchQuery(debouncedSearch2))
                               ).map(c => (
                                 <div 
                                   key={c.id} 
@@ -1670,8 +1810,40 @@ const Contracts = () => {
                             <span className="text-slate-500 font-bold">٪</span>
                           </div>
                           <span className="text-[10px] text-slate-400 mt-0.5 block">
-                            طبق آخرین مصوبه قانون مالیات بر ارزش افزوده سال جاری
+                            طبق آخرین مصوبه قانون مالیات بر ارزش افزوده سال جاری (محاسبه نهایی در سرور)
                           </span>
+                        </div>
+
+                        <div>
+                          <label className="block text-slate-600 font-bold mb-1">
+                            درصد تخفیف مجاز (۰ تا ۵۰٪):
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min="0"
+                              max="50"
+                              placeholder="۰"
+                              className="w-full border border-slate-300 rounded-lg p-2 bg-white text-left font-mono outline-none focus:ring-2 focus:ring-emerald-500"
+                              value={contractData.discountPercent || ''}
+                              onChange={(e) => setContractData(prev => ({ ...prev, discountPercent: e.target.value ? Math.min(50, Math.max(0, Number(e.target.value))) : 0 }))}
+                            />
+                            <span className="text-slate-500 font-bold">٪</span>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-slate-600 font-bold mb-1">
+                            کد تخفیف (اعتبارسنجی سمت سرور):
+                          </label>
+                          <input
+                            type="text"
+                            dir="ltr"
+                            placeholder="مثال: VIP10"
+                            className="w-full border border-slate-300 rounded-lg p-2 bg-white text-left font-mono outline-none focus:ring-2 focus:ring-emerald-500 uppercase"
+                            value={contractData.discountCode || ''}
+                            onChange={(e) => setContractData(prev => ({ ...prev, discountCode: e.target.value.toUpperCase() }))}
+                          />
                         </div>
                       </div>
 
@@ -1889,8 +2061,12 @@ const Contracts = () => {
                     
                     <div className="sticky bottom-0 -mx-6 -mb-6 mt-4 p-4 bg-white border-t border-slate-100 flex justify-between rounded-b-xl z-10 shadow-[0_-4px_6px_-1px_rgb(0,0,0,0.05)]">
                       <button onClick={() => setStep(1)} className="border border-slate-200 text-slate-600 px-6 py-2.5 rounded-lg hover:bg-slate-50 font-bold transition-colors">مرحله قبل</button>
-                      <button onClick={calculateTotal} className="bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-2.5 rounded-lg flex items-center gap-2 font-bold transition-colors shadow-sm shadow-emerald-600/20">
-                        <Calculator size={20} /> محاسبه کمیسیون و ادامه
+                      <button
+                        onClick={calculateTotal}
+                        disabled={isLocked('calculate')}
+                        className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-6 py-2.5 rounded-lg flex items-center gap-2 font-bold transition-colors shadow-sm shadow-emerald-600/20"
+                      >
+                        <Calculator size={20} /> {isLocked('calculate') ? 'در حال محاسبه در سرور...' : 'محاسبه کمیسیون و ادامه'}
                       </button>
                     </div>
                   </div>
@@ -1953,8 +2129,16 @@ const Contracts = () => {
                     {contractData.party1PaymentMethod === 'pos' && (
                       <div className="p-5 border border-slate-200 rounded-xl bg-slate-50 text-slate-700">
                         <p className="mb-4 font-medium text-slate-600">ارسال مبلغ به دستگاه کارتخوان متصل...</p>
-                        <button onClick={processPOS1} disabled={contractData.party1PosStatus === 'success'} className="w-full bg-slate-800 hover:bg-slate-900 text-white py-3.5 rounded-lg flex items-center justify-center gap-2 font-bold transition-colors">
-                          {contractData.party1PosStatus === 'success' ? <><CheckCircle2 size={20} className="text-emerald-400" /> پرداخت شد</> : 'ارسال به POS'}
+                        <button
+                          onClick={processPOS1}
+                          disabled={contractData.party1PosStatus === 'success' || isLocked('pos1')}
+                          className="w-full bg-slate-800 hover:bg-slate-900 disabled:opacity-50 disabled:cursor-not-allowed text-white py-3.5 rounded-lg flex items-center justify-center gap-2 font-bold transition-colors"
+                        >
+                          {contractData.party1PosStatus === 'success'
+                            ? <><CheckCircle2 size={20} className="text-emerald-400" /> پرداخت تأیید شد</>
+                            : isLocked('pos1')
+                              ? 'در حال تأیید تراکنش در سرور...'
+                              : 'ارسال به POS'}
                         </button>
                       </div>
                     )}
@@ -2038,8 +2222,16 @@ const Contracts = () => {
                     {contractData.party2PaymentMethod === 'pos' && (
                       <div className="p-5 border border-slate-200 rounded-xl bg-slate-50 text-slate-700">
                         <p className="mb-4 font-medium text-slate-600">ارسال مبلغ به دستگاه کارتخوان متصل...</p>
-                        <button onClick={processPOS2} disabled={contractData.party2PosStatus === 'success'} className="w-full bg-slate-800 hover:bg-slate-900 text-white py-3.5 rounded-lg flex items-center justify-center gap-2 font-bold transition-colors">
-                          {contractData.party2PosStatus === 'success' ? <><CheckCircle2 size={20} className="text-emerald-400" /> پرداخت شد</> : 'ارسال به POS'}
+                        <button
+                          onClick={processPOS2}
+                          disabled={contractData.party2PosStatus === 'success' || isLocked('pos2')}
+                          className="w-full bg-slate-800 hover:bg-slate-900 disabled:opacity-50 disabled:cursor-not-allowed text-white py-3.5 rounded-lg flex items-center justify-center gap-2 font-bold transition-colors"
+                        >
+                          {contractData.party2PosStatus === 'success'
+                            ? <><CheckCircle2 size={20} className="text-emerald-400" /> پرداخت تأیید شد</>
+                            : isLocked('pos2')
+                              ? 'در حال تأیید تراکنش در سرور...'
+                              : 'ارسال به POS'}
                         </button>
                       </div>
                     )}
@@ -2079,8 +2271,12 @@ const Contracts = () => {
 
                     <div className="sticky bottom-0 -mx-6 -mb-6 mt-4 p-4 bg-white border-t border-slate-100 flex justify-between rounded-b-xl z-10 shadow-[0_-4px_6px_-1px_rgb(0,0,0,0.05)]">
                       <button onClick={() => setStep(3)} className="border border-slate-200 text-slate-600 px-6 py-2.5 rounded-lg hover:bg-slate-50 font-bold transition-colors">مرحله قبل</button>
-                      <button onClick={handleSave} disabled={contractData.party2PaymentMethod === 'pos' && contractData.party2PosStatus !== 'success'} className="bg-emerald-600 hover:bg-emerald-700 shadow-sm shadow-emerald-600/20 text-white px-8 py-2.5 rounded-lg flex items-center gap-2 font-bold transition-colors">
-                        <Save size={20} /> ثبت نهایی و صدور فاکتور
+                      <button
+                        onClick={handleSave}
+                        disabled={isLocked('save') || (contractData.party2PaymentMethod === 'pos' && contractData.party2PosStatus !== 'success')}
+                        className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm shadow-emerald-600/20 text-white px-8 py-2.5 rounded-lg flex items-center gap-2 font-bold transition-colors"
+                      >
+                        <Save size={20} /> {isLocked('save') ? 'در حال ثبت قرارداد...' : 'ثبت نهایی و صدور فاکتور'}
                       </button>
                     </div>
                   </div>
@@ -2139,8 +2335,12 @@ const Contracts = () => {
                   </button>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <button onClick={generatePDF} className="flex-1 bg-slate-700 hover:bg-slate-800 text-white py-3 rounded-xl flex items-center justify-center gap-2 shadow-sm font-bold transition-colors">
-                    <Download size={20}/> دانلود PDF
+                  <button
+                    onClick={generatePDF}
+                    disabled={isLocked('pdf')}
+                    className="flex-1 bg-slate-700 hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed text-white py-3 rounded-xl flex items-center justify-center gap-2 shadow-sm font-bold transition-colors"
+                  >
+                    <Download size={20}/> {isLocked('pdf') ? 'در حال تولید PDF...' : 'دانلود PDF'}
                   </button>
                   <button 
                     onClick={() => handleOpenResendModal(contractData)} 

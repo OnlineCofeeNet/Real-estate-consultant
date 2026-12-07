@@ -30,6 +30,8 @@ import {
   subscribeClientErrors,
   type ClientRuntimeError
 } from '../utils/errorCapture';
+import { useDebounce } from '../hooks/useDebounce';
+import { useSubmitLock } from '../hooks/useSubmitLock';
 
 type AiProviderId = 'gemini' | 'deepseek' | 'openai' | 'claude' | 'custom';
 
@@ -62,23 +64,27 @@ export default function DevAiConsole() {
     customAiModel: 'gpt-4o-mini'
   });
   const [showSecrets, setShowSecrets] = useState<Record<string, boolean>>({});
-  const [savingKeys, setSavingKeys] = useState(false);
+  const [keyStatus, setKeyStatus] = useState<Record<string, { configured: boolean; masked: string; source: string }>>({});
   const [testingProvider, setTestingProvider] = useState<string | null>(null);
+  const { runWithLock, isLocked } = useSubmitLock();
+  const savingKeys = isLocked('save-keys');
+  const savingFile = isLocked('save-file');
+  const typecheckBusy = isLocked('typecheck');
+  const diagnosing = isLocked('diagnose');
 
   // Workbench State
   const [files, setFiles] = useState<string[]>([]);
   const [fileFilter, setFileFilter] = useState('');
+  const debouncedFileFilter = useDebounce(fileFilter, 300);
   const [selectedFile, setSelectedFile] = useState<string>('');
   const [fileContent, setFileContent] = useState<string>('');
   const [originalFileContent, setOriginalFileContent] = useState<string>('');
   const [canRevert, setCanRevert] = useState(false);
   const [loadingFile, setLoadingFile] = useState(false);
-  const [savingFile, setSavingFile] = useState(false);
 
   // Errors & TypeScript Check
   const [clientErrors, setClientErrors] = useState<ClientRuntimeError[]>(() => getCapturedClientErrors());
   const [serverErrors, setServerErrors] = useState<ServerErrorLog[]>([]);
-  const [typecheckBusy, setTypecheckBusy] = useState(false);
   const [typecheckResult, setTypecheckResult] = useState<{ passed: boolean; output: string } | null>(null);
 
   // AI Diagnostics State
@@ -86,7 +92,6 @@ export default function DevAiConsole() {
   const [diagnoseMode, setDiagnoseMode] = useState<'diagnose' | 'modify' | 'explain'>('diagnose');
   const [devPrompt, setDevPrompt] = useState('');
   const [errorInput, setErrorInput] = useState('');
-  const [diagnosing, setDiagnosing] = useState(false);
   const [aiOutput, setAiOutput] = useState<{
     text: string;
     reasoning?: string;
@@ -96,23 +101,40 @@ export default function DevAiConsole() {
     suggestedCode?: string | null;
   } | null>(null);
 
+  const loadServerAiKeyStatus = async () => {
+    try {
+      const { data } = await axios.get('/api/dev/ai-keys/status');
+      if (data?.success) {
+        const nextProvider = (data.aiProvider || 'gemini') as AiProviderId;
+        setKeyStatus(data.keys || {});
+        setAiForm((prev) => ({
+          ...prev,
+          aiProvider: nextProvider,
+          deepseekModel: data.models?.deepseekModel || prev.deepseekModel,
+          deepseekApiUrl: data.models?.deepseekApiUrl || prev.deepseekApiUrl,
+          openaiModel: data.models?.openaiModel || prev.openaiModel,
+          claudeModel: data.models?.claudeModel || prev.claudeModel,
+          customAiEndpoint: data.models?.customAiEndpoint || prev.customAiEndpoint,
+          customAiModel: data.models?.customAiModel || prev.customAiModel
+        }));
+        setDiagnoseProvider(nextProvider);
+      }
+    } catch {}
+  };
+
   useEffect(() => {
     if (settingsData) {
       const nextProvider = (settingsData.aiProvider || 'gemini') as AiProviderId;
-      setAiForm({
+      setAiForm((prev) => ({
+        ...prev,
         aiProvider: nextProvider,
-        geminiApiKey: settingsData.geminiApiKey || '',
-        deepseekApiKey: settingsData.deepseekApiKey || '',
-        deepseekModel: settingsData.deepseekModel || 'deepseek-chat',
-        deepseekApiUrl: settingsData.deepseekApiUrl || '',
-        openaiApiKey: settingsData.openaiApiKey || '',
-        openaiModel: settingsData.openaiModel || 'gpt-4o',
-        claudeApiKey: settingsData.claudeApiKey || '',
-        claudeModel: settingsData.claudeModel || 'claude-3-5-sonnet-20241022',
-        customAiEndpoint: settingsData.customAiEndpoint || '',
-        customAiToken: settingsData.customAiToken || '',
-        customAiModel: settingsData.customAiModel || 'gpt-4o-mini'
-      });
+        deepseekModel: settingsData.deepseekModel || prev.deepseekModel,
+        deepseekApiUrl: settingsData.deepseekApiUrl || prev.deepseekApiUrl,
+        openaiModel: settingsData.openaiModel || prev.openaiModel,
+        claudeModel: settingsData.claudeModel || prev.claudeModel,
+        customAiEndpoint: settingsData.customAiEndpoint || prev.customAiEndpoint,
+        customAiModel: settingsData.customAiModel || prev.customAiModel
+      }));
       setDiagnoseProvider(nextProvider);
     }
   }, [settingsData]);
@@ -123,6 +145,7 @@ export default function DevAiConsole() {
     });
     loadWorkspaceFiles();
     loadServerErrors();
+    loadServerAiKeyStatus();
     return unsub;
   }, []);
 
@@ -169,131 +192,164 @@ export default function DevAiConsole() {
       toast.error('ابتدا یک فایل را از فهرست انتخاب کنید.');
       return;
     }
-    const contentToWrite = typeof contentOverride === 'string' ? contentOverride : fileContent;
-    setSavingFile(true);
-    try {
-      const { data } = await axios.post('/api/dev/save-file', {
-        path: selectedFile,
-        content: contentToWrite
-      });
-      if (data?.success) {
-        setFileContent(contentToWrite);
-        setOriginalFileContent(contentToWrite);
-        setCanRevert(Boolean(data.canRevert));
-        toast.success(data.message || 'فایل با موفقیت ذخیره شد.');
-      } else {
-        toast.error(data?.error || 'ذخیره‌سازی فایل انجام نشد.');
+    await runWithLock('save-file', async () => {
+      const contentToWrite = typeof contentOverride === 'string' ? contentOverride : fileContent;
+      try {
+        const { data } = await axios.post('/api/dev/save-file', {
+          path: selectedFile,
+          content: contentToWrite
+        });
+        if (data?.success) {
+          setFileContent(contentToWrite);
+          setOriginalFileContent(contentToWrite);
+          setCanRevert(Boolean(data.canRevert));
+          toast.success(data.message || 'فایل با موفقیت ذخیره شد.');
+        } else {
+          toast.error(data?.error || 'ذخیره‌سازی فایل انجام نشد.');
+        }
+      } catch (err: any) {
+        toast.error(err.response?.data?.error || err.message || 'خطا در ذخیره‌سازی فایل');
       }
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || err.message || 'خطا در ذخیره‌سازی فایل');
-    } finally {
-      setSavingFile(false);
-    }
+    });
   };
 
   const handleRevertFile = async () => {
     if (!selectedFile) return;
-    try {
-      const { data } = await axios.post('/api/dev/revert-file', { path: selectedFile });
-      if (data?.success) {
-        setFileContent(data.content || '');
-        setOriginalFileContent(data.content || '');
-        setCanRevert(Boolean(data.canRevert));
-        toast.success(data.message || 'فایل به نسخه قبلی بازگردانده شد.');
-      } else {
-        toast.error(data?.error || 'بازگردانی انجام نشد.');
+    await runWithLock('save-file', async () => {
+      try {
+        const { data } = await axios.post('/api/dev/revert-file', { path: selectedFile });
+        if (data?.success) {
+          setFileContent(data.content || '');
+          setOriginalFileContent(data.content || '');
+          setCanRevert(Boolean(data.canRevert));
+          toast.success(data.message || 'فایل به نسخه قبلی بازگردانده شد.');
+        } else {
+          toast.error(data?.error || 'بازگردانی انجام نشد.');
+        }
+      } catch (err: any) {
+        toast.error(err.response?.data?.error || err.message || 'خطا در بازگردانی فایل');
       }
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || err.message || 'خطا در بازگردانی فایل');
-    }
+    });
   };
 
   const handleRunTypecheck = async () => {
-    setTypecheckBusy(true);
-    try {
-      const { data } = await axios.post('/api/dev/typecheck');
-      if (data?.success) {
-        setTypecheckResult({ passed: Boolean(data.passed), output: data.output || '' });
-        if (!data.passed && data.output) {
-          setErrorInput(data.output);
-          toast.error('خطاهای TypeScript شناسایی شد و در کادر خطا قرار گرفت.');
-        } else {
-          toast.success('بررسی کد بدون خطای TypeScript با موفقیت انجام شد.');
+    await runWithLock('typecheck', async () => {
+      try {
+        const { data } = await axios.post('/api/dev/typecheck');
+        if (data?.success) {
+          setTypecheckResult({ passed: Boolean(data.passed), output: data.output || '' });
+          if (!data.passed && data.output) {
+            setErrorInput(data.output);
+            toast.error('خطاهای TypeScript شناسایی شد و در کادر خطا قرار گرفت.');
+          } else {
+            toast.success('بررسی کد بدون خطای TypeScript با موفقیت انجام شد.');
+          }
         }
+      } catch (err: any) {
+        toast.error(err.response?.data?.error || err.message || 'خطا در اجرای بررسی TypeScript');
       }
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || err.message || 'خطا در اجرای بررسی TypeScript');
-    } finally {
-      setTypecheckBusy(false);
-    }
+    });
   };
 
   const handleSaveApiKeys = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    setSavingKeys(true);
-    try {
-      const existing = await db.settings.get(1);
-      const merged: Partial<Settings> = {
-        ...(existing || {}),
-        ...aiForm,
-        updatedAt: Date.now()
-      };
-      if (existing?.id) {
-        await db.settings.update(existing.id, merged);
-      } else {
-        await db.settings.put({ ...(merged as Settings), id: 1 });
+    await runWithLock('save-keys', async () => {
+      try {
+        // Save secrets strictly on server (never persist plaintext keys in browser IndexedDB)
+        await axios.post('/api/dev/ai-keys', {
+          aiProvider: aiForm.aiProvider,
+          ...(aiForm.geminiApiKey.trim() ? { geminiApiKey: aiForm.geminiApiKey.trim() } : {}),
+          ...(aiForm.deepseekApiKey.trim() ? { deepseekApiKey: aiForm.deepseekApiKey.trim() } : {}),
+          ...(aiForm.openaiApiKey.trim() ? { openaiApiKey: aiForm.openaiApiKey.trim() } : {}),
+          ...(aiForm.claudeApiKey.trim() ? { claudeApiKey: aiForm.claudeApiKey.trim() } : {}),
+          ...(aiForm.customAiToken.trim() ? { customAiToken: aiForm.customAiToken.trim() } : {}),
+          deepseekModel: aiForm.deepseekModel,
+          deepseekApiUrl: aiForm.deepseekApiUrl,
+          openaiModel: aiForm.openaiModel,
+          claudeModel: aiForm.claudeModel,
+          customAiEndpoint: aiForm.customAiEndpoint,
+          customAiModel: aiForm.customAiModel
+        });
+
+        // Store only non-secret model configuration locally in Dexie
+        const existing = await db.settings.get(1);
+        const nonSecretConfig: Partial<Settings> = {
+          ...(existing || {}),
+          aiProvider: aiForm.aiProvider,
+          deepseekModel: aiForm.deepseekModel,
+          deepseekApiUrl: aiForm.deepseekApiUrl,
+          openaiModel: aiForm.openaiModel,
+          claudeModel: aiForm.claudeModel,
+          customAiEndpoint: aiForm.customAiEndpoint,
+          customAiModel: aiForm.customAiModel,
+          geminiApiKey: undefined,
+          deepseekApiKey: undefined,
+          openaiApiKey: undefined,
+          claudeApiKey: undefined,
+          customAiToken: undefined,
+          updatedAt: Date.now()
+        };
+        if (existing?.id) {
+          await db.settings.update(existing.id, nonSecretConfig);
+        } else {
+          await db.settings.put({ ...(nonSecretConfig as Settings), id: 1 });
+        }
+
+        // Clear raw plaintext secrets from client React inputs after server storage
+        setAiForm((prev) => ({
+          ...prev,
+          geminiApiKey: '',
+          deepseekApiKey: '',
+          openaiApiKey: '',
+          claudeApiKey: '',
+          customAiToken: ''
+        }));
+        await loadServerAiKeyStatus();
+        toast.success('کلیدهای API به‌صورت امن در سرور ذخیره شدند.');
+      } catch (err: any) {
+        toast.error(err.response?.data?.error || err.message || 'خطا در ذخیره کلیدهای API');
       }
-
-      const fullSettings = await db.settings.get(1);
-      await axios.post('/api/bot/sync-settings', {
-        settings: fullSettings || merged,
-        agencyId: fullSettings?.agencyId || 'default_agency'
-      });
-
-      toast.success('کلیدهای API انواع هوش مصنوعی ذخیره و با سرور همگام‌سازی شدند.');
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || err.message || 'خطا در ذخیره کلیدهای API');
-    } finally {
-      setSavingKeys(false);
-    }
+    });
   };
 
   const handleTestProvider = async (provider: AiProviderId) => {
-    setTestingProvider(provider);
-    const toastId = toast.loading(`در حال تست اتصال به ${provider}...`);
-    try {
-      const payload: Record<string, any> = { provider };
-      if (provider === 'gemini') payload.apiKey = aiForm.geminiApiKey;
-      if (provider === 'deepseek') {
-        payload.apiKey = aiForm.deepseekApiKey;
-        payload.model = aiForm.deepseekModel;
-        payload.apiUrl = aiForm.deepseekApiUrl;
-      }
-      if (provider === 'openai') {
-        payload.apiKey = aiForm.openaiApiKey;
-        payload.model = aiForm.openaiModel;
-      }
-      if (provider === 'claude') {
-        payload.apiKey = aiForm.claudeApiKey;
-        payload.model = aiForm.claudeModel;
-      }
-      if (provider === 'custom') {
-        payload.apiKey = aiForm.customAiToken;
-        payload.apiUrl = aiForm.customAiEndpoint;
-        payload.model = aiForm.customAiModel;
-      }
+    await runWithLock(`test-${provider}`, async () => {
+      setTestingProvider(provider);
+      const toastId = toast.loading(`در حال تست اتصال به ${provider}...`);
+      try {
+        const payload: Record<string, any> = { provider };
+        if (provider === 'gemini' && aiForm.geminiApiKey.trim()) payload.apiKey = aiForm.geminiApiKey.trim();
+        if (provider === 'deepseek') {
+          if (aiForm.deepseekApiKey.trim()) payload.apiKey = aiForm.deepseekApiKey.trim();
+          payload.model = aiForm.deepseekModel;
+          payload.apiUrl = aiForm.deepseekApiUrl;
+        }
+        if (provider === 'openai') {
+          if (aiForm.openaiApiKey.trim()) payload.apiKey = aiForm.openaiApiKey.trim();
+          payload.model = aiForm.openaiModel;
+        }
+        if (provider === 'claude') {
+          if (aiForm.claudeApiKey.trim()) payload.apiKey = aiForm.claudeApiKey.trim();
+          payload.model = aiForm.claudeModel;
+        }
+        if (provider === 'custom') {
+          if (aiForm.customAiToken.trim()) payload.apiKey = aiForm.customAiToken.trim();
+          payload.apiUrl = aiForm.customAiEndpoint;
+          payload.model = aiForm.customAiModel;
+        }
 
-      const { data } = await axios.post('/api/ai/test-connection', payload);
-      if (data?.success) {
-        toast.success(`اتصال ${data.provider} (${data.model}) برقرار شد · ${data.latencyMs || 0}ms`, { id: toastId });
-      } else {
-        toast.error(data?.error || `اتصال به ${provider} ناموفق بود`, { id: toastId });
+        const { data } = await axios.post('/api/ai/test-connection', payload);
+        if (data?.success) {
+          toast.success(`اتصال ${data.provider} (${data.model}) برقرار شد · ${data.latencyMs || 0}ms`, { id: toastId });
+        } else {
+          toast.error(data?.error || `اتصال به ${provider} ناموفق بود`, { id: toastId });
+        }
+      } catch (err: any) {
+        toast.error(err.response?.data?.error || err.message || 'خطا در تست اتصال', { id: toastId });
+      } finally {
+        setTestingProvider(null);
       }
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || err.message || 'خطا در تست اتصال', { id: toastId });
-    } finally {
-      setTestingProvider(null);
-    }
+    });
   };
 
   const handleDiagnose = async (e: React.FormEvent) => {
@@ -303,67 +359,66 @@ export default function DevAiConsole() {
       return;
     }
 
-    setDiagnosing(true);
-    try {
-      const providerKeyMap: Record<AiProviderId, string> = {
-        gemini: aiForm.geminiApiKey,
-        deepseek: aiForm.deepseekApiKey,
-        openai: aiForm.openaiApiKey,
-        claude: aiForm.claudeApiKey,
-        custom: aiForm.customAiToken
-      };
-      const providerModelMap: Record<AiProviderId, string | undefined> = {
-        gemini: undefined,
-        deepseek: aiForm.deepseekModel,
-        openai: aiForm.openaiModel,
-        claude: aiForm.claudeModel,
-        custom: aiForm.customAiModel
-      };
-      const providerUrlMap: Record<AiProviderId, string | undefined> = {
-        gemini: undefined,
-        deepseek: aiForm.deepseekApiUrl,
-        openai: undefined,
-        claude: undefined,
-        custom: aiForm.customAiEndpoint
-      };
+    await runWithLock('diagnose', async () => {
+      try {
+        const providerKeyMap: Record<AiProviderId, string> = {
+          gemini: aiForm.geminiApiKey,
+          deepseek: aiForm.deepseekApiKey,
+          openai: aiForm.openaiApiKey,
+          claude: aiForm.claudeApiKey,
+          custom: aiForm.customAiToken
+        };
+        const providerModelMap: Record<AiProviderId, string | undefined> = {
+          gemini: undefined,
+          deepseek: aiForm.deepseekModel,
+          openai: aiForm.openaiModel,
+          claude: aiForm.claudeModel,
+          custom: aiForm.customAiModel
+        };
+        const providerUrlMap: Record<AiProviderId, string | undefined> = {
+          gemini: undefined,
+          deepseek: aiForm.deepseekApiUrl,
+          openai: undefined,
+          claude: undefined,
+          custom: aiForm.customAiEndpoint
+        };
 
-      const { data } = await axios.post('/api/dev/diagnose', {
-        provider: diagnoseProvider,
-        model: providerModelMap[diagnoseProvider],
-        apiKey: providerKeyMap[diagnoseProvider] || undefined,
-        apiUrl: providerUrlMap[diagnoseProvider] || undefined,
-        mode: diagnoseMode,
-        prompt: devPrompt,
-        errorText: errorInput,
-        filePath: selectedFile || undefined,
-        fileContent: fileContent || undefined
-      });
-
-      if (data?.success) {
-        setAiOutput({
-          text: data.text,
-          reasoning: data.reasoning,
-          provider: data.provider,
-          model: data.model,
-          latencyMs: data.latencyMs,
-          suggestedCode: data.suggestedCode
+        const { data } = await axios.post('/api/dev/diagnose', {
+          provider: diagnoseProvider,
+          model: providerModelMap[diagnoseProvider],
+          apiKey: providerKeyMap[diagnoseProvider].trim() || undefined,
+          apiUrl: providerUrlMap[diagnoseProvider] || undefined,
+          mode: diagnoseMode,
+          prompt: devPrompt,
+          errorText: errorInput,
+          filePath: selectedFile || undefined,
+          fileContent: fileContent || undefined
         });
-        toast.success(`تحلیل توسط ${data.provider} (${data.model}) آماده شد.`);
-      } else {
-        toast.error(data?.error || 'دریافت پاسخ از هوش مصنوعی ناموفق بود.');
+
+        if (data?.success) {
+          setAiOutput({
+            text: data.text,
+            reasoning: data.reasoning,
+            provider: data.provider,
+            model: data.model,
+            latencyMs: data.latencyMs,
+            suggestedCode: data.suggestedCode
+          });
+          toast.success(`تحلیل توسط ${data.provider} (${data.model}) آماده شد.`);
+        } else {
+          toast.error(data?.error || 'دریافت پاسخ از هوش مصنوعی ناموفق بود.');
+        }
+      } catch (err: any) {
+        toast.error(err.response?.data?.error || err.message || 'خطا در ارتباط با سرویس هوش مصنوعی');
       }
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || err.message || 'خطا در ارتباط با سرویس هوش مصنوعی');
-    } finally {
-      setDiagnosing(false);
-    }
+    });
   };
 
   const filteredFiles = useMemo(() => {
-    const q = fileFilter.trim().toLowerCase();
+    const q = debouncedFileFilter.trim().toLowerCase();
     if (!q) return files;
     return files.filter(f => f.toLowerCase().includes(q));
-  }, [files, fileFilter]);
+  }, [files, debouncedFileFilter]);
 
   const toggleSecret = (key: string) => {
     setShowSecrets(prev => ({ ...prev, [key]: !prev[key] }));
@@ -494,12 +549,19 @@ export default function DevAiConsole() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">Gemini API Key</label>
+                <label className="block text-xs font-bold text-slate-600 mb-1 flex items-center justify-between">
+                  <span>Gemini API Key</span>
+                  {keyStatus.gemini?.configured && (
+                    <span className="text-[10px] font-mono text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                      ذخیره در سرور ({keyStatus.gemini.masked})
+                    </span>
+                  )}
+                </label>
                 <div className="relative">
                   <input
                     type={showSecrets.gemini ? 'text' : 'password'}
                     dir="ltr"
-                    placeholder="AIzaSy..."
+                    placeholder={keyStatus.gemini?.configured ? 'ثبت‌شده در سرور (برای تغییر کلید جدید وارد کنید)' : 'AIzaSy...'}
                     value={aiForm.geminiApiKey}
                     onChange={e => setAiForm({ ...aiForm, geminiApiKey: e.target.value })}
                     className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 pr-3 pl-9 font-mono text-xs text-left outline-none focus:border-indigo-500"
@@ -534,12 +596,19 @@ export default function DevAiConsole() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">DeepSeek API Key</label>
+                  <label className="block text-xs font-bold text-slate-600 mb-1 flex items-center justify-between">
+                    <span>DeepSeek API Key</span>
+                    {keyStatus.deepseek?.configured && (
+                      <span className="text-[10px] font-mono text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                        {keyStatus.deepseek.masked}
+                      </span>
+                    )}
+                  </label>
                   <div className="relative">
                     <input
                       type={showSecrets.deepseek ? 'text' : 'password'}
                       dir="ltr"
-                      placeholder="sk-..."
+                      placeholder={keyStatus.deepseek?.configured ? 'کلید در سرور ثبت شده است' : 'sk-...'}
                       value={aiForm.deepseekApiKey}
                       onChange={e => setAiForm({ ...aiForm, deepseekApiKey: e.target.value })}
                       className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 pr-3 pl-9 font-mono text-xs text-left outline-none focus:border-indigo-500"
@@ -599,12 +668,19 @@ export default function DevAiConsole() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">OpenAI API Key</label>
+                  <label className="block text-xs font-bold text-slate-600 mb-1 flex items-center justify-between">
+                    <span>OpenAI API Key</span>
+                    {keyStatus.openai?.configured && (
+                      <span className="text-[10px] font-mono text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                        {keyStatus.openai.masked}
+                      </span>
+                    )}
+                  </label>
                   <div className="relative">
                     <input
                       type={showSecrets.openai ? 'text' : 'password'}
                       dir="ltr"
-                      placeholder="sk-proj-..."
+                      placeholder={keyStatus.openai?.configured ? 'کلید در سرور ثبت شده است' : 'sk-proj-...'}
                       value={aiForm.openaiApiKey}
                       onChange={e => setAiForm({ ...aiForm, openaiApiKey: e.target.value })}
                       className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 pr-3 pl-9 font-mono text-xs text-left outline-none focus:border-indigo-500"
@@ -653,12 +729,19 @@ export default function DevAiConsole() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">Claude API Key</label>
+                  <label className="block text-xs font-bold text-slate-600 mb-1 flex items-center justify-between">
+                    <span>Claude API Key</span>
+                    {keyStatus.claude?.configured && (
+                      <span className="text-[10px] font-mono text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                        {keyStatus.claude.masked}
+                      </span>
+                    )}
+                  </label>
                   <div className="relative">
                     <input
                       type={showSecrets.claude ? 'text' : 'password'}
                       dir="ltr"
-                      placeholder="sk-ant-..."
+                      placeholder={keyStatus.claude?.configured ? 'کلید در سرور ثبت شده است' : 'sk-ant-...'}
                       value={aiForm.claudeApiKey}
                       onChange={e => setAiForm({ ...aiForm, claudeApiKey: e.target.value })}
                       className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 pr-3 pl-9 font-mono text-xs text-left outline-none focus:border-indigo-500"
@@ -719,12 +802,19 @@ export default function DevAiConsole() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">Bearer Token / API Key</label>
+                  <label className="block text-xs font-bold text-slate-600 mb-1 flex items-center justify-between">
+                    <span>Bearer Token / API Key</span>
+                    {keyStatus.custom?.configured && (
+                      <span className="text-[10px] font-mono text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                        {keyStatus.custom.masked}
+                      </span>
+                    )}
+                  </label>
                   <div className="relative">
                     <input
                       type={showSecrets.custom ? 'text' : 'password'}
                       dir="ltr"
-                      placeholder="sk-or-..."
+                      placeholder={keyStatus.custom?.configured ? 'کلید در سرور ثبت شده است' : 'sk-or-...'}
                       value={aiForm.customAiToken}
                       onChange={e => setAiForm({ ...aiForm, customAiToken: e.target.value })}
                       className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 pr-3 pl-9 font-mono text-xs text-left outline-none focus:border-indigo-500"

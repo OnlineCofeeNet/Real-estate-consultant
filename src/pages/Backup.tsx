@@ -10,6 +10,7 @@ import {
   CheckCircle2, Cloud, CloudDownload, CloudUpload, ArrowRight,
   FileText, Users, Building2, CreditCard, DollarSign
 } from 'lucide-react';
+import { useSubmitLock } from '../hooks/useSubmitLock';
 
 const DEFAULTS = { enabled: true, intervalMinutes: 30, backupOnExit: true, retentionCount: 30 };
 type BackupConfig = typeof DEFAULTS;
@@ -22,6 +23,7 @@ const Backup = () => {
   const [lastBackup, setLastBackup] = useState<number | null>(null);
   const [lastServerBackupDate, setLastServerBackupDate] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const { isLocked, runWithLock } = useSubmitLock();
 
   // Live Query for Database Statistics
   const contractsCount = useLiveQuery(() => db.contracts.count()) ?? 0;
@@ -48,7 +50,7 @@ const Backup = () => {
       .catch(() => {});
   }, []);
 
-  const saveSettings = async () => {
+  const saveSettings = () => runWithLock('save-settings', async () => {
     setSaving(true);
     try {
       const current: any = (await db.settings.get(1)) || { id: 1 };
@@ -67,10 +69,10 @@ const Backup = () => {
     } finally {
       setSaving(false);
     }
-  };
+  });
 
   // 1. Create Local JSON Backup file
-  const createLocalBackup = async () => {
+  const createLocalBackup = () => runWithLock('local-backup', async () => {
     setBusy(true);
     try {
       const data: Record<string, unknown> = {};
@@ -107,56 +109,58 @@ const Backup = () => {
     } finally {
       setBusy(false);
     }
-  };
+  });
 
   // 2. Restore from Local JSON file
-  const restoreLocalBackup = async (event: React.ChangeEvent<HTMLInputElement>) => {
+  const restoreLocalBackup = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
 
-    try {
-      const text = await file.text();
-      const payload: any = JSON.parse(text);
-      if (!payload?.data || typeof payload.data !== 'object') {
-        throw new Error('فرمت فایل نامعتبر است');
-      }
-
-      const countsMsg = Object.entries(payload.data)
-        .map(([k, v]: [string, any]) => `${k}: ${Array.isArray(v) ? v.length : 0}`)
-        .slice(0, 5)
-        .join(' | ');
-
-      const confirmed = window.confirm(
-        `آیا از بازیابی نسخه پشتیبان اطمینان دارید؟\nاین عملیات داده‌های فعلی را با محتوای فایل جایگزین می‌کند.\n(شامل: ${countsMsg})`
-      );
-
-      if (!confirmed) {
-        if (fileRef.current) fileRef.current.value = '';
-        return;
-      }
-
-      setBusy(true);
-      for (const table of db.tables) {
-        const rows = payload.data[table.name];
-        if (!Array.isArray(rows)) continue;
-        await table.clear();
-        if (rows.length > 0) {
-          await table.bulkAdd(rows);
+    return runWithLock('restore-local', async () => {
+      try {
+        const text = await file.text();
+        const payload: any = JSON.parse(text);
+        if (!payload?.data || typeof payload.data !== 'object') {
+          throw new Error('فرمت فایل نامعتبر است');
         }
-      }
 
-      toast.success('اطلاعات با موفقیت از فایل پشتیبان بازیابی شد');
-      window.setTimeout(() => window.location.reload(), 1000);
-    } catch (e: any) {
-      toast.error('فایل پشتیبان نامعتبر است: ' + (e.message || 'خطا در خواندن فایل'));
-    } finally {
-      setBusy(false);
-      if (fileRef.current) fileRef.current.value = '';
-    }
+        const countsMsg = Object.entries(payload.data)
+          .map(([k, v]: [string, any]) => `${k}: ${Array.isArray(v) ? v.length : 0}`)
+          .slice(0, 5)
+          .join(' | ');
+
+        const confirmed = window.confirm(
+          `آیا از بازیابی نسخه پشتیبان اطمینان دارید؟\nاین عملیات داده‌های فعلی را با محتوای فایل جایگزین می‌کند.\n(شامل: ${countsMsg})`
+        );
+
+        if (!confirmed) {
+          if (fileRef.current) fileRef.current.value = '';
+          return;
+        }
+
+        setBusy(true);
+        for (const table of db.tables) {
+          const rows = payload.data[table.name];
+          if (!Array.isArray(rows)) continue;
+          await table.clear();
+          if (rows.length > 0) {
+            await table.bulkAdd(rows);
+          }
+        }
+
+        toast.success('اطلاعات با موفقیت از فایل پشتیبان بازیابی شد');
+        window.setTimeout(() => window.location.reload(), 1000);
+      } catch (e: any) {
+        toast.error('فایل پشتیبان نامعتبر است: ' + (e.message || 'خطا در خواندن فایل'));
+      } finally {
+        setBusy(false);
+        if (fileRef.current) fileRef.current.value = '';
+      }
+    });
   };
 
   // 3. Online Server Backup
-  const saveBackupToServer = async () => {
+  const saveBackupToServer = () => runWithLock('server-backup', async () => {
     setServerBackupBusy(true);
     try {
       const data: Record<string, unknown> = {};
@@ -182,10 +186,10 @@ const Backup = () => {
     } finally {
       setServerBackupBusy(false);
     }
-  };
+  });
 
   // 4. Restore from Server Backup
-  const restoreBackupFromServer = async () => {
+  const restoreBackupFromServer = () => runWithLock('server-restore', async () => {
     if (!window.confirm('آیا می‌خواهید آخرین نسخه پشتیبان ذخیره شده در سرور را بازیابی کنید؟')) return;
     setServerBackupBusy(true);
     try {
@@ -211,7 +215,7 @@ const Backup = () => {
     } finally {
       setServerBackupBusy(false);
     }
-  };
+  });
 
   const nextRun = useMemo(() => {
     if (!lastBackup || !config.enabled) return null;
@@ -258,7 +262,7 @@ const Backup = () => {
         <div className="flex flex-wrap items-center gap-2">
           <button 
             onClick={createLocalBackup} 
-            disabled={busy} 
+            disabled={busy || isLocked('local-backup') || isLocked('restore-local')} 
             className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-2 transition-all shadow-xs disabled:opacity-50"
           >
             <Download size={16} /> 
@@ -267,7 +271,7 @@ const Backup = () => {
           
           <button 
             onClick={() => fileRef.current?.click()} 
-            disabled={busy} 
+            disabled={busy || isLocked('local-backup') || isLocked('restore-local')} 
             className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-2 transition-all shadow-xs disabled:opacity-50"
           >
             <Upload size={16} /> 
@@ -339,7 +343,7 @@ const Backup = () => {
           <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
             <button
               onClick={createLocalBackup}
-              disabled={busy}
+              disabled={busy || isLocked('local-backup') || isLocked('restore-local')}
               className="flex-1 py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all shadow-xs disabled:opacity-50"
             >
               <Download size={15} />
@@ -347,7 +351,7 @@ const Backup = () => {
             </button>
             <button
               onClick={() => fileRef.current?.click()}
-              disabled={busy}
+              disabled={busy || isLocked('local-backup') || isLocked('restore-local')}
               className="py-2.5 px-4 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-50"
             >
               <Upload size={15} />
@@ -382,7 +386,7 @@ const Backup = () => {
           <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
             <button
               onClick={saveBackupToServer}
-              disabled={serverBackupBusy}
+              disabled={serverBackupBusy || isLocked('server-backup') || isLocked('server-restore')}
               className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all shadow-xs disabled:opacity-50"
             >
               <CloudUpload size={15} />
@@ -390,7 +394,7 @@ const Backup = () => {
             </button>
             <button
               onClick={restoreBackupFromServer}
-              disabled={serverBackupBusy}
+              disabled={serverBackupBusy || isLocked('server-backup') || isLocked('server-restore')}
               className="py-2.5 px-4 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-50"
             >
               <CloudDownload size={15} />
@@ -419,12 +423,13 @@ const Backup = () => {
 
           {deletedItems.length > 0 && (
             <button
-              onClick={async () => {
+              disabled={isLocked('empty-trash')}
+              onClick={() => runWithLock('empty-trash', async () => {
                 if (window.confirm('آیا از تخلیه کامل سطل زباله و حذف همیشگی تمام اطلاعات مطمئن هستید؟')) {
                   await emptyAllTrash();
                 }
-              }}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 text-xs font-bold transition-colors"
+              })}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 text-xs font-bold transition-colors disabled:opacity-50"
             >
               <Trash2 size={13} />
               تخلیه کامل سطل زباله
@@ -461,19 +466,21 @@ const Backup = () => {
 
                 <div className="flex items-center gap-1.5">
                   <button
-                    onClick={() => restoreFromTrash(item.id!)}
-                    className="flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-xs shadow-2xs transition-colors"
+                    disabled={isLocked(`restore-trash-${item.id}`) || isLocked('empty-trash')}
+                    onClick={() => runWithLock(`restore-trash-${item.id}`, () => restoreFromTrash(item.id!))}
+                    className="flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-xs shadow-2xs transition-colors disabled:opacity-50"
                   >
                     <RotateCcw size={13} />
                     بازیابی
                   </button>
                   <button
-                    onClick={() => {
+                    disabled={isLocked(`delete-trash-${item.id}`) || isLocked('empty-trash')}
+                    onClick={() => runWithLock(`delete-trash-${item.id}`, async () => {
                       if (window.confirm(`حذف همیشگی «${item.itemTitle}»؟`)) {
-                        permanentlyDeleteFromTrash(item.id!);
+                        await permanentlyDeleteFromTrash(item.id!);
                       }
-                    }}
-                    className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors"
+                    })}
+                    className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors disabled:opacity-50"
                     title="حذف دائمی"
                   >
                     <Trash2 size={15} />
@@ -499,7 +506,7 @@ const Backup = () => {
           </div>
           <button 
             onClick={saveSettings} 
-            disabled={saving} 
+            disabled={saving || isLocked('save-settings')} 
             className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all shadow-xs disabled:opacity-50"
           >
             <Save size={15} />

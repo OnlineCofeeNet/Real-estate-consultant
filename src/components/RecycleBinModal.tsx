@@ -4,6 +4,7 @@ import { db } from '../db/db';
 import { restoreFromTrash, permanentlyDeleteFromTrash, emptyAllTrash } from '../utils/trashService';
 import { Trash2, RotateCcw, AlertTriangle, X, FileText, Users, Building2, CreditCard, DollarSign, Clock, ShieldCheck } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { useSubmitLock } from '../hooks/useSubmitLock';
 
 interface RecycleBinModalProps {
   isOpen: boolean;
@@ -14,6 +15,7 @@ interface RecycleBinModalProps {
 export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({ isOpen, onClose, defaultFilter = 'all' }) => {
   const [filterType, setFilterType] = useState<string>(defaultFilter);
   const deletedItems = useLiveQuery(() => db.deletedItems.orderBy('deletedAt').reverse().toArray()) || [];
+  const { isLocked, runWithLock } = useSubmitLock();
 
   if (!isOpen) return null;
 
@@ -33,12 +35,12 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({ isOpen, onClos
     }
   };
 
-  const handleEmptyTrash = async () => {
+  const handleEmptyTrash = () => runWithLock('empty-trash', async () => {
     if (deletedItems.length === 0) return;
     if (window.confirm('آیا از تخلیه کامل سطل زباله و حذف دائمی تمام اقلام اطمینان دارید؟ این عملیات غیرقابل بازگشت است.')) {
       await emptyAllTrash();
     }
-  };
+  });
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in" dir="rtl">
@@ -108,10 +110,11 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({ isOpen, onClos
           {deletedItems.length > 0 && (
             <button
               onClick={handleEmptyTrash}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 text-xs font-bold transition-colors"
+              disabled={isLocked('empty-trash')}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 text-xs font-bold transition-colors disabled:opacity-50"
             >
               <Trash2 size={13} />
-              تخلیه کامل سطل زباله
+              {isLocked('empty-trash') ? 'در حال تخلیه...' : 'تخلیه کامل سطل زباله'}
             </button>
           )}
         </div>
@@ -163,20 +166,22 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({ isOpen, onClos
 
                   <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
                     <button
-                      onClick={() => restoreFromTrash(item.id!)}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-all shadow-xs"
+                      disabled={isLocked(`restore-${item.id}`) || isLocked(`delete-${item.id}`)}
+                      onClick={() => runWithLock(`restore-${item.id}`, () => restoreFromTrash(item.id!))}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-all shadow-xs disabled:opacity-50"
                       title="بازیابی و برگرداندن به سامانه"
                     >
                       <RotateCcw size={14} />
-                      بازیابی
+                      {isLocked(`restore-${item.id}`) ? 'در حال بازیابی...' : 'بازیابی'}
                     </button>
                     <button
-                      onClick={() => {
+                      disabled={isLocked(`restore-${item.id}`) || isLocked(`delete-${item.id}`)}
+                      onClick={() => runWithLock(`delete-${item.id}`, async () => {
                         if (window.confirm(`آیا از حذف دائمی «${item.itemTitle}» مطمئن هستید؟`)) {
-                          permanentlyDeleteFromTrash(item.id!);
+                          await permanentlyDeleteFromTrash(item.id!);
                         }
-                      }}
-                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                      })}
+                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors disabled:opacity-50"
                       title="حذف دائمی"
                     >
                       <Trash2 size={16} />

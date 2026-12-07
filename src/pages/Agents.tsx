@@ -26,6 +26,9 @@ import {
 import type { AgentProfile, NoteItem } from '../types';
 import { NotesModal } from '../components/NotesModal';
 import { toPersianDigits, toEnglishDigits, formatCurrency } from '../utils/format';
+import { useDebounce } from '../hooks/useDebounce';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { compactPayload, normalizeOptionalString, normalizeRequiredNumber } from '../utils/payloadNormalizer';
 
 export default function Agents() {
   const navigate = useNavigate();
@@ -33,6 +36,8 @@ export default function Agents() {
   const contracts = useLiveQuery(() => db.contracts.toArray()) || [];
 
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearch = useDebounce(searchQuery, 300);
+  const { isLocked, runWithLock } = useSubmitLock();
   const [showModal, setShowModal] = useState(false);
   const [editingAgent, setEditingAgent] = useState<AgentProfile | null>(null);
 
@@ -88,8 +93,8 @@ export default function Agents() {
 
   // Filtered agents
   const filteredAgents = useMemo(() => {
-    if (!searchQuery.trim()) return agents;
-    const q = searchQuery.toLowerCase().trim();
+    if (!debouncedSearch.trim()) return agents;
+    const q = debouncedSearch.toLowerCase().trim();
     return agents.filter(a => 
       a.fullName.toLowerCase().includes(q) ||
       (a.firstName && a.firstName.toLowerCase().includes(q)) ||
@@ -99,7 +104,7 @@ export default function Agents() {
       (a.licenseCode && a.licenseCode.includes(q)) ||
       (a.description && a.description.toLowerCase().includes(q))
     );
-  }, [agents, searchQuery]);
+  }, [agents, debouncedSearch]);
 
   // Open Modal for Add
   const handleOpenAdd = () => {
@@ -159,75 +164,75 @@ export default function Agents() {
       return;
     }
 
-    const cleanPhone = toEnglishDigits(formData.phone.trim());
-    const fullName = `${formData.firstName.trim()} ${formData.lastName.trim()}`.trim() || formData.firstName.trim() || formData.lastName.trim();
+    await runWithLock('save-agent', async () => {
+      const cleanPhone = toEnglishDigits(formData.phone.trim());
+      const firstName = formData.firstName.trim();
+      const lastName = formData.lastName.trim();
+      const fullName = `${firstName} ${lastName}`.trim() || firstName || lastName;
+      const normalizedGuild = normalizeOptionalString(formData.guildCode);
 
-    try {
-      const currentAgents = [...(settings?.agents || [])];
+      const agentFields = compactPayload({
+        firstName: normalizeOptionalString(firstName),
+        lastName: normalizeOptionalString(lastName),
+        fullName,
+        phone: cleanPhone,
+        guildCode: normalizedGuild,
+        licenseCode: normalizedGuild,
+        commissionPercent: normalizeRequiredNumber(formData.commissionPercent, 30),
+        description: normalizeOptionalString(formData.description),
+        telegramId: normalizeOptionalString(formData.telegramId),
+        baleId: normalizeOptionalString(formData.baleId),
+        rubikaId: normalizeOptionalString(formData.rubikaId),
+        status: formData.status,
+      });
 
-      if (editingAgent) {
-        // Update existing agent
-        const index = currentAgents.findIndex(a => a.id === editingAgent.id);
-        if (index !== -1) {
-          currentAgents[index] = {
-            ...currentAgents[index],
-            firstName: formData.firstName.trim(),
-            lastName: formData.lastName.trim(),
-            fullName,
-            phone: cleanPhone,
-            guildCode: formData.guildCode.trim(),
-            licenseCode: formData.guildCode.trim(),
-            commissionPercent: Number(formData.commissionPercent) || 30,
-            description: formData.description.trim(),
-            telegramId: formData.telegramId.trim(),
-            baleId: formData.baleId.trim(),
-            rubikaId: formData.rubikaId.trim(),
-            status: formData.status,
+      try {
+        const currentAgents = [...(settings?.agents || [])];
+
+        if (editingAgent) {
+          const index = currentAgents.findIndex(a => a.id === editingAgent.id);
+          if (index !== -1) {
+            currentAgents[index] = {
+              id: currentAgents[index].id,
+              createdAt: currentAgents[index].createdAt,
+              notes: currentAgents[index].notes,
+              ...agentFields,
+              updatedAt: Date.now()
+            };
+          }
+          toast.success(`مشخصات مباشر (${fullName}) با موفقیت به‌روزرسانی شد`);
+        } else {
+          const newAgent: AgentProfile = {
+            id: 'agent_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
+            ...agentFields,
+            createdAt: Date.now(),
             updatedAt: Date.now()
           };
+          currentAgents.push(newAgent);
+          toast.success(`مباشر جدید (${fullName}) با موفقیت در سیستم ثبت گردید`);
         }
-        toast.success(`مشخصات مباشر (${fullName}) با موفقیت به‌روزرسانی شد`);
-      } else {
-        // Create new agent
-        const newAgent: AgentProfile = {
-          id: 'agent_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
-          firstName: formData.firstName.trim(),
-          lastName: formData.lastName.trim(),
-          fullName,
-          phone: cleanPhone,
-          guildCode: formData.guildCode.trim(),
-          licenseCode: formData.guildCode.trim(),
-          commissionPercent: Number(formData.commissionPercent) || 30,
-          description: formData.description.trim(),
-          telegramId: formData.telegramId.trim(),
-          baleId: formData.baleId.trim(),
-          rubikaId: formData.rubikaId.trim(),
-          status: formData.status,
-          createdAt: Date.now(),
-          updatedAt: Date.now()
-        };
-        currentAgents.push(newAgent);
-        toast.success(`مباشر جدید (${fullName}) با موفقیت در سیستم ثبت گردید`);
-      }
 
-      await db.settings.update(1, { agents: currentAgents, updatedAt: Date.now() });
-      setShowModal(false);
-    } catch (err: any) {
-      toast.error('خطا در ذخیره اطلاعات مباشر: ' + err.message);
-    }
+        await db.settings.update(1, { agents: currentAgents, updatedAt: Date.now() });
+        setShowModal(false);
+      } catch (err: any) {
+        toast.error('خطا در ذخیره اطلاعات مباشر: ' + err.message);
+      }
+    });
   };
 
   // Delete Agent
   const handleDeleteAgent = async (agent: AgentProfile) => {
     if (!window.confirm(`آیا از حذف مباشر «${agent.fullName}» اطمینان دارید؟`)) return;
 
-    try {
-      const currentAgents = (settings?.agents || []).filter(a => a.id !== agent.id);
-      await db.settings.update(1, { agents: currentAgents, updatedAt: Date.now() });
-      toast.success(`مباشر «${agent.fullName}» از سیستم حذف شد`);
-    } catch (err: any) {
-      toast.error('خطا در حذف مباشر: ' + err.message);
-    }
+    await runWithLock(`delete-agent-${agent.id}`, async () => {
+      try {
+        const currentAgents = (settings?.agents || []).filter(a => a.id !== agent.id);
+        await db.settings.update(1, { agents: currentAgents, updatedAt: Date.now() });
+        toast.success(`مباشر «${agent.fullName}» از سیستم حذف شد`);
+      } catch (err: any) {
+        toast.error('خطا در حذف مباشر: ' + err.message);
+      }
+    });
   };
 
   const copyToClipboard = (text: string, label: string) => {
@@ -427,7 +432,8 @@ export default function Agents() {
                       </button>
                       <button
                         onClick={() => handleDeleteAgent(agent)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                        disabled={isLocked(`delete-agent-${agent.id}`)}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-50"
                         title="حذف مباشر"
                       >
                         <Trash2 size={15} />
@@ -709,10 +715,11 @@ export default function Agents() {
                 </button>
                 <button
                   type="submit"
-                  className="px-6 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold shadow-xs flex items-center gap-1.5"
+                  disabled={isLocked('save-agent')}
+                  className="px-6 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold shadow-xs flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <CheckCircle2 size={16} />
-                  <span>{editingAgent ? 'ذخیره تغییرات' : 'ثبت و فعال‌سازی مباشر'}</span>
+                  <span>{isLocked('save-agent') ? 'در حال ذخیره...' : (editingAgent ? 'ذخیره تغییرات' : 'ثبت و فعال‌سازی مباشر')}</span>
                 </button>
               </div>
             </form>

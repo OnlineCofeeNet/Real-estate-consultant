@@ -11,6 +11,8 @@ import toast from 'react-hot-toast';
 import { exportElementToPdf } from '../utils/pdfExport';
 import { RealEstateCalculatorWidget } from './RealEstateCalculatorWidget';
 import { Calculator } from 'lucide-react';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { sanitizeUrl } from '../utils/sanitize';
 
 interface InvoicePrintPreviewModalProps {
   isOpen: boolean;
@@ -27,7 +29,7 @@ export const InvoicePrintPreviewModal: React.FC<InvoicePrintPreviewModalProps> =
   settings,
   guarantees = []
 }) => {
-  if (!isOpen || !contract) return null;
+  const { isLocked, runWithLock } = useSubmitLock();
 
   // Print mode states
   const [paperSize, setPaperSize] = useState<'a4' | 'a5' | '80mm'>(
@@ -45,7 +47,7 @@ export const InvoicePrintPreviewModal: React.FC<InvoicePrintPreviewModalProps> =
   const [showStamp, setShowStamp] = useState(true);
   const [showBankDetails, setShowBankDetails] = useState(true);
   const [showGuarantees, setShowGuarantees] = useState(true);
-  const [showAgent, setShowAgent] = useState(Boolean(contract.agentName));
+  const [showAgent, setShowAgent] = useState(Boolean(contract?.agentName));
   const [isEditMode, setIsEditMode] = useState(false);
   const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
 
@@ -53,6 +55,11 @@ export const InvoicePrintPreviewModal: React.FC<InvoicePrintPreviewModalProps> =
   const [bankInfoText, setBankInfoText] = useState(
     settings?.bankDetails || (settings?.cardNumber ? `شماره کارت: ${settings.cardNumber} - به نام ${settings.accountHolderName || ''}` : '')
   );
+
+  if (!isOpen || !contract) return null;
+
+  const safeLogoUrl = sanitizeUrl(settings?.logoBase64);
+  const safeStampUrl = sanitizeUrl(settings?.stampBase64);
 
   // Filter guarantees related to this contract or parties
   const relatedGuarantees = guarantees.filter(g => 
@@ -68,7 +75,8 @@ export const InvoicePrintPreviewModal: React.FC<InvoicePrintPreviewModalProps> =
   const baseCommission = Number(contract.commission || 0);
   const baseTax = Number(contract.tax || 0);
   const totalBeforeDiscount = Number(contract.totalPayable || (baseCommission + baseTax));
-  const finalPayable = Math.max(0, totalBeforeDiscount - discountAmount);
+  const boundedDiscount = Math.min(totalBeforeDiscount, Math.max(0, discountAmount));
+  const finalPayable = Math.max(0, totalBeforeDiscount - boundedDiscount);
 
   // Trigger print
   const handlePrint = () => {
@@ -77,15 +85,17 @@ export const InvoicePrintPreviewModal: React.FC<InvoicePrintPreviewModalProps> =
 
   // Export directly as PDF
   const handleDownloadPdf = async () => {
-    const el = document.getElementById('invoice-print-area');
-    if (!el) {
-      toast.error('کادر فاکتور جهت خروجی یافت نشد');
-      return;
-    }
-    const cleanNum = (contract.contractNumber || 'فاکتور').replace(/[\/\\?%*:|"<>]/g, '-');
-    await exportElementToPdf(el, {
-      fileName: `فاکتور_${cleanNum}.pdf`,
-      paperSize: paperSize
+    await runWithLock('pdf', async () => {
+      const el = document.getElementById('invoice-print-area');
+      if (!el) {
+        toast.error('کادر فاکتور جهت خروجی یافت نشد');
+        return;
+      }
+      const cleanNum = (contract.contractNumber || 'فاکتور').replace(/[\/\\?%*:|"<>]/g, '-');
+      await exportElementToPdf(el, {
+        fileName: `فاکتور_${cleanNum}.pdf`,
+        paperSize: paperSize
+      });
     });
   };
 
@@ -184,11 +194,12 @@ export const InvoicePrintPreviewModal: React.FC<InvoicePrintPreviewModalProps> =
         <button
           type="button"
           onClick={handleDownloadPdf}
-          className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 shadow-md shadow-emerald-200 transition-all cursor-pointer"
+          disabled={isLocked('pdf')}
+          className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold flex items-center gap-1.5 shadow-md shadow-emerald-200 transition-all cursor-pointer"
           title="دانلود فایل PDF فاکتور جهت ذخیره‌سازی در سیستم"
         >
           <Download size={15} />
-          <span>خروجی فایل PDF</span>
+          <span>{isLocked('pdf') ? 'در حال ساخت PDF...' : 'خروجی فایل PDF'}</span>
         </button>
 
         {/* Print Action */}
@@ -221,7 +232,7 @@ export const InvoicePrintPreviewModal: React.FC<InvoicePrintPreviewModalProps> =
                 <span>تنظیمات و شخصی‌سازی قبل از چاپ</span>
               </span>
               <span className="text-[10px] text-amber-700 font-normal">
-                تغییرات این بخش فقط بر پیش‌نمایش چاپ فعلی اعمال می‌شود.
+                این تخفیف صرفاً نمایشی برای چاپ است و مبالغ رسمی توسط سرور محاسبه و ثبت می‌شوند.
               </span>
             </div>
 
@@ -240,8 +251,10 @@ export const InvoicePrintPreviewModal: React.FC<InvoicePrintPreviewModalProps> =
                 <label className="block text-slate-600 font-bold mb-1">مبلغ تخفیف (تومان):</label>
                 <input
                   type="number"
+                  min={0}
+                  max={totalBeforeDiscount}
                   value={discountAmount || ''}
-                  onChange={(e) => setDiscountAmount(Number(e.target.value) || 0)}
+                  onChange={(e) => setDiscountAmount(Math.min(totalBeforeDiscount, Math.max(0, Number(e.target.value) || 0)))}
                   placeholder="۰"
                   className="w-full bg-white border border-amber-300 rounded-xl px-2.5 py-1.5 text-xs text-slate-800 font-mono focus:outline-none"
                 />
@@ -333,9 +346,9 @@ export const InvoicePrintPreviewModal: React.FC<InvoicePrintPreviewModalProps> =
           {/* Header */}
           <div className="border-b-2 border-slate-800 pb-5 mb-5 flex items-start justify-between gap-4">
             <div className="flex items-center gap-3">
-              {showLogo && settings?.logoBase64 && (
+              {showLogo && safeLogoUrl && (
                 <img
-                  src={settings.logoBase64}
+                  src={safeLogoUrl}
                   alt="لوگو"
                   className="w-16 h-16 object-contain rounded-xl border border-slate-100"
                 />
@@ -476,11 +489,11 @@ export const InvoicePrintPreviewModal: React.FC<InvoicePrintPreviewModalProps> =
                   </tr>
                 )}
 
-                {discountAmount > 0 && (
+                {boundedDiscount > 0 && (
                   <tr className="text-rose-600 bg-rose-50/50">
                     <td className="p-3 font-bold">تخفیف ویژه همکاری</td>
                     <td className="p-3 text-center">کسر از فاکتور</td>
-                    <td className="p-3 text-left font-mono font-bold">-{toPersianDigits(discountAmount.toLocaleString())}</td>
+                    <td className="p-3 text-left font-mono font-bold">-{toPersianDigits(boundedDiscount.toLocaleString())}</td>
                   </tr>
                 )}
 
@@ -596,9 +609,9 @@ export const InvoicePrintPreviewModal: React.FC<InvoicePrintPreviewModalProps> =
 
               <div className="border border-slate-200 rounded-2xl p-3 h-28 flex flex-col justify-between relative overflow-hidden">
                 <div className="font-bold text-slate-800">مهر و امضای مشاور املاک</div>
-                {settings?.stampBase64 ? (
+                {safeStampUrl ? (
                   <img
-                    src={settings.stampBase64}
+                    src={safeStampUrl}
                     alt="مهر"
                     className="w-16 h-16 object-contain mx-auto opacity-80"
                   />

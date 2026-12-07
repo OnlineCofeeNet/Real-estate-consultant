@@ -29,6 +29,7 @@ import { toast } from 'react-hot-toast';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
 import { getSession } from '../services/auth';
+import { useSubmitLock } from '../hooks/useSubmitLock';
 
 interface Message {
   id: string;
@@ -73,28 +74,39 @@ export const DeepSeekAiAssistantModal: React.FC<DeepSeekAiAssistantModalProps> =
   ]);
 
   const [input, setInput] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
   const [selectedModel, setSelectedModel] = useState<'deepseek-chat' | 'deepseek-reasoner'>('deepseek-chat');
   const [showConfig, setShowConfig] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState('');
+  const [serverKeyConfigured, setServerKeyConfigured] = useState<boolean>(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedReasoningIds, setExpandedReasoningIds] = useState<Record<string, boolean>>({});
+  const { runWithLock, isLocked } = useSubmitLock();
+  const isLoading = isLocked('send-chat');
+  const isSavingKey = isLocked('save-key');
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const isDeveloper = getSession()?.role === 'developer';
 
-  // Sync settings when loaded
+  // Sync non-secret model preference & query server key status if developer
   useEffect(() => {
-    if (settings) {
-      if (settings.deepseekModel === 'deepseek-reasoner' || settings.deepseekModel === 'deepseek-chat') {
-        setSelectedModel(settings.deepseekModel);
-      }
-      if (settings.deepseekApiKey) {
-        setApiKeyInput(settings.deepseekApiKey);
-      }
+    if (settings?.deepseekModel === 'deepseek-reasoner' || settings?.deepseekModel === 'deepseek-chat') {
+      setSelectedModel(settings.deepseekModel);
     }
   }, [settings]);
+
+  useEffect(() => {
+    if (isOpen && isDeveloper) {
+      axios.get('/api/dev/ai-keys/status')
+        .then(({ data }) => {
+          if (data?.success) {
+            setServerKeyConfigured(Boolean(data.keys?.deepseek?.configured));
+          }
+        })
+        .catch(() => {});
+    }
+  }, [isOpen, isDeveloper]);
 
   // Handle initial prompt if opened with context
   useEffect(() => {
@@ -131,19 +143,19 @@ export const DeepSeekAiAssistantModal: React.FC<DeepSeekAiAssistantModalProps> =
 
   if (!isOpen) return null;
 
-  const isDeveloper = getSession()?.role === 'developer';
-  const hasApiKey = Boolean(settings?.deepseekApiKey && settings.deepseekApiKey.trim());
+  const hasApiKey = serverKeyConfigured;
 
   const handleSendMessage = async (customText?: string) => {
     const textToSend = (customText || input).trim();
-    if (!textToSend || isLoading) return;
+    if (!textToSend) return;
 
-    // Check if API key is missing
-    if (isDeveloper && !hasApiKey && !apiKeyInput.trim()) {
-      setShowConfig(true);
-      toast.error('لطفاً ابتدا کلید API هوش مصنوعی DeepSeek را وارد کنید.');
-      return;
-    }
+    await runWithLock('send-chat', async () => {
+      // Check if API key is missing for developer
+      if (isDeveloper && !hasApiKey && !apiKeyInput.trim()) {
+        setShowConfig(true);
+        toast.error('لطفاً ابتدا کلید API هوش مصنوعی DeepSeek را در سرور ثبت کنید.');
+        return;
+      }
 
     const userMessage: Message = {
       id: `user-${Date.now()}`,
@@ -155,7 +167,6 @@ export const DeepSeekAiAssistantModal: React.FC<DeepSeekAiAssistantModalProps> =
     const newMessages = [...messages, userMessage];
     setMessages(newMessages);
     setInput('');
-    setIsLoading(true);
 
     try {
       // Build conversation payload for multi-turn
@@ -214,9 +225,8 @@ export const DeepSeekAiAssistantModal: React.FC<DeepSeekAiAssistantModalProps> =
           timestamp: Date.now()
         }
       ]);
-    } finally {
-      setIsLoading(false);
     }
+    });
   };
 
   const handleSaveApiKey = async () => {
@@ -225,45 +235,45 @@ export const DeepSeekAiAssistantModal: React.FC<DeepSeekAiAssistantModalProps> =
       return;
     }
 
-    const toastId = toast.loading('در حال تست و ذخیره کلید DeepSeek...');
-    try {
-      // Test first
-      const testRes = await axios.post('/api/ai/test-connection', {
-        provider: 'deepseek',
-        apiKey: apiKeyInput.trim(),
-        model: selectedModel
-      });
-
-      if (!testRes.data?.success) {
-        toast.error(`خطا در اعتبارسنجی کلید: ${testRes.data?.error || 'نامعتبر'}`, { id: toastId });
-        return;
-      }
-
-      // Save to IndexedDB
-      const currentSettings = await db.settings.get(1);
-      if (currentSettings) {
-        await db.settings.update(1, {
-          deepseekApiKey: apiKeyInput.trim(),
-          deepseekModel: selectedModel,
-          aiProvider: 'deepseek'
+    await runWithLock('save-key', async () => {
+      const toastId = toast.loading('در حال تست و ذخیره امن کلید DeepSeek در سرور...');
+      try {
+        const testRes = await axios.post('/api/ai/test-connection', {
+          provider: 'deepseek',
+          apiKey: apiKeyInput.trim(),
+          model: selectedModel
         });
-      }
 
-      // Sync with server cache
-      await axios.post('/api/sync-settings', {
-        settings: {
-          ...(currentSettings || {}),
-          deepseekApiKey: apiKeyInput.trim(),
-          deepseekModel: selectedModel,
-          aiProvider: 'deepseek'
+        if (!testRes.data?.success) {
+          toast.error(`خطا در اعتبارسنجی کلید: ${testRes.data?.error || 'نامعتبر'}`, { id: toastId });
+          return;
         }
-      });
 
-      toast.success(`کلید DeepSeek تایید و با موفقیت ذخیره شد! (${testRes.data?.latencyMs || 0}ms)`, { id: toastId });
-      setShowConfig(false);
-    } catch (err: any) {
-      toast.error(`خطا در ذخیره: ${err.message}`, { id: toastId });
-    }
+        // Store secret key strictly on server
+        await axios.post('/api/dev/ai-keys', {
+          aiProvider: 'deepseek',
+          deepseekApiKey: apiKeyInput.trim(),
+          deepseekModel: selectedModel
+        });
+
+        // Save only non-secret model choice locally in Dexie
+        const currentSettings = await db.settings.get(1);
+        if (currentSettings) {
+          await db.settings.update(1, {
+            deepseekApiKey: undefined,
+            deepseekModel: selectedModel,
+            aiProvider: 'deepseek'
+          });
+        }
+
+        setServerKeyConfigured(true);
+        setApiKeyInput('');
+        toast.success(`کلید DeepSeek تایید و به‌صورت امن در سرور ذخیره شد! (${testRes.data?.latencyMs || 0}ms)`, { id: toastId });
+        setShowConfig(false);
+      } catch (err: any) {
+        toast.error(`خطا در ذخیره: ${err.message}`, { id: toastId });
+      }
+    });
   };
 
   const handleCopyText = (id: string, text: string) => {
@@ -467,11 +477,12 @@ export const DeepSeekAiAssistantModal: React.FC<DeepSeekAiAssistantModalProps> =
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    disabled={isSavingKey}
                     onClick={handleSaveApiKey}
-                    className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs py-2 px-3 rounded-xl transition-colors shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs py-2 px-3 rounded-xl transition-colors shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Check size={14} />
-                    <span>تست و ذخیره کلید</span>
+                    <span>{isSavingKey ? 'در حال ذخیره...' : 'تست و ذخیره کلید'}</span>
                   </button>
                   {hasApiKey && (
                     <button

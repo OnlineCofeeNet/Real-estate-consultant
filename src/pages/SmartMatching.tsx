@@ -13,6 +13,16 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { SendPropertyToCustomerModal } from '../components/SendPropertyToCustomerModal';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import {
+  compactPayload,
+  normalizeOptionalNumber,
+  normalizeOptionalPhone,
+  normalizeOptionalString,
+  normalizeRequiredNumber,
+  normalizeRequiredString,
+  normalizeStringArray
+} from '../utils/payloadNormalizer';
 
 export default function SmartMatching() {
   const [activeTab, setActiveTab] = useState<'listings' | 'requests' | 'matching'>('matching');
@@ -26,6 +36,7 @@ export default function SmartMatching() {
   // AI Description Generator state
   const [generatingAi, setGeneratingAi] = useState(false);
   const [aiTone, setAiTone] = useState<'luxury' | 'friendly' | 'formal' | 'short'>('luxury');
+  const { isLocked, runWithLock } = useSubmitLock();
 
   // Form State - Property Listing
   const [propForm, setPropForm] = useState<Partial<PropertyListing>>({
@@ -110,7 +121,7 @@ export default function SmartMatching() {
     : [];
 
   // Generate AI Description
-  const handleGenerateAiDescription = async () => {
+  const handleGenerateAiDescription = () => runWithLock('ai-ad', async () => {
     if (!propForm.neighborhood || !propForm.area) {
       toast.error('لطفاً محله و متراژ ملک را وارد کنید');
       return;
@@ -118,87 +129,88 @@ export default function SmartMatching() {
 
     setGeneratingAi(true);
     try {
-      const res = await fetch('/api/ai/generate-property-ad', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: propForm.title,
-          dealType: propForm.dealType,
-          propertyType: propForm.propertyType,
-          area: Number(propForm.area),
-          rooms: Number(propForm.rooms || 0),
-          floor: Number(propForm.floor || 0),
-          neighborhood: propForm.neighborhood,
-          price: Number(propForm.price || 0),
-          deposit: Number(propForm.deposit || 0),
-          monthlyRent: Number(propForm.monthlyRent || 0),
-          features: propForm.features || [],
-          tone: aiTone
-        })
+      const payload = compactPayload({
+        title: normalizeOptionalString(propForm.title),
+        dealType: propForm.dealType || 'sale',
+        propertyType: propForm.propertyType || 'apartment',
+        area: normalizeRequiredNumber(propForm.area, 0),
+        rooms: normalizeOptionalNumber(propForm.rooms, true),
+        floor: normalizeOptionalNumber(propForm.floor, true),
+        neighborhood: normalizeRequiredString(propForm.neighborhood),
+        price: normalizeOptionalNumber(propForm.price),
+        deposit: normalizeOptionalNumber(propForm.deposit),
+        monthlyRent: normalizeOptionalNumber(propForm.monthlyRent),
+        features: normalizeStringArray(propForm.features),
+        tone: aiTone
       });
 
-      const data = await res.json();
-      if (data.success && data.description) {
+      const res = await axios.post('/api/ai/generate-property-ad', payload);
+      const data = res.data;
+      if (data?.success && data.description) {
         setPropForm(prev => ({ ...prev, generatedDescription: data.description }));
         toast.success(data.source === 'gemini' ? 'توضیحات با هوش مصنوعی تولید شد ✨' : 'توضیحات پیش‌فرض با موفقیت اعمال شد');
       } else {
-        toast.error(data.error || 'خطا در تولید توضیحات');
+        toast.error(data?.error || 'خطا در تولید توضیحات');
       }
     } catch (e: any) {
       toast.error('خطا در ارتباط با سرور هوش مصنوعی');
     } finally {
       setGeneratingAi(false);
     }
-  };
+  });
 
   // Save Property
-  const handleSaveProperty = async (e: React.FormEvent) => {
+  const handleSaveProperty = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!propForm.title || !propForm.neighborhood || !propForm.area) {
-      toast.error('لطفاً فیلدهای الزامی ملک را تکمیل کنید');
-      return;
-    }
+    return runWithLock('save-property', async () => {
+      if (!propForm.title?.trim() || !propForm.neighborhood?.trim() || !propForm.area) {
+        toast.error('لطفاً فیلدهای الزامی ملک را تکمیل کنید');
+        return;
+      }
 
-    try {
-      await db.properties.add({
-        title: propForm.title,
-        dealType: propForm.dealType || 'sale',
-        propertyType: propForm.propertyType || 'apartment',
-        area: Number(propForm.area),
-        rooms: Number(propForm.rooms || 0),
-        floor: Number(propForm.floor || 0),
-        neighborhood: propForm.neighborhood,
-        price: Number(propForm.price || 0),
-        deposit: Number(propForm.deposit || 0),
-        monthlyRent: Number(propForm.monthlyRent || 0),
-        features: propForm.features || [],
-        ownerName: propForm.ownerName || '',
-        ownerPhone: propForm.ownerPhone || '',
-        residentName: propForm.residentName || '',
-        residentPhone: propForm.residentPhone || '',
-        generatedDescription: propForm.generatedDescription || '',
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        agencyId: 'default_agency'
-      });
+      try {
+        const propertyRecord = compactPayload({
+          title: normalizeRequiredString(propForm.title),
+          dealType: propForm.dealType || 'sale',
+          propertyType: propForm.propertyType || 'apartment',
+          area: normalizeRequiredNumber(propForm.area, 0),
+          rooms: normalizeRequiredNumber(propForm.rooms, 0),
+          floor: normalizeOptionalNumber(propForm.floor, true),
+          neighborhood: normalizeRequiredString(propForm.neighborhood),
+          price: normalizeOptionalNumber(propForm.price),
+          deposit: normalizeOptionalNumber(propForm.deposit),
+          monthlyRent: normalizeOptionalNumber(propForm.monthlyRent),
+          features: normalizeStringArray(propForm.features),
+          ownerName: normalizeOptionalString(propForm.ownerName),
+          ownerPhone: normalizeOptionalPhone(propForm.ownerPhone),
+          residentName: normalizeOptionalString(propForm.residentName),
+          residentPhone: normalizeOptionalPhone(propForm.residentPhone),
+          generatedDescription: normalizeOptionalString(propForm.generatedDescription),
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          agencyId: settings?.agencyId || 'default_agency'
+        });
 
-      toast.success('ملک جدید با موفقیت ثبت گردید');
-      setShowAddPropertyModal(false);
-      setPropForm({
-        title: '',
-        dealType: 'sale',
-        propertyType: 'apartment',
-        area: 100,
-        rooms: 2,
-        features: ['آسانسور', 'پارکینگ', 'انباری'],
-        ownerName: '',
-        ownerPhone: '',
-        residentName: '',
-        residentPhone: ''
-      });
-    } catch (err: any) {
-      toast.error('خطا در ذخیره ملک: ' + err.message);
-    }
+        await db.properties.add(propertyRecord as any);
+
+        toast.success('ملک جدید با موفقیت ثبت گردید');
+        setShowAddPropertyModal(false);
+        setPropForm({
+          title: '',
+          dealType: 'sale',
+          propertyType: 'apartment',
+          area: 100,
+          rooms: 2,
+          features: ['آسانسور', 'پارکینگ', 'انباری'],
+          ownerName: '',
+          ownerPhone: '',
+          residentName: '',
+          residentPhone: ''
+        });
+      } catch (err: any) {
+        toast.error('خطا در ذخیره ملک: ' + err.message);
+      }
+    });
   };
 
   // Helper: Open Send to Customer Modal
@@ -240,7 +252,7 @@ export default function SmartMatching() {
   };
 
   // Dispatch message to customer via Bot
-  const handleDispatchToCustomer = async () => {
+  const handleDispatchToCustomer = () => runWithLock('dispatch-customer', async () => {
     const { property, request, customMessage } = customerDispatchModal;
     if (!property || !request || !customMessage.trim()) {
       toast.error('متن پیام یا اطلاعات متقاضی مشخص نیست');
@@ -250,22 +262,30 @@ export default function SmartMatching() {
     setIsSendingMessage(true);
     const toastId = toast.loading('در حال ارسال مشخصات ملک به پیام‌رسان متقاضی...');
     try {
-      const cleanCustomerPhone = toEnglishDigits(request.customerPhone).trim();
+      const cleanCustomerPhone = toEnglishDigits(request.customerPhone || '').trim();
+      const matchedCustomer = request.customerId
+        ? await db.customers.get(request.customerId)
+        : (cleanCustomerPhone ? await db.customers.where('phone').equals(cleanCustomerPhone).first() : undefined);
+
+      const tgTarget = matchedCustomer?.telegramId?.trim() || matchedCustomer?.messengerId?.trim();
+      const baleTarget = matchedCustomer?.baleId?.trim() || matchedCustomer?.messengerId?.trim();
+      const rubikaTarget = matchedCustomer?.rubikaId?.trim() || matchedCustomer?.messengerId?.trim();
+
       const finalMessageText = appendAgencySignature(customMessage, settings);
 
-      const activePlatforms = [];
-      if (settings?.telegramToken && cleanCustomerPhone) {
-        activePlatforms.push({ name: 'telegram', token: settings.telegramToken, id: cleanCustomerPhone });
+      const activePlatforms: Array<{ name: 'telegram' | 'bale' | 'rubika'; id: string }> = [];
+      if (settings?.telegramToken && tgTarget) {
+        activePlatforms.push({ name: 'telegram', id: tgTarget });
       }
-      if (settings?.baleToken && cleanCustomerPhone) {
-        activePlatforms.push({ name: 'bale', token: settings.baleToken, id: cleanCustomerPhone });
+      if (settings?.baleToken && baleTarget) {
+        activePlatforms.push({ name: 'bale', id: baleTarget });
       }
-      if (settings?.rubikaToken && cleanCustomerPhone) {
-        activePlatforms.push({ name: 'rubika', token: settings.rubikaToken, id: cleanCustomerPhone });
+      if (settings?.rubikaToken && rubikaTarget) {
+        activePlatforms.push({ name: 'rubika', id: rubikaTarget });
       }
 
       if (activePlatforms.length === 0) {
-        toast.error('هیچ توکن فعالی در پیام‌رسان‌های بله، روبیکا یا تلگرام در بخش تنظیمات ثبت نشده است.', { id: toastId, duration: 6000 });
+        toast.error('شناسه کاربری پیام‌رسان (بله/تلگرام/روبیکا) برای این متقاضی یا توکن ربات ثبت نشده است.', { id: toastId, duration: 6000 });
         setIsSendingMessage(false);
         return;
       }
@@ -273,12 +293,11 @@ export default function SmartMatching() {
       let successCount = 0;
       for (const p of activePlatforms) {
         try {
-          const res = await axios.post('/api/send-message', {
+          const res = await axios.post('/api/send-message', compactPayload({
             platform: p.name,
-            token: p.token,
-            chatId: p.id,
+            chatId: toEnglishDigits(p.id).trim(),
             message: finalMessageText
-          });
+          }));
           if (res.data?.success) {
             successCount++;
           }
@@ -298,10 +317,10 @@ export default function SmartMatching() {
     } finally {
       setIsSendingMessage(false);
     }
-  };
+  });
 
   // Dispatch message to real estate agent/representative via Bot
-  const handleDispatchToAgent = async () => {
+  const handleDispatchToAgent = () => runWithLock('dispatch-agent', async () => {
     const { property, selectedAgentId, customMessage } = agentDispatchModal;
     if (!property || !selectedAgentId || !customMessage.trim()) {
       toast.error('لطفاً مباشر و متن پیام را انتخاب کنید');
@@ -318,25 +337,24 @@ export default function SmartMatching() {
     const toastId = toast.loading(`در حال ارسال فایل ملکی برای مباشر (${agent.fullName})...`);
     try {
       const finalMessageText = appendAgencySignature(customMessage, settings);
-      const activePlatforms = [];
+      const activePlatforms: Array<{ name: 'bale' | 'telegram' | 'rubika'; id: string }> = [];
 
-      const cleanPhone = toEnglishDigits(agent.phone || '').trim();
       const cleanBale = toEnglishDigits(agent.baleId || '').trim();
       const cleanTg = toEnglishDigits(agent.telegramId || '').trim();
       const cleanRubika = toEnglishDigits(agent.rubikaId || '').trim();
 
-      if (settings?.baleToken && (cleanBale || cleanPhone)) {
-        activePlatforms.push({ name: 'bale', token: settings.baleToken, id: cleanBale || cleanPhone });
+      if (settings?.baleToken && cleanBale) {
+        activePlatforms.push({ name: 'bale', id: cleanBale });
       }
-      if (settings?.telegramToken && (cleanTg || cleanPhone)) {
-        activePlatforms.push({ name: 'telegram', token: settings.telegramToken, id: cleanTg || cleanPhone });
+      if (settings?.telegramToken && cleanTg) {
+        activePlatforms.push({ name: 'telegram', id: cleanTg });
       }
-      if (settings?.rubikaToken && (cleanRubika || cleanPhone)) {
-        activePlatforms.push({ name: 'rubika', token: settings.rubikaToken, id: cleanRubika || cleanPhone });
+      if (settings?.rubikaToken && cleanRubika) {
+        activePlatforms.push({ name: 'rubika', id: cleanRubika });
       }
 
       if (activePlatforms.length === 0) {
-        toast.error('توکن‌های پیام‌رسان در تنظیمات تعریف نشده یا شناسه کاربری مباشر خالی است.', { id: toastId, duration: 6000 });
+        toast.error('توکن‌های پیام‌رسان در تنظیمات تعریف نشده یا شناسه کاربری (چت‌آیدی) مباشر خالی است.', { id: toastId, duration: 6000 });
         setIsSendingMessage(false);
         return;
       }
@@ -344,12 +362,11 @@ export default function SmartMatching() {
       let successCount = 0;
       for (const p of activePlatforms) {
         try {
-          const res = await axios.post('/api/send-message', {
+          const res = await axios.post('/api/send-message', compactPayload({
             platform: p.name,
-            token: p.token,
             chatId: p.id,
             message: finalMessageText
-          });
+          }));
           if (res.data?.success) {
             successCount++;
           }
@@ -369,46 +386,51 @@ export default function SmartMatching() {
     } finally {
       setIsSendingMessage(false);
     }
-  };
+  });
 
   // Save Request
-  const handleSaveRequest = async (e: React.FormEvent) => {
+  const handleSaveRequest = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reqForm.customerName || !reqForm.customerPhone) {
-      toast.error('نام مشتری و شماره تماس الزامی است');
-      return;
-    }
+    return runWithLock('save-request', async () => {
+      if (!reqForm.customerName?.trim() || !reqForm.customerPhone?.trim()) {
+        toast.error('نام مشتری و شماره تماس الزامی است');
+        return;
+      }
 
-    try {
-      await db.propertyRequests.add({
-        customerName: reqForm.customerName,
-        customerPhone: reqForm.customerPhone,
-        dealType: reqForm.dealType || 'sale',
-        propertyType: reqForm.propertyType || 'apartment',
-        minArea: Number(reqForm.minArea || 0),
-        maxArea: Number(reqForm.maxArea || 0),
-        minRooms: Number(reqForm.minRooms || 0),
-        preferredNeighborhoods: reqForm.preferredNeighborhoods || [],
-        maxPrice: Number(reqForm.maxPrice || 0),
-        maxDeposit: Number(reqForm.maxDeposit || 0),
-        maxMonthlyRent: Number(reqForm.maxMonthlyRent || 0),
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        agencyId: 'default_agency'
-      });
+      try {
+        const requestRecord = compactPayload({
+          customerName: normalizeRequiredString(reqForm.customerName),
+          customerPhone: normalizeOptionalPhone(reqForm.customerPhone) || normalizeRequiredString(reqForm.customerPhone),
+          dealType: reqForm.dealType || 'sale',
+          propertyType: reqForm.propertyType || 'apartment',
+          minArea: normalizeOptionalNumber(reqForm.minArea),
+          maxArea: normalizeOptionalNumber(reqForm.maxArea),
+          minRooms: normalizeOptionalNumber(reqForm.minRooms, true),
+          preferredNeighborhoods: normalizeStringArray(reqForm.preferredNeighborhoods),
+          maxPrice: normalizeOptionalNumber(reqForm.maxPrice),
+          maxDeposit: normalizeOptionalNumber(reqForm.maxDeposit),
+          maxMonthlyRent: normalizeOptionalNumber(reqForm.maxMonthlyRent),
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          agencyId: settings?.agencyId || 'default_agency'
+        });
 
-      toast.success('درخواست مشتری با موفقیت ذخیره شد');
-      setShowAddRequestModal(false);
-      setReqForm({
-        customerName: '',
-        customerPhone: '',
-        dealType: 'sale',
-        propertyType: 'apartment',
-        preferredNeighborhoods: []
-      });
-    } catch (err: any) {
-      toast.error('خطا در ذخیره درخواست: ' + err.message);
-    }
+        await db.propertyRequests.add(requestRecord as any);
+
+        toast.success('درخواست مشتری با موفقیت ذخیره شد');
+        setShowAddRequestModal(false);
+        setNeighborhoodInput('');
+        setReqForm({
+          customerName: '',
+          customerPhone: '',
+          dealType: 'sale',
+          propertyType: 'apartment',
+          preferredNeighborhoods: []
+        });
+      } catch (err: any) {
+        toast.error('خطا در ذخیره درخواست: ' + err.message);
+      }
+    });
   };
 
   const copyToClipboard = (text: string) => {
@@ -774,7 +796,7 @@ export default function SmartMatching() {
               <div className="text-xs text-slate-500 space-y-1">
                 <div>📞 تلفن: <span className="font-mono text-slate-700" dir="ltr">{r.customerPhone}</span></div>
                 <div>📐 متراژ مدنظر: <span className="text-slate-700">{r.minArea || 0} الی {r.maxArea || 'نامحدود'} متر</span></div>
-                <div>📍 محله‌های دلخواه: <span className="text-slate-700">{r.preferredNeighborhoods.join('، ') || 'همه محله‌ها'}</span></div>
+                <div>📍 محله‌های دلخواه: <span className="text-slate-700">{(r.preferredNeighborhoods || []).join('، ') || 'همه محله‌ها'}</span></div>
                 {r.maxPrice ? (
                   <div>💰 سقف بودجه خرید: <span className="font-bold text-emerald-600">{Number(r.maxPrice).toLocaleString('fa-IR')} تومان</span></div>
                 ) : null}
@@ -990,7 +1012,7 @@ export default function SmartMatching() {
                     <button
                       type="button"
                       onClick={handleGenerateAiDescription}
-                      disabled={generatingAi}
+                      disabled={generatingAi || isLocked('ai-ad')}
                       className="px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-xs font-bold transition-all disabled:opacity-50"
                     >
                       {generatingAi ? 'در حال تولید...' : 'تولید متن با هوش مصنوعی'}
@@ -1017,9 +1039,10 @@ export default function SmartMatching() {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-xs"
+                  disabled={isLocked('save-property')}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-xs disabled:opacity-50"
                 >
-                  ذخیره فایل ملک
+                  {isLocked('save-property') ? 'در حال ذخیره...' : 'ذخیره فایل ملک'}
                 </button>
               </div>
             </form>
@@ -1162,9 +1185,10 @@ export default function SmartMatching() {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-bold shadow-xs"
+                  disabled={isLocked('save-request')}
+                  className="px-5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-bold shadow-xs disabled:opacity-50"
                 >
-                  ذخیره تقاضای مشتری
+                  {isLocked('save-request') ? 'در حال ذخیره...' : 'ذخیره تقاضای مشتری'}
                 </button>
               </div>
             </form>
@@ -1232,7 +1256,7 @@ export default function SmartMatching() {
                 <button
                   type="button"
                   onClick={handleDispatchToCustomer}
-                  disabled={isSendingMessage}
+                  disabled={isSendingMessage || isLocked('dispatch-customer')}
                   className="px-5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-bold flex items-center gap-1.5 shadow-xs disabled:opacity-50"
                 >
                   <Send size={14} />
@@ -1360,7 +1384,7 @@ export default function SmartMatching() {
               <button
                 type="button"
                 onClick={handleDispatchToAgent}
-                disabled={isSendingMessage || !agentDispatchModal.selectedAgentId}
+                disabled={isSendingMessage || isLocked('dispatch-agent') || !agentDispatchModal.selectedAgentId}
                 className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold flex items-center gap-1.5 shadow-xs disabled:opacity-50"
               >
                 <Send size={14} />

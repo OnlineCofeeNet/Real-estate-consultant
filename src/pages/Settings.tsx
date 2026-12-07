@@ -60,7 +60,7 @@ import {
 } from 'lucide-react';
 import type { Settings as SettingsType, AgentProfile } from '../types';
 import { restoreFromTrash, permanentlyDeleteFromTrash, emptyAllTrash } from '../utils/trashService';
-import { IRANIAN_BANKS, getAgencySignature, toPersianDigits, toEnglishDigits, formatTemplateMessage, setActiveCurrency } from '../utils/format';
+import { getAgencySignature, toPersianDigits, toEnglishDigits, formatTemplateMessage, setActiveCurrency } from '../utils/format';
 import { SYSTEM_FONTS, PREVIEW_TEXTS, applyAppFont } from '../utils/fontManager';
 import { ALL_MENU_ITEMS, DEFAULT_MENU_VISIBILITY, isMenuVisible } from '../utils/menuConfig';
 import { FontManagerModal } from '../components/FontManagerModal';
@@ -70,6 +70,19 @@ import { PatternLock } from '../components/PatternLock';
 import { registerBiometric, verifyBiometric } from '../utils/biometricAuth';
 import { getSession } from '../services/auth';
 import { applyThemeClasses } from '../utils/themeManager';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { useStaticReferenceData } from '../utils/staticCache';
+import { compactPayload } from '../utils/payloadNormalizer';
+
+function stripClientAiSecrets(s: SettingsType): SettingsType {
+  const copy = { ...s };
+  delete copy.geminiApiKey;
+  delete copy.deepseekApiKey;
+  delete copy.openaiApiKey;
+  delete copy.claudeApiKey;
+  delete copy.customAiToken;
+  return copy;
+}
 
 const defaultSettings: SettingsType = {
   agencyName: 'مشاورین املاک من',
@@ -135,6 +148,9 @@ const Settings = () => {
   const settingsData = useLiveQuery(() => db.settings.get(1));
   const [formData, setFormData] = useState<SettingsType>(defaultSettings);
   const [initialData, setInitialData] = useState<SettingsType | null>(null);
+  const { isLocked, runWithLock } = useSubmitLock();
+  const staticRef = useStaticReferenceData();
+  const [aiKeyStatus, setAiKeyStatus] = useState<Record<string, { configured: boolean; masked: string; source: string }>>({});
   
   // Accordion state for collapsible settings sections
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
@@ -167,6 +183,18 @@ const Settings = () => {
   const deletedItems = useLiveQuery(() => db.deletedItems.orderBy('deletedAt').reverse().toArray()) || [];
   const backupFileRef = React.useRef<HTMLInputElement>(null);
   const [serverBackupBusy, setServerBackupBusy] = useState(false);
+
+  const loadAiKeyStatus = async () => {
+    if (!isDeveloperUser) return;
+    try {
+      const res = await axios.get('/api/dev/ai-keys/status');
+      if (res.data?.success && res.data?.status) {
+        setAiKeyStatus(res.data.status);
+      }
+    } catch {
+      // Ignore if unauthorized or offline
+    }
+  };
 
   // Automatically activate and scroll to section based on URL tab query param
   useEffect(() => {
@@ -314,11 +342,12 @@ const Settings = () => {
 
   useEffect(() => {
     loadConnectedUsers();
+    loadAiKeyStatus();
   }, []);
 
   useEffect(() => {
     if (settingsData) {
-      const merged: SettingsType = {
+      const merged: SettingsType = stripClientAiSecrets({
         ...defaultSettings,
         ...settingsData,
         additionalPhones: settingsData.additionalPhones || [],
@@ -326,11 +355,11 @@ const Settings = () => {
           ...defaultSettings.defaultMessages,
           ...(settingsData.defaultMessages || {})
         }
-      };
+      });
       setFormData(merged);
       setInitialData(JSON.parse(JSON.stringify(merged)));
 
-      // Sync settings with server
+      // Sync non-AI settings with server
       axios.post('/api/bot/sync-settings', { settings: merged }).catch(() => {});
       if (merged.telegramToken) {
         checkTelegramBotStatus(merged.telegramToken);
@@ -386,172 +415,198 @@ const Settings = () => {
   // پاکسازی وبهوک قدیمی تلگرام و قطع پیام‌های ناخواسته مانند املاک فراز
   
   const handleSetWebhook = async (platform: 'telegram' | 'bale') => {
-    const token = platform === 'telegram' ? formData.telegramToken : formData.baleToken;
-    const platformLabel = platform === 'telegram' ? 'تلگرام' : 'بله';
-    if (!token || !token.trim()) {
-      toast.error(`لطفاً ابتدا توکن ربات ${platformLabel} را وارد کنید`);
-      return;
-    }
-    const toastId = toast.loading(`در حال تنظیم اتصال پایدار (وب‌هوک) برای ${platformLabel}...`);
-    try {
-      const toSave = { ...formData };
-      await db.settings.put(toSave, 1);
-      
-      // We send the current frontend origin as the base URL for the webhook
-      const origin = window.location.origin;
-      const res = await axios.post('/api/bot/set-webhook', {
-        token,
-        platform,
-        url: origin
-      });
-      if (res.data?.success === false) {
-        toast.error(res.data?.details || res.data?.error || 'خطا در تنظیم وبهوک', { id: toastId });
+    await runWithLock('webhook', async () => {
+      const token = platform === 'telegram' ? formData.telegramToken : formData.baleToken;
+      const platformLabel = platform === 'telegram' ? 'تلگرام' : 'بله';
+      if (!token || !token.trim()) {
+        toast.error(`لطفاً ابتدا توکن ربات ${platformLabel} را وارد کنید`);
         return;
       }
-      toast.success(res.data?.message || 'اتصال پایدار با موفقیت برقرار شد!', { id: toastId, duration: 4000 });
-      if (platform === 'telegram') await checkTelegramBotStatus(token);
-    } catch (err: any) {
-      toast.error(err?.response?.data?.details || 'خطا در ارتباط با سرور برای تنظیم وبهوک', { id: toastId });
-    }
+      const toastId = toast.loading(`در حال تنظیم اتصال پایدار (وب‌هوک) برای ${platformLabel}...`);
+      try {
+        const toSave = stripClientAiSecrets(formData);
+        await db.settings.put(toSave, 1);
+        
+        const origin = window.location.origin;
+        const res = await axios.post('/api/bot/set-webhook', {
+          token,
+          platform,
+          url: origin
+        });
+        if (res.data?.success === false) {
+          toast.error(res.data?.details || res.data?.error || 'خطا در تنظیم وبهوک', { id: toastId });
+          return;
+        }
+        toast.success(res.data?.message || 'اتصال پایدار با موفقیت برقرار شد!', { id: toastId, duration: 4000 });
+        if (platform === 'telegram') await checkTelegramBotStatus(token);
+      } catch (err: any) {
+        toast.error(err?.response?.data?.details || 'خطا در ارتباط با سرور برای تنظیم وبهوک', { id: toastId });
+      }
+    });
   };
 
   const handleClearWebhook = async () => {
-    if (!formData.telegramToken || !formData.telegramToken.trim()) {
-      toast.error('لطفاً ابتدا توکن ربات تلگرام را وارد کنید');
-      return;
-    }
-    setIsClearingWebhook(true);
-    const toastId = toast.loading('در حال پاکسازی وبهوک‌های قدیمی و اتصال مستقیم...');
-    try {
-      // ذخیره تنظیمات جاری
-      const toSave = { ...formData };
-      await db.settings.put(toSave, 1);
-      setInitialData(JSON.parse(JSON.stringify(toSave)));
-
-      const res = await axios.post('/api/bot/clear-webhook', {
-        token: formData.telegramToken,
-        platform: 'telegram'
-      });
-
-      if (res.data?.success === false) {
-        toast.error(res.data?.details || res.data?.error || 'خطا در پاکسازی وبهوک تلگرام', { id: toastId });
+    await runWithLock('webhook', async () => {
+      if (!formData.telegramToken || !formData.telegramToken.trim()) {
+        toast.error('لطفاً ابتدا توکن ربات تلگرام را وارد کنید');
         return;
       }
+      setIsClearingWebhook(true);
+      const toastId = toast.loading('در حال پاکسازی وبهوک‌های قدیمی و اتصال مستقیم...');
+      try {
+        const toSave = stripClientAiSecrets(formData);
+        await db.settings.put(toSave, 1);
+        setInitialData(JSON.parse(JSON.stringify(toSave)));
 
-      await axios.post('/api/bot/sync-settings', { settings: toSave });
-      toast.success(res.data?.message || 'وبهوک قدیمی پاک شد! پیام‌های ربات اکنون با متن اختصاصی شما ارسال می‌شوند.', { id: toastId, duration: 5000 });
-      await checkTelegramBotStatus(formData.telegramToken);
-    } catch (err: any) {
-      toast.error(err?.response?.data?.details || err?.response?.data?.error || 'خطا در ارتباط با سرور تلگرام برای پاکسازی وبهوک', { id: toastId });
-    } finally {
-      setIsClearingWebhook(false);
-    }
+        const res = await axios.post('/api/bot/clear-webhook', {
+          token: formData.telegramToken,
+          platform: 'telegram'
+        });
+
+        if (res.data?.success === false) {
+          toast.error(res.data?.details || res.data?.error || 'خطا در پاکسازی وبهوک تلگرام', { id: toastId });
+          return;
+        }
+
+        await axios.post('/api/bot/sync-settings', { settings: toSave });
+        toast.success(res.data?.message || 'وبهوک قدیمی پاک شد! پیام‌های ربات اکنون با متن اختصاصی شما ارسال می‌شوند.', { id: toastId, duration: 5000 });
+        await checkTelegramBotStatus(formData.telegramToken);
+      } catch (err: any) {
+        toast.error(err?.response?.data?.details || err?.response?.data?.error || 'خطا در ارتباط با سرور تلگرام برای پاکسازی وبهوک', { id: toastId });
+      } finally {
+        setIsClearingWebhook(false);
+      }
+    });
   };
 
   // ارسال آزمایشی پیام خوش‌آمدگویی تنظیم‌شده به اکانت تلگرام، بله یا روبیکا
   const handleSendTestMessage = async () => {
-    const currentToken = testPlatform === 'telegram' ? formData.telegramToken : testPlatform === 'rubika' ? formData.rubikaToken : formData.baleToken;
-    const platformLabel = testPlatform === 'telegram' ? 'تلگرام' : testPlatform === 'rubika' ? 'روبیکا' : 'بله';
-    if (!currentToken || !currentToken.trim()) {
-      toast.error(`لطفاً ابتدا توکن ربات ${platformLabel} را در کادر بالا وارد فرمایید.`);
-      return;
-    }
-    const cleanChatId = toEnglishDigits(testChatId).trim();
-    if (!cleanChatId) {
-      toast.error(`لطفاً شناسه چت یا نام کاربری ${platformLabel} را وارد فرمایید.`);
-      return;
-    }
-
-    setIsTestingBot(true);
-    const toastId = toast.loading(`در حال ارسال پیام آزمایشی به ${platformLabel}...`);
-    try {
-      await axios.post('/api/bot/sync-settings', { settings: formData });
-
-      const welcomeTemplate = formData.defaultMessages?.welcome || defaultSettings.defaultMessages?.welcome || '';
-      const formatted = welcomeTemplate
-        .replace(/{نام_املاک}/g, formData.agencyName || 'مشاور املاک')
-        .replace(/{نام_مشتری}/g, 'کاربر گرامی')
-        .replace(/{تلفن_املاک}/g, formData.phone1 || '')
-        .replace(/{آدرس_املاک}/g, formData.address || '');
-
-      const sig = getAgencySignature(formData);
-      const finalMsg = sig ? `${formatted.trim()}\n\n${sig}` : formatted;
-
-      const res = await axios.post('/api/send-message', {
-        platform: testPlatform,
-        token: currentToken,
-        chatId: cleanChatId,
-        message: finalMsg
-      });
-
-      if (res.data?.success) {
-        const destPlatform = res.data?.actualPlatform === 'bale' ? 'بله' : res.data?.actualPlatform === 'rubika' ? 'روبیکا' : 'تلگرام';
-        toast.success(`پیام با موفقیت به ${destPlatform} (شناسه: ${res.data?.resolvedChatId || cleanChatId}) ارسال گردید!`, { id: toastId });
-        await loadConnectedUsers();
-      } else {
-        toast.error(res.data?.details || res.data?.error || 'خطا در ارسال پیام. مخاطب باید ابتدا در ربات استارت زده باشد.', { id: toastId, duration: 7000 });
+    await runWithLock('test-msg', async () => {
+      const currentToken = testPlatform === 'telegram' ? formData.telegramToken : testPlatform === 'rubika' ? formData.rubikaToken : formData.baleToken;
+      const platformLabel = testPlatform === 'telegram' ? 'تلگرام' : testPlatform === 'rubika' ? 'روبیکا' : 'بله';
+      if (!currentToken || !currentToken.trim()) {
+        toast.error(`لطفاً ابتدا توکن ربات ${platformLabel} را در کادر بالا وارد فرمایید.`);
+        return;
       }
-    } catch (err: any) {
-      const details = err?.response?.data?.details || err?.response?.data?.error || err.message;
-      toast.error(details || 'خطا در برقراری ارتباط با سرور', { id: toastId, duration: 7000 });
-    } finally {
-      setIsTestingBot(false);
-    }
+      const cleanChatId = toEnglishDigits(testChatId).trim();
+      if (!cleanChatId) {
+        toast.error(`لطفاً شناسه چت یا نام کاربری ${platformLabel} را وارد فرمایید.`);
+        return;
+      }
+
+      setIsTestingBot(true);
+      const toastId = toast.loading(`در حال ارسال پیام آزمایشی به ${platformLabel}...`);
+      try {
+        await axios.post('/api/bot/sync-settings', { settings: stripClientAiSecrets(formData) });
+
+        const welcomeTemplate = formData.defaultMessages?.welcome || defaultSettings.defaultMessages?.welcome || '';
+        const formatted = welcomeTemplate
+          .replace(/{نام_املاک}/g, formData.agencyName || 'مشاور املاک')
+          .replace(/{نام_مشتری}/g, 'کاربر گرامی')
+          .replace(/{تلفن_املاک}/g, formData.phone1 || '')
+          .replace(/{آدرس_املاک}/g, formData.address || '');
+
+        const sig = getAgencySignature(formData);
+        const finalMsg = sig ? `${formatted.trim()}\n\n${sig}` : formatted;
+
+        const res = await axios.post('/api/send-message', {
+          platform: testPlatform,
+          chatId: cleanChatId,
+          message: finalMsg
+        });
+
+        if (res.data?.success) {
+          const destPlatform = res.data?.actualPlatform === 'bale' ? 'بله' : res.data?.actualPlatform === 'rubika' ? 'روبیکا' : 'تلگرام';
+          toast.success(`پیام با موفقیت به ${destPlatform} (شناسه: ${res.data?.resolvedChatId || cleanChatId}) ارسال گردید!`, { id: toastId });
+          await loadConnectedUsers();
+        } else {
+          toast.error(res.data?.details || res.data?.error || 'خطا در ارسال پیام. مخاطب باید ابتدا در ربات استارت زده باشد.', { id: toastId, duration: 7000 });
+        }
+      } catch (err: any) {
+        const details = err?.response?.data?.details || err?.response?.data?.error || err.message;
+        toast.error(details || 'خطا در برقراری ارتباط با سرور', { id: toastId, duration: 7000 });
+      } finally {
+        setIsTestingBot(false);
+      }
+    });
   };
 
   const handleRegisterBiometric = async () => {
-    setIsEnrollingBiometric(true);
-    try {
-      const res = await registerBiometric(formData?.agencyName || 'مدیر سیستم');
-      if (res.success && res.credentialId) {
-        setFormData(prev => ({
-          ...prev,
-          biometricLoginEnabled: true,
-          biometricCredentialId: res.credentialId
-        }));
-        toast.success('اثر انگشت با موفقیت ثبت و ورود بیومتریک فعال گردید ✨');
-      } else {
-        toast.error(res.error || 'خطا در ثبت اثر انگشت');
+    await runWithLock('bio-reg', async () => {
+      setIsEnrollingBiometric(true);
+      try {
+        const res = await registerBiometric(formData?.agencyName || 'مدیر سیستم');
+        if (res.success && res.credentialId) {
+          setFormData(prev => ({
+            ...prev,
+            biometricLoginEnabled: true,
+            biometricCredentialId: res.credentialId
+          }));
+          toast.success('اثر انگشت با موفقیت ثبت و ورود بیومتریک فعال گردید ✨');
+        } else {
+          toast.error(res.error || 'خطا در ثبت اثر انگشت');
+        }
+      } catch (e: any) {
+        toast.error('خطا در ثبت اثر انگشت: ' + (e?.message || 'نامشخص'));
+      } finally {
+        setIsEnrollingBiometric(false);
       }
-    } catch (e: any) {
-      toast.error('خطا در ثبت اثر انگشت: ' + (e?.message || 'نامشخص'));
-    } finally {
-      setIsEnrollingBiometric(false);
-    }
+    });
   };
 
   const handleTestBiometric = async () => {
-    setIsTestingBiometric(true);
-    try {
-      const res = await verifyBiometric(formData?.biometricCredentialId);
-      if (res.success) {
-        toast.success('سنسور اثر انگشت فعال و هویت تایید شد! ✅');
-      } else {
-        toast.error(res.error || 'اعتبارسنجی بیومتریک انجام نشد.');
+    await runWithLock('bio-test', async () => {
+      setIsTestingBiometric(true);
+      try {
+        const res = await verifyBiometric(formData?.biometricCredentialId);
+        if (res.success) {
+          toast.success('سنسور اثر انگشت فعال و هویت تایید شد! ✅');
+        } else {
+          toast.error(res.error || 'اعتبارسنجی بیومتریک انجام نشد.');
+        }
+      } catch (e: any) {
+        toast.error('خطا در تست: ' + (e?.message || 'نامشخص'));
+      } finally {
+        setIsTestingBiometric(false);
       }
-    } catch (e: any) {
-      toast.error('خطا در تست: ' + (e?.message || 'نامشخص'));
-    } finally {
-      setIsTestingBiometric(false);
-    }
+    });
   };
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (formData) {
+  const handleSave = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!formData) return;
+
+    await runWithLock('save', async () => {
       try {
         const cleanedPhones = (formData.additionalPhones || []).filter(p => Boolean(p && p.trim()));
-        const toSave: SettingsType = {
+
+        // Send any newly typed AI keys exclusively to the backend secure store (never save to IndexedDB)
+        if (isDeveloperUser) {
+          const aiKeyPayload = compactPayload({
+            geminiApiKey: formData.geminiApiKey?.includes('••••') ? undefined : formData.geminiApiKey,
+            deepseekApiKey: formData.deepseekApiKey?.includes('••••') ? undefined : formData.deepseekApiKey,
+            openaiApiKey: formData.openaiApiKey?.includes('••••') ? undefined : formData.openaiApiKey,
+            claudeApiKey: formData.claudeApiKey?.includes('••••') ? undefined : formData.claudeApiKey,
+            customAiToken: formData.customAiToken?.includes('••••') ? undefined : formData.customAiToken
+          });
+          if (Object.keys(aiKeyPayload).length > 0) {
+            await axios.post('/api/dev/ai-keys', aiKeyPayload);
+            await loadAiKeyStatus();
+          }
+        }
+
+        const toSave: SettingsType = stripClientAiSecrets({
           ...formData,
           additionalPhones: cleanedPhones
-        };
+        });
         await db.settings.put(toSave, 1);
+        setFormData(toSave);
         setInitialData(JSON.parse(JSON.stringify(toSave)));
 
         // همگام‌سازی تنظیمات با سرور و متصل نگه‌داشتن ربات
         try {
           await axios.post('/api/bot/sync-settings', { settings: toSave });
-        } catch (syncErr: any) {
+        } catch {
           console.log('Notice: backend sync completed');
         }
 
@@ -562,10 +617,10 @@ const Settings = () => {
         if (toSave.baleToken) {
           checkBaleBotStatus(toSave.baleToken);
         }
-      } catch (err) {
+      } catch {
         toast.error('خطا در ذخیره تنظیمات');
       }
-    }
+    });
   };
 
   if (!formData) return <div>در حال بارگذاری...</div>;
@@ -581,11 +636,12 @@ const Settings = () => {
           {hasChanges && (
             <button
               type="button"
-              onClick={handleSave}
-              className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 rounded-lg flex items-center gap-1.5 font-bold shadow-sm shadow-emerald-600/30 transition-all animate-pulse"
+              disabled={isLocked('save')}
+              onClick={() => handleSave()}
+              className="text-xs bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-3.5 py-2 rounded-lg flex items-center gap-1.5 font-bold shadow-sm shadow-emerald-600/30 transition-all animate-pulse"
             >
               <Save size={15} />
-              <span>ذخیره تغییرات</span>
+              <span>{isLocked('save') ? 'در حال ذخیره...' : 'ذخیره تغییرات'}</span>
             </button>
           )}
           <button
@@ -823,14 +879,14 @@ const Settings = () => {
                             onChange={e => setFormData({...formData, bankDetails: e.target.value})} 
                           />
                           <datalist id="iranian-banks-list">
-                            {IRANIAN_BANKS.map(bank => (
+                            {staticRef.banks.map(bank => (
                               <option key={bank} value={bank} />
                             ))}
                           </datalist>
                         </div>
                         <select 
                           className="border border-slate-200 bg-white rounded-xl px-3 py-2.5 text-xs text-slate-700 focus:ring-2 focus:ring-emerald-500 outline-none max-w-full sm:max-w-[180px]"
-                          value={IRANIAN_BANKS.includes(formData.bankDetails || '') ? formData.bankDetails : ''}
+                          value={staticRef.banks.includes(formData.bankDetails || '') ? formData.bankDetails : ''}
                           onChange={e => {
                             if (e.target.value) {
                               setFormData({ ...formData, bankDetails: e.target.value });
@@ -838,7 +894,7 @@ const Settings = () => {
                           }}
                         >
                           <option value="">انتخاب سریع از لیست...</option>
-                          {IRANIAN_BANKS.map(b => (
+                          {staticRef.banks.map(b => (
                             <option key={b} value={b}>{b}</option>
                           ))}
                         </select>
@@ -2057,20 +2113,20 @@ const Settings = () => {
   <button
     type="button"
     onClick={() => handleSetWebhook('telegram')}
-    disabled={isClearingWebhook || !formData.telegramToken}
+    disabled={isClearingWebhook || isLocked('webhook') || !formData.telegramToken}
     className="flex-1 bg-white border border-slate-200 text-slate-700 text-xs font-bold p-2.5 rounded-lg hover:bg-teal-50 hover:text-teal-700 transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
   >
-    {isClearingWebhook ? <RefreshCw size={14} className="animate-spin" /> : <Link2 size={14} />}
+    {isClearingWebhook || isLocked('webhook') ? <RefreshCw size={14} className="animate-spin" /> : <Link2 size={14} />}
     تنظیم وب‌هوک (اتصال مکرر)
   </button>
   <button
     type="button"
     onClick={handleClearWebhook}
-    disabled={isClearingWebhook || !formData.telegramToken}
+    disabled={isClearingWebhook || isLocked('webhook') || !formData.telegramToken}
     className="bg-white border border-slate-200 text-slate-700 text-xs font-bold p-2.5 rounded-lg hover:bg-slate-50 transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
     title="پاکسازی وبهوک (ارتباط مستقیم / Polling)"
   >
-    <RefreshCw size={14} className={isClearingWebhook ? 'animate-spin' : ''} />
+    <RefreshCw size={14} className={isClearingWebhook || isLocked('webhook') ? 'animate-spin' : ''} />
   </button>
 </div>
 
@@ -2223,7 +2279,7 @@ const Settings = () => {
                     <button
                       type="button"
                       onClick={handleSendTestMessage}
-                      disabled={isTestingBot || !testChatId || !(testPlatform === 'telegram' ? formData.telegramToken : testPlatform === 'rubika' ? formData.rubikaToken : formData.baleToken)}
+                      disabled={isTestingBot || isLocked('test-msg') || !testChatId || !(testPlatform === 'telegram' ? formData.telegramToken : testPlatform === 'rubika' ? formData.rubikaToken : formData.baleToken)}
                       className={`px-5 py-2.5 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer shadow-md disabled:opacity-50 disabled:cursor-not-allowed ${
                         testPlatform === 'bale'
                           ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'
@@ -2232,8 +2288,8 @@ const Settings = () => {
                             : 'bg-sky-600 hover:bg-sky-700 shadow-sky-600/20'
                       }`}
                     >
-                      <Send size={15} className={isTestingBot ? 'animate-spin' : ''} />
-                      <span>{isTestingBot ? 'در حال ارسال تست...' : `ارسال تست به ${testPlatform === 'bale' ? 'بله' : testPlatform === 'rubika' ? 'روبیکا' : 'تلگرام'}`}</span>
+                      <Send size={15} className={isTestingBot || isLocked('test-msg') ? 'animate-spin' : ''} />
+                      <span>{isTestingBot || isLocked('test-msg') ? 'در حال ارسال تست...' : `ارسال تست به ${testPlatform === 'bale' ? 'بله' : testPlatform === 'rubika' ? 'روبیکا' : 'تلگرام'}`}</span>
                     </button>
                   </div>
 
@@ -2434,13 +2490,17 @@ const Settings = () => {
                       </label>
                       <input
                         type="password"
-                        placeholder="AIzaSy..."
+                        placeholder={aiKeyStatus.gemini?.configured ? `تنظیم شده در سرور (${aiKeyStatus.gemini.masked}) — جهت تغییر مقدار جدید وارد کنید` : 'AIzaSy...'}
                         dir="ltr"
                         className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
                         value={formData.geminiApiKey || ''}
                         onChange={e => setFormData({ ...formData, geminiApiKey: e.target.value })}
                       />
-                      <span className="text-[10px] text-slate-400 mt-1 block">در صورت خالی بودن، از کلید پیش‌فرض سرور استفاده می‌شود.</span>
+                      <span className={`text-[10px] mt-1 block ${aiKeyStatus.gemini?.configured ? 'text-emerald-600 font-bold' : 'text-slate-400'}`}>
+                        {aiKeyStatus.gemini?.configured
+                          ? `کلید روی سرور ذخیره شده است (${aiKeyStatus.gemini.masked}) — در مرورگر ذخیره نمی‌شود`
+                          : 'فقط روی سرور (.env یا ذخیره امن سرور) نگهداری می‌شود'}
+                      </span>
                     </div>
                   </div>
 
@@ -2470,7 +2530,7 @@ const Settings = () => {
                         <div className="relative">
                           <input
                             type={showDeepSeekKey ? 'text' : 'password'}
-                            placeholder="sk-..."
+                            placeholder={aiKeyStatus.deepseek?.configured ? `تنظیم شده (${aiKeyStatus.deepseek.masked})` : 'sk-...'}
                             dir="ltr"
                             className="w-full border border-slate-200 bg-white rounded-xl p-2.5 pr-3 pl-9 focus:ring-2 focus:ring-blue-500 outline-none transition-all font-mono text-xs text-left"
                             value={formData.deepseekApiKey || ''}
@@ -2520,7 +2580,7 @@ const Settings = () => {
                       </label>
                       <input
                         type="password"
-                        placeholder="sk-proj-..."
+                        placeholder={aiKeyStatus.openai?.configured ? `تنظیم شده (${aiKeyStatus.openai.masked})` : 'sk-proj-...'}
                         dir="ltr"
                         className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
                         value={formData.openaiApiKey || ''}
@@ -2549,7 +2609,7 @@ const Settings = () => {
                       </label>
                       <input
                         type="password"
-                        placeholder="sk-ant-..."
+                        placeholder={aiKeyStatus.claude?.configured ? `تنظیم شده (${aiKeyStatus.claude.masked})` : 'sk-ant-...'}
                         dir="ltr"
                         className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
                         value={formData.claudeApiKey || ''}
@@ -2595,7 +2655,7 @@ const Settings = () => {
                       </label>
                       <input
                         type="password"
-                        placeholder="sk-or-..."
+                        placeholder={aiKeyStatus.custom?.configured ? `تنظیم شده (${aiKeyStatus.custom.masked})` : 'sk-or-...'}
                         dir="ltr"
                         className="w-full border border-slate-200 bg-slate-50 rounded-xl p-2.5 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono text-xs text-left"
                         value={formData.customAiToken || ''}
@@ -2622,7 +2682,8 @@ const Settings = () => {
                   <div className="pt-2 flex items-center justify-between flex-wrap gap-3">
                     <button
                       type="button"
-                      onClick={async () => {
+                      disabled={isLocked('test-ai')}
+                      onClick={() => runWithLock('test-ai', async () => {
                         const activeProvider = formData.aiProvider || 'gemini';
                         const toastId = toast.loading(`در حال تست اتصال به سرویس هوش مصنوعی (${activeProvider})...`);
                         try {
@@ -2643,9 +2704,10 @@ const Settings = () => {
                             deepseek: formData.deepseekApiUrl,
                             custom: formData.customAiEndpoint
                           };
+                          const candidateKey = apiKeyMap[activeProvider];
                           const res = await axios.post('/api/ai/test-connection', {
                             provider: activeProvider,
-                            apiKey: apiKeyMap[activeProvider],
+                            apiKey: candidateKey && !candidateKey.includes('••••') ? candidateKey : undefined,
                             model: modelMap[activeProvider],
                             apiUrl: urlMap[activeProvider]
                           });
@@ -2657,11 +2719,11 @@ const Settings = () => {
                         } catch (err: any) {
                           toast.error(`خطا در ارتباط: ${err.message}`, { id: toastId });
                         }
-                      }}
-                      className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-2 cursor-pointer"
+                      })}
+                      className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-2 cursor-pointer"
                     >
                       <Sparkles size={15} />
-                      <span>تست اتصال به هوش مصنوعی ({formData.aiProvider || 'gemini'})</span>
+                      <span>{isLocked('test-ai') ? 'در حال تست...' : `تست اتصال به هوش مصنوعی (${formData.aiProvider || 'gemini'})`}</span>
                     </button>
 
                     <button
@@ -3476,7 +3538,7 @@ const Settings = () => {
                       checked={Boolean(formData.authEnabled)}
                       onChange={async (e) => {
                         const enabled = e.target.checked;
-                        const updated = { ...formData, authEnabled: enabled };
+                        const updated = stripClientAiSecrets({ ...formData, authEnabled: enabled });
                         setFormData(updated);
                         try {
                           await db.settings.put(updated, 1);
@@ -3526,21 +3588,21 @@ const Settings = () => {
                   <button
                     type="button"
                     onClick={handleRegisterBiometric}
-                    disabled={isEnrollingBiometric}
-                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-95"
+                    disabled={isEnrollingBiometric || isLocked('bio-reg')}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-95"
                   >
                     <Fingerprint size={15} />
-                    <span>{isEnrollingBiometric ? 'در حال ثبت بیومتریک...' : 'ثبت اثر انگشت روی این دستگاه'}</span>
+                    <span>{isEnrollingBiometric || isLocked('bio-reg') ? 'در حال ثبت بیومتریک...' : 'ثبت اثر انگشت روی این دستگاه'}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={handleTestBiometric}
-                    disabled={isTestingBiometric}
-                    className="px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-xs flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer"
+                    disabled={isTestingBiometric || isLocked('bio-test')}
+                    className="px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-100 disabled:opacity-50 disabled:cursor-not-allowed text-emerald-800 border border-emerald-300 font-bold text-xs flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer"
                   >
                     <ShieldCheck size={15} />
-                    <span>{isTestingBiometric ? 'در حال آزمون...' : 'آزمون سنسور اثر انگشت'}</span>
+                    <span>{isTestingBiometric || isLocked('bio-test') ? 'در حال آزمون...' : 'آزمون سنسور اثر انگشت'}</span>
                   </button>
 
                   {formData.biometricCredentialId && (
@@ -3639,10 +3701,11 @@ const Settings = () => {
                 </button>
                 <button 
                   type="submit" 
-                  className="px-5 bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold py-2.5 rounded-xl shadow-lg shadow-emerald-500/25 flex justify-center items-center gap-2 transition-all active:scale-95 text-sm cursor-pointer"
+                  disabled={isLocked('save')}
+                  className="px-5 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-bold py-2.5 rounded-xl shadow-lg shadow-emerald-500/25 flex justify-center items-center gap-2 transition-all active:scale-95 text-sm cursor-pointer"
                 >
                   <Save size={18} />
-                  <span>ذخیره تنظیمات</span>
+                  <span>{isLocked('save') ? 'در حال ذخیره...' : 'ذخیره تنظیمات'}</span>
                 </button>
               </div>
             </div>

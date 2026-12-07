@@ -63,6 +63,9 @@ import { DashboardStatusSummaryWidget } from '../components/DashboardStatusSumma
 import { DashboardNotificationCenter } from '../components/DashboardNotificationCenter';
 import { FinancialDashboardWidget } from '../components/FinancialDashboardWidget';
 import type { GuaranteeDocument } from '../types';
+import { useDebounce } from '../hooks/useDebounce';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { compactPayload } from '../utils/payloadNormalizer';
 
 // انواع شناسه‌های گروه‌ها در معماری نرم‌افزار
 type GroupId = 'properties' | 'customers' | 'contracts' | 'messages';
@@ -81,9 +84,11 @@ export const Dashboard = () => {
   const [isGuaranteeModalOpen, setIsGuaranteeModalOpen] = useState(false);
   const [editingGuarantee, setEditingGuarantee] = useState<GuaranteeDocument | null>(null);
   const [guaranteeSearch, setGuaranteeSearch] = useState('');
+  const debouncedGuaranteeSearch = useDebounce(guaranteeSearch, 300);
   const [guaranteeTypeFilter, setGuaranteeTypeFilter] = useState<'all' | 'cheque' | 'promissory_note'>('all');
   const [guaranteePurposeFilter, setGuaranteePurposeFilter] = useState<'all' | 'eviction' | 'rent_payment' | 'both'>('all');
   const [guaranteeStatusFilter, setGuaranteeStatusFilter] = useState<string>('all');
+  const { isLocked, runWithLock } = useSubmitLock();
 
   // State های چیدمان و شخصی‌سازی کاشی‌ها و ستون‌ها
   const [groupOrder, setGroupOrder] = useState<GroupId[]>(() => {
@@ -237,7 +242,7 @@ export const Dashboard = () => {
   });
 
   // خروجی آماری اکسل
-  const exportStats = () => {
+  const exportStats = () => runWithLock('export-stats', async () => {
     const ws = XLSX.utils.json_to_sheet([
       { 
         'کل املاک ثبت شده': totalProperties,
@@ -257,10 +262,10 @@ export const Dashboard = () => {
     XLSX.utils.book_append_sheet(wb, ws, "آمار داشبورد");
     XLSX.writeFile(wb, "آمار_جامع_داشبورد.xlsx");
     toast.success('خروجی اکسل آمار با موفقیت تولید شد');
-  };
+  });
 
   // خروجی اکسل اسناد ضمانت (چک و سفته)
-  const exportGuaranteesExcel = () => {
+  const exportGuaranteesExcel = () => runWithLock('export-guarantees', async () => {
     if (guarantees.length === 0) {
       toast.error('هیچ سند ضمانتی برای صدور فایل اکسل وجود ندارد');
       return;
@@ -286,18 +291,18 @@ export const Dashboard = () => {
     XLSX.utils.book_append_sheet(wb, ws, "اسناد_ضمانت");
     XLSX.writeFile(wb, "گزارش_اسناد_ضمانت_اجاره_و_تخلیه.xlsx");
     toast.success('فایل اکسل اسناد ضمانت با موفقیت ایجاد شد');
-  };
+  });
 
-  const handleGuaranteeStatusChange = async (id: number, newStatus: any) => {
+  const handleGuaranteeStatusChange = (id: number, newStatus: any) => runWithLock(`guarantee-status-${id}`, async () => {
     try {
       await db.guarantees.update(id, { status: newStatus, updatedAt: Date.now() });
       toast.success('وضعیت سند ضمانت به‌روز شد');
     } catch {
       toast.error('خطا در تغییر وضعیت سند ضمانت');
     }
-  };
+  });
 
-  const handleDeleteGuarantee = async (id: number, title: string) => {
+  const handleDeleteGuarantee = (id: number, title: string) => runWithLock(`guarantee-delete-${id}`, async () => {
     if (!confirm(`آیا از حذف سند ضمانت شماره «${title}» مطمئن هستید؟`)) return;
     try {
       await db.guarantees.delete(id);
@@ -305,10 +310,10 @@ export const Dashboard = () => {
     } catch {
       toast.error('خطا در حذف سند ضمانت');
     }
-  };
+  });
 
   // ارسال گروهی پیام‌های ناموفق
-  const executeBulkResend = async (targetLogs: typeof failedLogs, label: string) => {
+  const executeBulkResend = (targetLogs: typeof failedLogs, label: string) => runWithLock('bulk-resend', async () => {
     if (targetLogs.length === 0) {
       toast.error('هیچ پیامی برای ارسال مجدد وجود ندارد');
       return;
@@ -323,29 +328,22 @@ export const Dashboard = () => {
     for (const log of targetLogs) {
       try {
         const messenger = log.messenger || 'bale';
-        let token = '';
-        if (messenger === 'telegram') token = settings?.telegramToken || '';
-        else if (messenger === 'bale') token = settings?.baleToken || '';
-        else if (messenger === 'rubika') token = settings?.rubikaToken || '';
-
         let targetChatId = (log as any).chatId;
         if (!targetChatId && log.phone) {
           const customer = await db.customers.where('phone').equals(log.phone).first();
           if (customer) {
-            if (messenger === 'telegram') targetChatId = customer.telegramId;
-            else if (messenger === 'bale') targetChatId = customer.baleId;
-            else if (messenger === 'rubika') targetChatId = customer.rubikaId;
+            if (messenger === 'telegram') targetChatId = customer.telegramId?.trim() || customer.messengerId?.trim();
+            else if (messenger === 'bale') targetChatId = customer.baleId?.trim() || customer.messengerId?.trim();
+            else if (messenger === 'rubika') targetChatId = customer.rubikaId?.trim() || customer.messengerId?.trim();
           }
         }
-        if (!targetChatId) targetChatId = log.phone;
 
-        if (token && targetChatId) {
-          const res = await axios.post('/api/send-message', {
+        if (targetChatId) {
+          const res = await axios.post('/api/send-message', compactPayload({
             platform: messenger,
-            token,
             chatId: targetChatId,
             message: log.message
-          }, { timeout: 8000 });
+          }), { timeout: 8000 });
 
           if (res.data?.success) {
             if (log.id) {
@@ -377,7 +375,7 @@ export const Dashboard = () => {
     } else {
       toast.error('ارسال پیام‌ها ناموفق بود. توکن ربات یا شناسه چت را در تنظیمات بررسی کنید.');
     }
-  };
+  });
 
   const handleResendSingle = async (id: number) => {
     const target = messageLogs.find(m => m.id === id);
@@ -987,9 +985,9 @@ export const Dashboard = () => {
               {failedLogs.length > 0 ? (
                 <button
                   type="button"
-                  disabled={isResending}
+                  disabled={isResending || isLocked('bulk-resend')}
                   onClick={() => executeBulkResend(failedLogs, 'تمام پیام‌های ناموفق')}
-                  className="flex-1 bg-rose-600 hover:bg-rose-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-all active:scale-95"
+                  className="flex-1 bg-rose-600 hover:bg-rose-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-all active:scale-95 disabled:opacity-50"
                 >
                   <RefreshCw size={14} className={isResending ? 'animate-spin' : ''} />
                   ارسال مجدد ناموفق‌ها ({toPersianDigits(failedLogs.length)})
@@ -1037,8 +1035,8 @@ export const Dashboard = () => {
     if (guaranteeTypeFilter !== 'all' && g.documentType !== guaranteeTypeFilter) return false;
     if (guaranteePurposeFilter !== 'all' && g.purpose !== guaranteePurposeFilter) return false;
     if (guaranteeStatusFilter !== 'all' && g.status !== guaranteeStatusFilter) return false;
-    if (guaranteeSearch.trim()) {
-      const q = guaranteeSearch.toLowerCase().trim();
+    if (debouncedGuaranteeSearch.trim()) {
+      const q = debouncedGuaranteeSearch.toLowerCase().trim();
       const match =
         (g.serialNumber || '').toLowerCase().includes(q) ||
         (g.delivererName || '').toLowerCase().includes(q) ||
@@ -1133,8 +1131,9 @@ export const Dashboard = () => {
 
           {/* خروجی اکسل آمار */}
           <button 
+            disabled={isLocked('export-stats')}
             onClick={exportStats} 
-            className="bg-white border border-slate-200 text-slate-700 px-3 py-2 rounded-xl flex items-center gap-1.5 hover:bg-slate-50 transition-colors shadow-2xs font-bold text-xs"
+            className="bg-white border border-slate-200 text-slate-700 px-3 py-2 rounded-xl flex items-center gap-1.5 hover:bg-slate-50 transition-colors shadow-2xs font-bold text-xs disabled:opacity-50"
           >
             <Download size={15} /> خروجی اکسل آمار
           </button>
@@ -1326,8 +1325,9 @@ export const Dashboard = () => {
 
             <button
               type="button"
+              disabled={isLocked('export-guarantees')}
               onClick={exportGuaranteesExcel}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all active:scale-95"
+              className="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all active:scale-95 disabled:opacity-50"
             >
               <FileSpreadsheet size={15} />
               <span>خروجی اکسل</span>
@@ -1508,8 +1508,9 @@ export const Dashboard = () => {
                     <td className="p-3 whitespace-nowrap">
                       <select
                         value={g.status}
-                        onChange={(e) => handleGuaranteeStatusChange(g.id, e.target.value as any)}
-                        className={`text-[11px] font-bold rounded-lg px-2 py-1 border outline-none ${
+                        disabled={!g.id || isLocked(`guarantee-status-${g.id}`)}
+                        onChange={(e) => g.id && handleGuaranteeStatusChange(g.id, e.target.value as any)}
+                        className={`text-[11px] font-bold rounded-lg px-2 py-1 border outline-none disabled:opacity-50 ${
                           g.status === 'with_agency'
                             ? 'bg-blue-50 text-blue-700 border-blue-200'
                             : g.status === 'delivered_to_landlord'
@@ -1543,8 +1544,9 @@ export const Dashboard = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDeleteGuarantee(g.id, g.serialNumber)}
-                          className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 transition"
+                          disabled={!g.id || isLocked(`guarantee-delete-${g.id}`)}
+                          onClick={() => g.id && handleDeleteGuarantee(g.id, g.serialNumber)}
+                          className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 transition disabled:opacity-50"
                           title="حذف سند ضمانت"
                         >
                           <Trash2 size={14} />
@@ -1581,7 +1583,7 @@ export const Dashboard = () => {
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                disabled={isResending}
+                disabled={isResending || isLocked('bulk-resend')}
                 onClick={() => executeBulkResend(failedLogs, 'تمام پیام‌های ناموفق')}
                 className="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all active:scale-95 disabled:opacity-50"
               >
@@ -1592,7 +1594,7 @@ export const Dashboard = () => {
               {selectedLogIds.length > 0 && (
                 <button
                   type="button"
-                  disabled={isResending}
+                  disabled={isResending || isLocked('bulk-resend')}
                   onClick={() => {
                     const selected = failedLogs.filter(l => selectedLogIds.includes(l.id!));
                     executeBulkResend(selected, 'موارد انتخاب شده');
@@ -1644,7 +1646,7 @@ export const Dashboard = () => {
                 </div>
                 <button
                   type="button"
-                  disabled={isResending || failedByPlatform.rubika.length === 0}
+                  disabled={isResending || isLocked('bulk-resend') || failedByPlatform.rubika.length === 0}
                   onClick={() => executeBulkResend(failedByPlatform.rubika, 'روبیکا')}
                   className="bg-amber-600 hover:bg-amber-700 text-white text-xs px-2.5 py-1.5 rounded-lg font-bold disabled:opacity-40"
                 >
@@ -1659,7 +1661,7 @@ export const Dashboard = () => {
                 </div>
                 <button
                   type="button"
-                  disabled={isResending || failedByPlatform.bale.length === 0}
+                  disabled={isResending || isLocked('bulk-resend') || failedByPlatform.bale.length === 0}
                   onClick={() => executeBulkResend(failedByPlatform.bale, 'بله')}
                   className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs px-2.5 py-1.5 rounded-lg font-bold disabled:opacity-40"
                 >
@@ -1674,7 +1676,7 @@ export const Dashboard = () => {
                 </div>
                 <button
                   type="button"
-                  disabled={isResending || failedByPlatform.telegram.length === 0}
+                  disabled={isResending || isLocked('bulk-resend') || failedByPlatform.telegram.length === 0}
                   onClick={() => executeBulkResend(failedByPlatform.telegram, 'تلگرام')}
                   className="bg-sky-600 hover:bg-sky-700 text-white text-xs px-2.5 py-1.5 rounded-lg font-bold disabled:opacity-40"
                 >
@@ -1787,7 +1789,7 @@ export const Dashboard = () => {
                       <td className="p-3 text-center">
                         {log.status === 'failed' && (
                           <button 
-                            disabled={isResending}
+                            disabled={isResending || isLocked('bulk-resend')}
                             onClick={() => handleResendSingle(log.id!)} 
                             className="text-xs bg-slate-800 hover:bg-slate-700 text-white px-3 py-1.5 rounded-lg font-bold transition-colors disabled:opacity-50"
                           >

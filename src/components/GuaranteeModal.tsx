@@ -8,6 +8,9 @@ import type { GuaranteeDocument, GuaranteeDocType, GuaranteePurpose, GuaranteeSt
 import { PersianDatePicker } from './PersianDatePicker';
 import { toPersianDigits, formatCurrency } from '../utils/format';
 import toast from 'react-hot-toast';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { useStaticReferenceData } from '../utils/staticCache';
+import { compactPayload, normalizeOptionalPhone, normalizeOptionalString, normalizeRequiredNumber, normalizeRequiredString } from '../utils/payloadNormalizer';
 
 interface GuaranteeModalProps {
   isOpen: boolean;
@@ -23,6 +26,8 @@ export const GuaranteeModal: React.FC<GuaranteeModalProps> = ({
   onSaved
 }) => {
   const contracts = useLiveQuery(() => db.contracts.toArray()) || [];
+  const { isLocked, runWithLock } = useSubmitLock();
+  const { banks } = useStaticReferenceData();
 
   const [documentType, setDocumentType] = useState<GuaranteeDocType>('cheque');
   const [purpose, setPurpose] = useState<GuaranteePurpose>('eviction');
@@ -93,64 +98,71 @@ export const GuaranteeModal: React.FC<GuaranteeModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!serialNumber.trim()) {
-      toast.error('شماره سریال یا شناسه صیادی الزامی است');
-      return;
-    }
-    if (!delivererName.trim()) {
-      toast.error('نام تحویل‌دهنده (مستأجر/ضامن) الزامی است');
-      return;
-    }
-    if (!receiverName.trim()) {
-      toast.error('نام تحویل‌گیرنده (موجر/مالک) الزامی است');
-      return;
-    }
-    if (amount <= 0) {
-      toast.error('مبلغ ضمانت باید بزرگتر از صفر باشد');
-      return;
-    }
+    void runWithLock('save-guarantee', async () => {
+      const cleanSerial = normalizeRequiredString(serialNumber);
+      const cleanDeliverer = normalizeRequiredString(delivererName);
+      const cleanReceiver = normalizeRequiredString(receiverName);
+      const cleanAmount = normalizeRequiredNumber(amount, 0);
 
-    setSaving(true);
-    try {
-      const payload: GuaranteeDocument = {
-        documentType,
-        purpose,
-        serialNumber: serialNumber.trim(),
-        amount: Number(amount),
-        dueDate: dueDate || '',
-        delivererName: delivererName.trim(),
-        delivererPhone: delivererPhone.trim(),
-        receiverName: receiverName.trim(),
-        receiverPhone: receiverPhone.trim(),
-        signers: signers.trim() || delivererName.trim(),
-        status,
-        bankName: bankName.trim(),
-        contractNumber: contractNumber.trim(),
-        description: description.trim(),
-        createdAt: editingGuarantee?.createdAt || Date.now(),
-        updatedAt: Date.now()
-      };
-
-      let savedId: number;
-      if (editingGuarantee?.id) {
-        await db.guarantees.update(editingGuarantee.id, payload);
-        savedId = editingGuarantee.id;
-        toast.success('سند ضمانت با موفقیت ویرایش شد');
-      } else {
-        savedId = await db.guarantees.add(payload);
-        toast.success('سند ضمانت جدید با موفقیت ثبت شد');
+      if (!cleanSerial) {
+        toast.error('شماره سریال یا شناسه صیادی الزامی است');
+        return;
+      }
+      if (!cleanDeliverer) {
+        toast.error('نام تحویل‌دهنده (مستأجر/ضامن) الزامی است');
+        return;
+      }
+      if (!cleanReceiver) {
+        toast.error('نام تحویل‌گیرنده (موجر/مالک) الزامی است');
+        return;
+      }
+      if (cleanAmount <= 0) {
+        toast.error('مبلغ ضمانت باید بزرگتر از صفر باشد');
+        return;
       }
 
-      if (onSaved) onSaved(savedId);
-      onClose();
-    } catch (err) {
-      console.error(err);
-      toast.error('خطا در ذخیره‌سازی سند ضمانت');
-    } finally {
-      setSaving(false);
-    }
+      setSaving(true);
+      try {
+        const payload: GuaranteeDocument = compactPayload({
+          documentType,
+          purpose,
+          serialNumber: cleanSerial,
+          amount: cleanAmount,
+          dueDate: normalizeOptionalString(dueDate),
+          delivererName: cleanDeliverer,
+          delivererPhone: normalizeOptionalPhone(delivererPhone),
+          receiverName: cleanReceiver,
+          receiverPhone: normalizeOptionalPhone(receiverPhone),
+          signers: normalizeRequiredString(signers, cleanDeliverer),
+          status,
+          bankName: normalizeOptionalString(bankName),
+          contractNumber: normalizeOptionalString(contractNumber),
+          description: normalizeOptionalString(description),
+          createdAt: editingGuarantee?.createdAt || Date.now(),
+          updatedAt: Date.now()
+        }) as GuaranteeDocument;
+
+        let savedId: number;
+        if (editingGuarantee?.id) {
+          await db.guarantees.update(editingGuarantee.id, payload);
+          savedId = editingGuarantee.id;
+          toast.success('سند ضمانت با موفقیت ویرایش شد');
+        } else {
+          savedId = await db.guarantees.add(payload);
+          toast.success('سند ضمانت جدید با موفقیت ثبت شد');
+        }
+
+        if (onSaved) onSaved(savedId);
+        onClose();
+      } catch (err) {
+        console.error(err);
+        toast.error('خطا در ذخیره‌سازی سند ضمانت');
+      } finally {
+        setSaving(false);
+      }
+    });
   };
 
   return (
@@ -296,11 +308,17 @@ export const GuaranteeModal: React.FC<GuaranteeModalProps> = ({
               <label className="block text-slate-700 font-bold mb-1">بانک و شعبه صادرکننده:</label>
               <input
                 type="text"
+                list="guarantee-banks-list"
                 value={bankName}
                 onChange={(e) => setBankName(e.target.value)}
                 placeholder="بانک ملت - شعبه مرکزی"
                 className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs text-slate-800 focus:outline-none"
               />
+              <datalist id="guarantee-banks-list">
+                {banks.map((b) => (
+                  <option key={b} value={b} />
+                ))}
+              </datalist>
             </div>
           </div>
 
@@ -408,11 +426,11 @@ export const GuaranteeModal: React.FC<GuaranteeModalProps> = ({
 
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || isLocked('save-guarantee')}
               className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-md shadow-amber-200 disabled:opacity-60 cursor-pointer"
             >
               <Save size={16} />
-              <span>{saving ? 'در حال ذخیره...' : editingGuarantee ? 'ذخیره تغییرات' : 'ثبت سند ضمانت'}</span>
+              <span>{saving || isLocked('save-guarantee') ? 'در حال ذخیره...' : editingGuarantee ? 'ذخیره تغییرات' : 'ثبت سند ضمانت'}</span>
             </button>
           </div>
         </form>

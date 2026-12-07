@@ -8,6 +8,10 @@ import {
 import { db, useLiveQuery } from '../db/db';
 import type { Customer, Property, PropertyListing, PropertyRequest } from '../types';
 import { appendAgencySignature, toEnglishDigits } from '../utils/format';
+import { useDebounce } from '../hooks/useDebounce';
+import { useSubmitLock } from '../hooks/useSubmitLock';
+import { sanitizeUrl } from '../utils/sanitize';
+import { compactPayload, normalizeOptionalPhone, normalizeOptionalString, normalizeRequiredString } from '../utils/payloadNormalizer';
 
 interface SendPropertyToCustomerModalProps {
   isOpen: boolean;
@@ -39,6 +43,10 @@ export const SendPropertyToCustomerModal: React.FC<SendPropertyToCustomerModalPr
   const [includeImage, setIncludeImage] = useState(true);
   const [propertyImageUrl, setPropertyImageUrl] = useState<string>('');
   const [isSending, setIsSending] = useState(false);
+
+  const debouncedCustomerSearch = useDebounce(customerSearch, 300);
+  const { isLocked, runWithLock } = useSubmitLock();
+  const safePropertyImageUrl = useMemo(() => sanitizeUrl(propertyImageUrl), [propertyImageUrl]);
 
   // Fetch primary thumbnail for the property if exists
   useEffect(() => {
@@ -157,16 +165,16 @@ ${featuresList ? `✨ امکانات: ${featuresList}\n` : ''}${p.description ? 
     }).filter(Boolean).sort((a: any, b: any) => b.score - a.score);
   }, [property, propertyRequests, customers]);
 
-  // Filtered customer list for manual search
+  // Filtered customer list for manual search (debounced)
   const filteredCustomers = useMemo(() => {
-    if (!customerSearch.trim()) return customers.slice(0, 30);
-    const q = customerSearch.trim().toLowerCase();
+    if (!debouncedCustomerSearch.trim()) return customers.slice(0, 30);
+    const q = debouncedCustomerSearch.trim().toLowerCase();
     return customers.filter(c => 
       (c.fullName && c.fullName.toLowerCase().includes(q)) ||
       (c.phone && c.phone.includes(q)) ||
       (c.nationalId && c.nationalId.includes(q))
     ).slice(0, 50);
-  }, [customers, customerSearch]);
+  }, [customers, debouncedCustomerSearch]);
 
   const toggleSelectCustomer = (id: number) => {
     setSelectedCustomerIds(prev => 
@@ -174,15 +182,22 @@ ${featuresList ? `✨ امکانات: ${featuresList}\n` : ''}${p.description ? 
     );
   };
 
-  const handleSend = async () => {
+  const handleSend = () => runWithLock('send-property', async () => {
     if (!property) return;
     if (!customMessage.trim()) {
       toast.error('لطفاً متن پیام را وارد کنید');
       return;
     }
 
-    // Determine target recipients
-    type Recipient = { name: string; phone: string };
+    // Determine target recipients with explicit per-platform messenger IDs
+    type Recipient = {
+      name: string;
+      phone?: string;
+      telegramId?: string;
+      baleId?: string;
+      rubikaId?: string;
+      manualChatId?: string;
+    };
     const recipients: Recipient[] = [];
 
     if (mode === 'matched') {
@@ -192,8 +207,14 @@ ${featuresList ? `✨ امکانات: ${featuresList}\n` : ''}${p.description ? 
       }
       for (const id of selectedCustomerIds) {
         const item = (matchedRequests as any[]).find(m => m?.request?.id === id || m?.customer?.id === id);
-        if (item?.phone) {
-          recipients.push({ name: item.name, phone: item.phone });
+        if (item && (item.phone || item.customer?.telegramId || item.customer?.baleId || item.customer?.rubikaId)) {
+          recipients.push({
+            name: normalizeRequiredString(item.name, 'متقاضی'),
+            phone: normalizeOptionalPhone(item.phone),
+            telegramId: normalizeOptionalString(item.customer?.telegramId),
+            baleId: normalizeOptionalString(item.customer?.baleId),
+            rubikaId: normalizeOptionalString(item.customer?.rubikaId)
+          });
         }
       }
     } else if (mode === 'customers') {
@@ -203,20 +224,31 @@ ${featuresList ? `✨ امکانات: ${featuresList}\n` : ''}${p.description ? 
       }
       for (const id of selectedCustomerIds) {
         const c = customers.find(x => x.id === id);
-        if (c?.phone) {
-          recipients.push({ name: c.fullName, phone: c.phone });
+        if (c && (c.phone || c.telegramId || c.baleId || c.rubikaId)) {
+          recipients.push({
+            name: normalizeRequiredString(c.fullName, 'مشتری'),
+            phone: normalizeOptionalPhone(c.phone),
+            telegramId: normalizeOptionalString(c.telegramId),
+            baleId: normalizeOptionalString(c.baleId),
+            rubikaId: normalizeOptionalString(c.rubikaId)
+          });
         }
       }
     } else {
-      if (!manualPhone.trim()) {
+      const cleanManual = normalizeOptionalString(manualPhone);
+      if (!cleanManual) {
         toast.error('شماره موبایل یا شناسه دریافت‌کننده را وارد کنید');
         return;
       }
-      recipients.push({ name: manualName.trim() || 'مشتری گرامی', phone: manualPhone.trim() });
+      recipients.push({
+        name: normalizeRequiredString(manualName, 'مشتری گرامی'),
+        phone: normalizeOptionalPhone(cleanManual),
+        manualChatId: toEnglishDigits(cleanManual).trim()
+      });
     }
 
     if (recipients.length === 0) {
-      toast.error('هیچ مخاطبی با شماره تلفن معتبر انتخاب نشده است');
+      toast.error('هیچ مخاطبی با شماره تلفن یا شناسه پیام‌رسان معتبر انتخاب نشده است');
       return;
     }
 
@@ -227,102 +259,104 @@ ${featuresList ? `✨ امکانات: ${featuresList}\n` : ''}${p.description ? 
     let totalSuccess = 0;
     let totalFail = 0;
 
-    for (const recipient of recipients) {
-      const cleanPhone = toEnglishDigits(recipient.phone).trim();
-      let sentForRecipient = false;
+    try {
+      for (const recipient of recipients) {
+        const cleanPhone = recipient.phone || '';
+        let sentForRecipient = false;
 
-      // 1. Send via Messaging Bots (Telegram, Bale, Rubika)
-      const botPlatforms: Array<{ name: 'telegram' | 'bale' | 'rubika'; token: string }> = [];
+        // 1. Send via Messaging Bots (Telegram, Bale, Rubika) — tokens reside strictly server-side
+        const botTargets: Array<{ name: 'telegram' | 'bale' | 'rubika'; chatId: string }> = [];
 
-      if ((platform === 'all' || platform === 'bale') && settings?.baleToken) {
-        botPlatforms.push({ name: 'bale', token: settings.baleToken });
-      }
-      if ((platform === 'all' || platform === 'telegram') && settings?.telegramToken) {
-        botPlatforms.push({ name: 'telegram', token: settings.telegramToken });
-      }
-      if ((platform === 'all' || platform === 'rubika') && settings?.rubikaToken) {
-        botPlatforms.push({ name: 'rubika', token: settings.rubikaToken });
-      }
+        const baleChatId = recipient.baleId || recipient.manualChatId;
+        if ((platform === 'all' || platform === 'bale') && baleChatId) {
+          botTargets.push({ name: 'bale', chatId: baleChatId });
+        }
+        const telegramChatId = recipient.telegramId || recipient.manualChatId;
+        if ((platform === 'all' || platform === 'telegram') && telegramChatId) {
+          botTargets.push({ name: 'telegram', chatId: telegramChatId });
+        }
+        const rubikaChatId = recipient.rubikaId || recipient.manualChatId;
+        if ((platform === 'all' || platform === 'rubika') && rubikaChatId) {
+          botTargets.push({ name: 'rubika', chatId: rubikaChatId });
+        }
 
-      for (const bot of botPlatforms) {
-        try {
-          const payload: any = {
-            platform: bot.name,
-            token: bot.token,
-            chatId: cleanPhone,
-            message: finalMessageText
-          };
-          if (includeImage && propertyImageUrl) {
-            payload.imageUrl = propertyImageUrl;
-          }
-          const res = await axios.post('/api/send-message', payload);
-          if (res.data?.success || res.data?.ok) {
-            sentForRecipient = true;
-            // Log to messageLogs
-            await db.messageLogs.add({
-              date: new Date().toLocaleDateString('fa-IR'),
-              customerName: recipient.name,
-              phone: cleanPhone,
-              message: `[ارسال ملک: ${(property as any).title}] ${finalMessageText}`,
-              status: 'sent',
+        for (const bot of botTargets) {
+          try {
+            const payload = compactPayload({
               platform: bot.name,
-              createdAt: Date.now()
+              chatId: bot.chatId,
+              message: finalMessageText,
+              imageUrl: includeImage && safePropertyImageUrl ? safePropertyImageUrl : undefined
             });
+            const res = await axios.post('/api/send-message', payload);
+            if (res.data?.success || res.data?.ok) {
+              sentForRecipient = true;
+              await db.messageLogs.add({
+                date: new Date().toLocaleDateString('fa-IR'),
+                customerName: recipient.name,
+                phone: cleanPhone || bot.chatId,
+                message: `[ارسال ملک: ${(property as any).title}] ${finalMessageText}`,
+                status: 'sent',
+                platform: bot.name,
+                createdAt: Date.now()
+              });
+            }
+          } catch (e) {
+            console.warn(`Error sending via ${bot.name}:`, e);
           }
-        } catch (e) {
-          console.warn(`Error sending via ${bot.name}:`, e);
         }
-      }
 
-      // 2. Send via SMS if requested or as fallback
-      if (platform === 'all' || platform === 'sms') {
-        try {
-          const smsRes = await axios.post('/api/bot/send-sms', {
-            phone: cleanPhone,
-            message: finalMessageText,
-            agencyId: settings?.agencyId || 'default'
-          });
-          if (smsRes.data?.success) {
-            sentForRecipient = true;
-            await db.messageLogs.add({
-              date: new Date().toLocaleDateString('fa-IR'),
-              customerName: recipient.name,
+        // 2. Send via SMS if requested or as fallback when a phone number is present
+        if ((platform === 'all' || platform === 'sms') && cleanPhone) {
+          try {
+            const smsRes = await axios.post('/api/bot/send-sms', compactPayload({
               phone: cleanPhone,
-              message: `[SMS ارسال ملک] ${finalMessageText}`,
-              status: 'sent',
-              platform: 'sms',
-              createdAt: Date.now()
-            });
+              message: finalMessageText,
+              agencyId: normalizeOptionalString(settings?.agencyId) || 'default'
+            }));
+            if (smsRes.data?.success) {
+              sentForRecipient = true;
+              await db.messageLogs.add({
+                date: new Date().toLocaleDateString('fa-IR'),
+                customerName: recipient.name,
+                phone: cleanPhone,
+                message: `[SMS ارسال ملک] ${finalMessageText}`,
+                status: 'sent',
+                platform: 'sms',
+                createdAt: Date.now()
+              });
+            }
+          } catch (smsErr) {
+            console.warn('SMS send error:', smsErr);
           }
-        } catch (smsErr) {
-          console.warn('SMS send error:', smsErr);
+        }
+
+        if (sentForRecipient) {
+          totalSuccess++;
+        } else {
+          totalFail++;
+          await db.messageLogs.add({
+            date: new Date().toLocaleDateString('fa-IR'),
+            customerName: recipient.name,
+            phone: cleanPhone || recipient.manualChatId || '—',
+            message: `[خطا در ارسال ملک] ${finalMessageText}`,
+            status: 'failed',
+            platform,
+            createdAt: Date.now()
+          });
         }
       }
 
-      if (sentForRecipient) {
-        totalSuccess++;
+      if (totalSuccess > 0) {
+        toast.success(`فایل ملک با موفقیت برای ${totalSuccess} مخاطب ارسال گردید.`, { id: toastId, duration: 5000 });
+        onClose();
       } else {
-        totalFail++;
-        await db.messageLogs.add({
-          date: new Date().toLocaleDateString('fa-IR'),
-          customerName: recipient.name,
-          phone: cleanPhone,
-          message: `[خطا در ارسال ملک] ${finalMessageText}`,
-          status: 'failed',
-          platform,
-          createdAt: Date.now()
-        });
+        toast.error('ارسال به پیام‌رسان‌ها با خطا مواجه شد. لطفاً اتصال ربات‌ها و شناسه پیام‌رسان مشتریان را بررسی نمایید.', { id: toastId, duration: 6000 });
       }
+    } finally {
+      setIsSending(false);
     }
-
-    setIsSending(false);
-    if (totalSuccess > 0) {
-      toast.success(`فایل ملک با موفقیت برای ${totalSuccess} مخاطب ارسال گردید.`, { id: toastId, duration: 5000 });
-      onClose();
-    } else {
-      toast.error('ارسال به پیام‌رسان‌ها با خطا مواجه شد. لطفاً اتصال ربات‌ها در تنظیمات و شماره‌های مشتریان را بررسی نمایید.', { id: toastId, duration: 6000 });
-    }
-  };
+  });
 
   if (!isOpen || !property) return null;
 
@@ -614,10 +648,10 @@ ${featuresList ? `✨ امکانات: ${featuresList}\n` : ''}${p.description ? 
           </div>
 
           {/* Image preview & toggle if available */}
-          {propertyImageUrl && (
+          {safePropertyImageUrl && (
             <div className="flex items-center justify-between p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs">
               <div className="flex items-center gap-3">
-                <img src={propertyImageUrl} alt="thumb" className="w-12 h-10 object-cover rounded-md border border-slate-300" />
+                <img src={safePropertyImageUrl} alt="thumb" className="w-12 h-10 object-cover rounded-md border border-slate-300" />
                 <div>
                   <span className="font-bold text-slate-800 block">تصویر شاخص ملک</span>
                   <span className="text-[10px] text-slate-500">پیوست تصویر به پیام ربات</span>
@@ -669,19 +703,19 @@ ${featuresList ? `✨ امکانات: ${featuresList}\n` : ''}${p.description ? 
             <button
               type="button"
               onClick={onClose}
-              disabled={isSending}
-              className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 transition-colors"
+              disabled={isSending || isLocked('send-property')}
+              className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 transition-colors disabled:opacity-50"
             >
               انصراف
             </button>
             <button
               type="button"
               onClick={handleSend}
-              disabled={isSending}
+              disabled={isSending || isLocked('send-property')}
               className="px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-2 shadow-sm transition-all disabled:opacity-50"
             >
               <Send size={15} />
-              <span>{isSending ? 'در حال ارسال...' : 'ارسال به بات‌ها'}</span>
+              <span>{isSending || isLocked('send-property') ? 'در حال ارسال...' : 'ارسال به بات‌ها'}</span>
             </button>
           </div>
         </div>

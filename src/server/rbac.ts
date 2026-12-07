@@ -1,5 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
-import { createHmac, randomBytes, pbkdf2Sync } from 'node:crypto';
+import { createHmac, randomBytes, pbkdf2Sync, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -55,10 +55,23 @@ export interface AuthenticatedRequest extends Request {
   };
 }
 
-const AUTH_SECRET = process.env.AUTH_SECRET || 'real-estate-crm-super-secret-key-2026-secure';
+const AUTH_SECRET = process.env.AUTH_SECRET || randomBytes(32).toString('hex');
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const PBKDF2_ITERATIONS = 310_000;
 const USERS_STORE_FILE = path.join(process.cwd(), 'users-store.json');
+
+export function signServerData(data: string): string {
+  return createHmac('sha256', AUTH_SECRET).update(data).digest('base64url');
+}
+
+export function verifyServerData(data: string, signature: string): boolean {
+  if (!signature || typeof signature !== 'string') return false;
+  const expected = signServerData(data);
+  const a = Buffer.from(signature, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
 
 export const ROLE_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
   developer: [
@@ -147,7 +160,7 @@ function ensureCoreUsers(existing: StoredServerUser[]): { users: StoredServerUse
   const coreSeeds: Array<{
     username: string;
     role: UserRole;
-    defaultPass: string;
+    envPass?: string;
     displayName: string;
     description: string;
     email: string;
@@ -156,7 +169,7 @@ function ensureCoreUsers(existing: StoredServerUser[]): { users: StoredServerUse
     {
       username: 'development',
       role: 'developer',
-      defaultPass: 'Dev@12345',
+      envPass: process.env.DEV_INITIAL_PASSWORD,
       displayName: 'development',
       description: 'دسترسی کامل سیستم + تعریف کلید API هوش مصنوعی، عیب‌یابی کد و تغییرات نرم‌افزار',
       email: 'dev@amlak.ir',
@@ -166,7 +179,7 @@ function ensureCoreUsers(existing: StoredServerUser[]): { users: StoredServerUse
       username: 'management',
       role: 'admin',
       displayName: 'management/admin',
-      defaultPass: 'Admin@1234',
+      envPass: process.env.ADMIN_INITIAL_PASSWORD,
       description: 'مدیریت آژانس، گزارش‌ها، مالی و حسابداری، تنظیمات، کاربران، فایل‌ها و قراردادها',
       email: 'management@amlak.ir',
       phone: '09120000002'
@@ -174,7 +187,7 @@ function ensureCoreUsers(existing: StoredServerUser[]): { users: StoredServerUse
     {
       username: 'user',
       role: 'user',
-      defaultPass: 'User@1234',
+      envPass: process.env.USER_INITIAL_PASSWORD,
       displayName: 'user',
       description: 'دسترسی عملیاتی به داشبورد، املاک و فایل‌ها، تابلو، مشتریان، قراردادها و مکاتبات',
       email: 'user@amlak.ir',
@@ -186,11 +199,12 @@ function ensureCoreUsers(existing: StoredServerUser[]): { users: StoredServerUse
     const found = list.find(u => u.username.toLowerCase() === seed.username);
     if (!found) {
       const salt = randomBytes(16).toString('base64');
+      const initialPassword = (seed.envPass || '').trim();
       list.push({
         id: nextId++,
         username: seed.username,
-        passwordHash: hashPassword(seed.defaultPass, salt),
-        salt,
+        passwordHash: initialPassword ? hashPassword(initialPassword, salt) : '',
+        salt: initialPassword ? salt : '',
         role: seed.role,
         displayName: seed.displayName,
         description: seed.description,

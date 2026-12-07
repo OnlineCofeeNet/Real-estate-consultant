@@ -45,14 +45,14 @@ export const useAutoMessages = () => {
 
           if (alreadySentToday) return;
 
-          const activePlatforms = [];
+          const activePlatforms: Array<{ name: 'telegram' | 'bale' | 'rubika'; id: string }> = [];
           const tgTarget = customer.telegramId?.trim() || customer.messengerId?.trim();
           const baleTarget = customer.baleId?.trim() || customer.messengerId?.trim();
           const rubikaTarget = customer.rubikaId?.trim() || customer.messengerId?.trim();
 
-          if (settings.telegramToken && tgTarget) activePlatforms.push({ name: 'telegram', token: settings.telegramToken, id: tgTarget });
-          if (settings.baleToken && baleTarget) activePlatforms.push({ name: 'bale', token: settings.baleToken, id: baleTarget });
-          if (settings.rubikaToken && rubikaTarget) activePlatforms.push({ name: 'rubika', token: settings.rubikaToken, id: rubikaTarget });
+          if (settings.telegramToken && tgTarget) activePlatforms.push({ name: 'telegram', id: tgTarget });
+          if (settings.baleToken && baleTarget) activePlatforms.push({ name: 'bale', id: baleTarget });
+          if (settings.rubikaToken && rubikaTarget) activePlatforms.push({ name: 'rubika', id: rubikaTarget });
 
           for (const p of activePlatforms) {
             if (!hasActiveSession()) return;
@@ -60,7 +60,6 @@ export const useAutoMessages = () => {
             try {
               const res = await axios.post('/api/send-message', {
                 platform: p.name,
-                token: p.token,
                 chatId: cleanChatId,
                 message: text
               });

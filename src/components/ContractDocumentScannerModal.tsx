@@ -20,6 +20,8 @@ import toast from 'react-hot-toast';
 import { db } from '../db/db';
 import { Contract, ScannedDocumentRecord } from '../types';
 import { toPersianDigits } from '../utils/format';
+import { sanitizeUrl } from '../utils/sanitize';
+import { useSubmitLock } from '../hooks/useSubmitLock';
 
 interface ContractDocumentScannerModalProps {
   isOpen: boolean;
@@ -39,7 +41,9 @@ export const ContractDocumentScannerModal: React.FC<ContractDocumentScannerModal
   const [docTitle, setDocTitle] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [viewingScan, setViewingScan] = useState<ScannedDocumentRecord | null>(null);
+  const [printingScan, setPrintingScan] = useState<ScannedDocumentRecord | null>(null);
   const [zoomLevel, setZoomLevel] = useState(1);
+  const { runWithLock, isLocked } = useSubmitLock();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -147,54 +151,49 @@ export const ContractDocumentScannerModal: React.FC<ContractDocumentScannerModal
 
   const handleDeleteScan = async (scanId: string) => {
     if (!window.confirm('آیا از حذف این تصویر اسکن‌شده اطمینان دارید؟')) return;
+    await runWithLock(`delete-scan-${scanId}`, async () => {
+      const updatedScans = scans.filter(s => s.id !== scanId);
+      setScans(updatedScans);
 
-    const updatedScans = scans.filter(s => s.id !== scanId);
-    setScans(updatedScans);
+      if (contract.id) {
+        await db.contracts.update(contract.id, {
+          scannedDocuments: updatedScans,
+          updatedAt: Date.now()
+        });
+      }
 
-    if (contract.id) {
-      await db.contracts.update(contract.id, {
-        scannedDocuments: updatedScans,
-        updatedAt: Date.now()
-      });
-    }
+      if (viewingScan?.id === scanId) {
+        setViewingScan(null);
+      }
 
-    if (viewingScan?.id === scanId) {
-      setViewingScan(null);
-    }
-
-    toast.success('تصویر اسکن‌شده از قرارداد حذف گردید');
-    if (onUpdated) {
-      onUpdated({ ...contract, scannedDocuments: updatedScans });
-    }
+      toast.success('تصویر اسکن‌شده از قرارداد حذف گردید');
+      if (onUpdated) {
+        onUpdated({ ...contract, scannedDocuments: updatedScans });
+      }
+    });
   };
 
   const handlePrintScan = (scan: ScannedDocumentRecord) => {
-    const win = window.open('', '_blank');
-    if (!win) return;
-    win.document.write(`
-      <html dir="rtl">
-        <head>
-          <title>${scan.title} - قرارداد ${contract.contractNumber}</title>
-          <style>
-            body { font-family: system-ui, sans-serif; text-align: center; margin: 20px; }
-            img { max-width: 95%; max-height: 85vh; object-fit: contain; }
-            h2 { margin-bottom: 5px; color: #1e293b; }
-            p { margin-top: 0; color: #64748b; font-size: 13px; }
-          </style>
-        </head>
-        <body>
-          <h2>${scan.title}</h2>
-          <p>قرارداد شماره: ${contract.contractNumber} | تاریخ چاپ: ${new Date().toLocaleDateString('fa-IR')}</p>
-          <img src="${scan.imageBase64}" onload="window.print();window.close();" />
-        </body>
-      </html>
-    `);
-    win.document.close();
+    const safeSrc = sanitizeUrl(scan.imageBase64);
+    if (!safeSrc) {
+      toast.error('تصویر سند معتبر نیست.');
+      return;
+    }
+    setPrintingScan(scan);
+    window.setTimeout(() => {
+      window.print();
+      window.setTimeout(() => setPrintingScan(null), 500);
+    }, 120);
   };
 
   const handleDownloadScan = (scan: ScannedDocumentRecord) => {
+    const safeSrc = sanitizeUrl(scan.imageBase64);
+    if (!safeSrc) {
+      toast.error('تصویر سند معتبر نیست.');
+      return;
+    }
     const a = document.createElement('a');
-    a.href = scan.imageBase64;
+    a.href = safeSrc;
     a.download = `${scan.title || 'contract-scan'}-${contract.contractNumber}.jpg`;
     document.body.appendChild(a);
     a.click();
@@ -397,8 +396,9 @@ export const ContractDocumentScannerModal: React.FC<ContractDocumentScannerModal
 
                         <button
                           type="button"
+                          disabled={isLocked(`delete-scan-${scan.id}`)}
                           onClick={() => handleDeleteScan(scan.id)}
-                          className="p-1 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition"
+                          className="p-1 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition disabled:opacity-40"
                           title="حذف این سند"
                         >
                           <Trash2 size={13} />
@@ -491,6 +491,23 @@ export const ContractDocumentScannerModal: React.FC<ContractDocumentScannerModal
               className="max-w-full max-h-[80vh] object-contain rounded-xl shadow-2xl"
             />
           </div>
+        </div>
+      )}
+
+      {/* Safe React Print-Only View */}
+      {printingScan && (
+        <div className="hidden print:block fixed inset-0 z-[9999] bg-white p-6 text-center" dir="rtl">
+          <h2 className="text-lg font-bold text-slate-900 mb-1">{printingScan.title}</h2>
+          <p className="text-xs text-slate-500 mb-4">
+            قرارداد شماره: {contract.contractNumber} | تاریخ چاپ: {new Date().toLocaleDateString('fa-IR')}
+          </p>
+          {sanitizeUrl(printingScan.imageBase64) && (
+            <img
+              src={sanitizeUrl(printingScan.imageBase64) || ''}
+              alt={printingScan.title}
+              className="max-w-full max-h-[85vh] mx-auto object-contain"
+            />
+          )}
         </div>
       )}
 

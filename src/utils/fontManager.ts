@@ -1,4 +1,5 @@
 import type { CustomFont } from '../types';
+import { sanitizeCssIdentifier, sanitizeUrl } from './sanitize';
 
 export interface SystemFont {
   id: string;
@@ -162,48 +163,55 @@ export function applyAppFont(
   // Load any external stylesheet needed for system fonts
   const sysFont = SYSTEM_FONTS.find(f => f.id === fontId);
   if (sysFont?.cssUrl) {
-    const linkId = `sys-font-link-${sysFont.id}`;
-    if (!document.getElementById(linkId)) {
+    const safeCssUrl = sanitizeUrl(sysFont.cssUrl);
+    const linkId = `sys-font-link-${sanitizeCssIdentifier(sysFont.id)}`;
+    if (safeCssUrl && !document.getElementById(linkId)) {
       const link = document.createElement('link');
       link.id = linkId;
       link.rel = 'stylesheet';
-      link.href = sysFont.cssUrl;
+      link.href = safeCssUrl;
       document.head.appendChild(link);
     }
   }
 
-  // Register user uploaded custom fonts
+  // Register user uploaded custom fonts cleanly without raw HTML/CSS injection
+  const allowedFormats = new Set(['truetype', 'opentype', 'woff', 'woff2']);
   customFonts.forEach(cf => {
+    const safeName = sanitizeCssIdentifier(cf.name);
     if (cf.base64) {
-      const format = cf.format || 'truetype';
-      cssRules += `
+      const safeBase64 = sanitizeUrl(cf.base64, true);
+      const format = allowedFormats.has(cf.format || '') ? cf.format : 'truetype';
+      if (safeBase64) {
+        cssRules += `
 @font-face {
-  font-family: '${cf.name}';
-  src: url('${cf.base64}') format('${format}');
+  font-family: '${safeName}';
+  src: url('${safeBase64}') format('${format}');
   font-weight: normal;
   font-style: normal;
   font-display: swap;
 }
 `;
+      }
     } else if (cf.url) {
-      const linkId = `custom-font-url-${cf.id}`;
-      if (!document.getElementById(linkId)) {
+      const safeUrl = sanitizeUrl(cf.url, true);
+      const linkId = `custom-font-url-${sanitizeCssIdentifier(String(cf.id))}`;
+      if (safeUrl && !document.getElementById(linkId)) {
         const link = document.createElement('link');
         link.id = linkId;
         link.rel = 'stylesheet';
-        link.href = cf.url;
+        link.href = safeUrl;
         document.head.appendChild(link);
       }
     }
   });
 
-  customStyleTag.innerHTML = cssRules;
+  customStyleTag.textContent = cssRules;
 
   // Determine active font family string
   let targetFamily = "'Vazirmatn', 'Vazir', system-ui, sans-serif";
   const matchedCustom = customFonts.find(cf => cf.id === fontId);
   if (matchedCustom) {
-    targetFamily = `'${matchedCustom.name}', 'Vazirmatn', 'Vazir', system-ui, sans-serif`;
+    targetFamily = `'${sanitizeCssIdentifier(matchedCustom.name)}', 'Vazirmatn', 'Vazir', system-ui, sans-serif`;
   } else if (sysFont) {
     targetFamily = sysFont.family;
   }
