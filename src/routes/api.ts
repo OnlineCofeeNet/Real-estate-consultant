@@ -22,10 +22,17 @@ import {
   authenticateUser, 
   requireRole, 
   requirePermission,
+  getAllUsersSafe,
   type AuthenticatedRequest
 } from '../server/rbac.ts';
 
 const router = Router();
+
+/** Never leak internal error details (SQL, column names, stack) to clients. */
+function safeError(res: any, e: unknown, status = 500) {
+  console.error('[api]', e);
+  return res.status(status).json({ error: 'خطای داخلی سرور' });
+}
 
 const addAuditLog = async (action: string, entity: string, details: string, user: string = 'System') => { 
   try { 
@@ -41,35 +48,57 @@ const addAuditLog = async (action: string, entity: string, details: string, user
   } 
 };
 
-// Generic CRUD helper with optional RBAC guards
+/**
+ * Generic CRUD with mandatory RBAC middlewares.
+ * Callers MUST pass authenticateUser + permission/role guards.
+ */
 const createCrudRoutes = (tableName: string, tableSchema: any, middlewares: any[] = []) => {
+  if (!middlewares.length) {
+    throw new Error(`createCrudRoutes('${tableName}'): middlewares required (authenticateUser + permission)`);
+  }
+
   router.get(`/${tableName}`, ...middlewares, async (_req, res) => { 
     try { 
       res.json(await db.select().from(tableSchema)); 
     } catch (e: any) { 
-      res.status(500).json({ error: e.message }); 
+      safeError(res, e); 
     } 
   });
 
   router.post(`/${tableName}`, ...middlewares, async (req: AuthenticatedRequest, res) => { 
     try { 
-      const result = await db.insert(tableSchema).values(req.body).returning(); 
+      // Strip privileged fields that clients must never set directly
+      const body = { ...req.body };
+      delete body.id;
+      delete body.passwordHash;
+      delete body.salt;
+      delete body.role;
+      delete body.agencyId;
+
+      const result = await db.insert(tableSchema).values(body).returning(); 
       const actor = req.user?.username || 'Unknown';
       await addAuditLog('create', tableName, `Created record ID: ${result[0]?.id}`, actor); 
       res.json(result[0]?.id); 
     } catch (e: any) { 
-      res.status(500).json({ error: e.message }); 
+      safeError(res, e); 
     } 
   });
 
   router.put(`/${tableName}/:id`, ...middlewares, async (req: AuthenticatedRequest, res) => { 
     try { 
-      await db.update(tableSchema).set(req.body).where(eq(tableSchema.id, parseInt(req.params.id))); 
+      const body = { ...req.body };
+      delete body.id;
+      delete body.passwordHash;
+      delete body.salt;
+      delete body.role;
+      delete body.agencyId;
+
+      await db.update(tableSchema).set(body).where(eq(tableSchema.id, parseInt(req.params.id))); 
       const actor = req.user?.username || 'Unknown';
       await addAuditLog('update', tableName, `Updated record ID: ${req.params.id}`, actor); 
       res.json({ success: true }); 
     } catch (e: any) { 
-      res.status(500).json({ error: e.message }); 
+      safeError(res, e); 
     } 
   });
 
@@ -80,34 +109,42 @@ const createCrudRoutes = (tableName: string, tableSchema: any, middlewares: any[
       await addAuditLog('delete', tableName, `Deleted record ID: ${req.params.id}`, actor); 
       res.json({ success: true }); 
     } catch (e: any) { 
-      res.status(500).json({ error: e.message }); 
+      safeError(res, e); 
     } 
   });
 };
 
-// Standard CRUD tables
-createCrudRoutes('customers', customers);
-createCrudRoutes('contracts', contracts);
+// ---- Domain tables: always behind auth + permission ----
+createCrudRoutes('customers', customers, [authenticateUser, requirePermission('customers')]);
+createCrudRoutes('contracts', contracts, [authenticateUser, requirePermission('contracts')]);
 createCrudRoutes('invoices', invoices, [authenticateUser, requirePermission('finance')]);
 createCrudRoutes('payments', payments, [authenticateUser, requirePermission('finance')]);
-createCrudRoutes('messageLogs', messageLogs);
+createCrudRoutes('messageLogs', messageLogs, [authenticateUser, requirePermission('correspondence')]);
 createCrudRoutes('auditLogs', auditLogs, [authenticateUser, requireRole('admin')]);
-createCrudRoutes('properties', properties);
-createCrudRoutes('areas', areas);
-createCrudRoutes('propertyImages', propertyImages);
-createCrudRoutes('propertyMedia', propertyMedia);
-createCrudRoutes('propertyRequests', propertyRequests);
+createCrudRoutes('properties', properties, [authenticateUser, requirePermission('properties')]);
+createCrudRoutes('areas', areas, [authenticateUser, requirePermission('properties')]);
+createCrudRoutes('propertyImages', propertyImages, [authenticateUser, requirePermission('properties')]);
+createCrudRoutes('propertyMedia', propertyMedia, [authenticateUser, requirePermission('properties')]);
+createCrudRoutes('propertyRequests', propertyRequests, [authenticateUser, requirePermission('properties')]);
 
-// Sensitive User Management - strictly admin only
-createCrudRoutes('users', users, [authenticateUser, requireRole('admin')]);
+// Users: NEVER expose passwordHash/salt via generic CRUD.
+// Read via getAllUsersSafe only; writes go through dedicated auth routes.
+router.get('/users', authenticateUser, requireRole('admin'), async (_req, res) => {
+  try {
+    const list = await getAllUsersSafe();
+    res.json(list);
+  } catch (e: any) {
+    safeError(res, e);
+  }
+});
 
 // Global Settings - strictly admin only for write operations
-router.get('/settings', async (_req, res) => { 
+router.get('/settings', authenticateUser, async (_req, res) => { 
   try { 
     const result = await db.select().from(settings).where(eq(settings.id, 1)); 
     res.json(result.length > 0 ? result[0].data : null); 
   } catch (e: any) { 
-    res.status(500).json({ error: e.message }); 
+    safeError(res, e); 
   } 
 });
 
@@ -120,7 +157,7 @@ router.post('/settings', authenticateUser, requireRole('admin'), async (req: Aut
     await addAuditLog('create/update', 'settings', 'Updated global settings', req.user?.username); 
     res.json(result[0]?.id); 
   } catch (e: any) { 
-    res.status(500).json({ error: e.message }); 
+    safeError(res, e); 
   } 
 });
 
@@ -130,7 +167,7 @@ router.put('/settings/1', authenticateUser, requireRole('admin'), async (req: Au
     await addAuditLog('update', 'settings', 'Updated global settings', req.user?.username); 
     res.json({ success: true }); 
   } catch (e: any) { 
-    res.status(500).json({ error: e.message }); 
+    safeError(res, e); 
   } 
 });
 
@@ -171,7 +208,7 @@ router.post('/contracts/complete', authenticateUser, requirePermission('contract
     res.json(result); 
   } catch (e: any) { 
     console.error('Transaction failed:', e); 
-    res.status(500).json({ error: e.message }); 
+    safeError(res, e); 
   }
 });
 
@@ -186,7 +223,7 @@ router.delete('/contracts/:id/cascade', authenticateUser, requireRole('admin', '
     await addAuditLog('delete', 'contracts', `Cascade deleted contract ID: ${contractId}`, req.user?.username); 
     res.json({ success: true }); 
   } catch (e: any) { 
-    res.status(500).json({ error: e.message }); 
+    safeError(res, e); 
   } 
 });
 
