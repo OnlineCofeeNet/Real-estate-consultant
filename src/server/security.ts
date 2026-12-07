@@ -15,6 +15,25 @@ export function securityHeaders(_req: Request, res: Response, next: NextFunction
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+
+  // HSTS — only meaningful over HTTPS; browsers ignore on HTTP
+  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+
+  // Baseline CSP (SPA + common CDNs). Tighten further in production if possible.
+  const csp = [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "img-src 'self' data: blob: https:",
+    "font-src 'self' data: https:",
+    "style-src 'self' 'unsafe-inline' https:",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval'", // Vite/dev + some libs still need eval; narrow later
+    "connect-src 'self' https: wss:",
+  ].join('; ');
+  res.setHeader('Content-Security-Policy', csp);
+
   next();
 }
 
