@@ -58,6 +58,7 @@ import {
 } from 'lucide-react';
 import type { Settings as SettingsType, AgentProfile } from '../types';
 import { restoreFromTrash, permanentlyDeleteFromTrash, emptyAllTrash } from '../utils/trashService';
+import { createBackupData, restoreFromBackupData } from '../utils/BackupManager';
 import { getAgencySignature, toPersianDigits, toEnglishDigits, formatTemplateMessage, setActiveCurrency } from '../utils/format';
 import { SYSTEM_FONTS, PREVIEW_TEXTS, applyAppFont } from '../utils/fontManager';
 import { ALL_MENU_ITEMS, DEFAULT_MENU_VISIBILITY, isMenuVisible } from '../utils/menuConfig';
@@ -110,7 +111,8 @@ const defaultSettings: SettingsType = {
   invoiceLayout: 'standard',
   paperSize: 'a4',
   darkMode: false,
-  authEnabled: false,
+  authEnabled: true,
+  allowPasswordlessSelection: false,
   biometricLoginEnabled: false,
   patternLockEnabled: false,
   autoSendInvoices: false,
@@ -3122,23 +3124,7 @@ const Settings = () => {
                       type="button"
                       onClick={async () => {
                         try {
-                          const data: Record<string, unknown> = {};
-                          for (const table of db.tables) {
-                            data[table.name] = await table.toArray();
-                          }
-                          const payload = {
-                            format: 'real-estate-consultant-backup',
-                            version: 3,
-                            createdAt: Date.now(),
-                            metadata: {
-                              contractsCount,
-                              customersCount,
-                              propertiesCount,
-                              chequesCount,
-                              expensesCount
-                            },
-                            data
-                          };
+                          const payload = await createBackupData();
                           const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
                           const url = URL.createObjectURL(blob);
                           const a = document.createElement('a');
@@ -3172,23 +3158,18 @@ const Settings = () => {
                       onChange={async (e) => {
                         const file = e.target.files?.[0];
                         if (!file) return;
-                        if (!window.confirm('آیا مطمئن هستید که می‌خواهید اطلاعات را از این فایل بازیابی کنید؟ داده‌های فعلی جایگزین خواهند شد.')) {
+                        if (!window.confirm('آیا مطمئن هستید که می‌خواهید اطلاعات را به‌صورت تراکنشی از این فایل بازیابی کنید؟')) {
                           if (backupFileRef.current) backupFileRef.current.value = '';
                           return;
                         }
                         try {
                           const payload: any = JSON.parse(await file.text());
                           if (!payload?.data) throw new Error('فرمت فایل پشتیبان نامعتبر است');
-                          for (const table of db.tables) {
-                            const rows = payload.data[table.name];
-                            if (!Array.isArray(rows)) continue;
-                            await table.clear();
-                            if (rows.length > 0) await table.bulkAdd(rows);
-                          }
+                          await restoreFromBackupData(payload);
                           toast.success('اطلاعات با موفقیت بازیابی شد');
                           window.setTimeout(() => window.location.reload(), 1000);
                         } catch (err: any) {
-                          toast.error('خطا در بازیابی اطلاعات: ' + err.message);
+                          toast.error('خطا در بازیابی اطلاعات: ' + (err.response?.data?.error || err.message));
                         } finally {
                           if (backupFileRef.current) backupFileRef.current.value = '';
                         }
@@ -3215,29 +3196,14 @@ const Settings = () => {
                       onClick={async () => {
                         setServerBackupBusy(true);
                         try {
-                          const data: Record<string, unknown> = {};
-                          for (const table of db.tables) {
-                            data[table.name] = await table.toArray();
-                          }
-                          const payload = {
-                            format: 'real-estate-server-backup',
-                            version: 3,
-                            createdAt: Date.now(),
-                            metadata: {
-                              contractsCount,
-                              customersCount,
-                              propertiesCount
-                            },
-                            data
-                          };
-                          const res = await axios.post('/api/backup', payload);
+                          const res = await axios.post('/api/backup', { reason: 'manual' });
                           if (res.data?.success) {
-                            toast.success('نسخه پشتیبان با موفقیت روی سرور ذخیره شد');
+                            toast.success('نسخه پشتیبان رمزگذاری‌شده با موفقیت روی سرور ذخیره شد');
                           } else {
                             throw new Error(res.data?.error || 'خطای سرور');
                           }
                         } catch (err: any) {
-                          toast.error('پشتیبان‌گیری روی سرور ناموفق بود: ' + err.message);
+                          toast.error('پشتیبان‌گیری روی سرور ناموفق بود: ' + (err.response?.data?.error || err.message));
                         } finally {
                           setServerBackupBusy(false);
                         }
@@ -3251,22 +3217,15 @@ const Settings = () => {
                       type="button"
                       disabled={serverBackupBusy}
                       onClick={async () => {
-                        if (!window.confirm('آیا از بازیابی اطلاعات از سرور اطمینان دارید؟ داده‌های فعلی با نسخه سرور جایگزین می‌شوند.')) return;
+                        if (!window.confirm('آیا از بازیابی تراکنشی اطلاعات از آخرین بکاپ سرور اطمینان دارید؟')) return;
                         setServerBackupBusy(true);
                         try {
-                          const res = await axios.get('/api/backup');
-                          const payload = res.data;
-                          if (!payload?.data) throw new Error('هیچ نسخه پشتیبانی روی سرور یافت نشد');
-                          for (const table of db.tables) {
-                            const rows = payload.data[table.name];
-                            if (!Array.isArray(rows)) continue;
-                            await table.clear();
-                            if (rows.length > 0) await table.bulkAdd(rows);
-                          }
+                          const res = await axios.post('/api/backup/restore', { useLatestServerBackup: true });
+                          if (!res.data?.success) throw new Error(res.data?.error || 'هیچ نسخه پشتیبانی روی سرور یافت نشد');
                           toast.success('اطلاعات با موفقیت از سرور بازیابی شد');
                           window.setTimeout(() => window.location.reload(), 1000);
                         } catch (err: any) {
-                          toast.error('خطا در بازیابی از سرور: ' + err.message);
+                          toast.error('خطا در بازیابی از سرور: ' + (err.response?.data?.error || err.message));
                         } finally {
                           setServerBackupBusy(false);
                         }
@@ -3460,13 +3419,13 @@ const Settings = () => {
                 <div className="flex items-center gap-2">
                   <h3 className="font-bold text-slate-800 text-base">امنیت، رمز عبور و روش‌های ورود به سامانه</h3>
                   <span className={`text-[11px] px-2 py-0.5 rounded-full font-bold ${
-                    formData.authEnabled ? 'bg-amber-100 text-amber-800 border border-amber-200' : 'bg-slate-100 text-slate-700 border border-slate-200'
+                    formData.authEnabled !== false ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : 'bg-amber-100 text-amber-800 border border-amber-200'
                   }`}>
-                    {formData.authEnabled ? 'الزام احراز هویت فعال است' : 'ورود آزاد و مستقیم (پیش‌فرض)'}
+                    {formData.authEnabled !== false ? 'الزام احراز هویت فعال است (پیش‌فرض امن)' : 'ورود انتخابی بدون رمز فعال شده'}
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  تنظیم الزام نام کاربری و رمز عبور (پیش‌فرض غیرفعال)، ورود با اثر انگشت (بیومتریک) و قفل تصویری الگو (Pattern Lock)
+                  تنظیم الزام نام کاربری و رمز عبور (پیش‌فرض امن فعال)، ورود با اثر انگشت (بیومتریک) و قفل تصویری الگو (Pattern Lock)
                 </p>
               </div>
             </div>
@@ -3484,32 +3443,36 @@ const Settings = () => {
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-bold text-slate-800 text-sm">ورود با نام کاربری و رمز عبور</span>
                     <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-md border border-emerald-200">
-                      پیش‌فرض: غیرفعال
+                      پیش‌فرض: فعال
                     </span>
                     <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
-                      formData.authEnabled
-                        ? 'bg-amber-100 text-amber-800 border-amber-200'
-                        : 'bg-slate-200 text-slate-700 border-slate-300'
+                      formData.authEnabled !== false
+                        ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                        : 'bg-amber-100 text-amber-800 border-amber-200'
                     }`}>
-                      {formData.authEnabled ? 'وضعیت فعلی: فعال' : 'وضعیت فعلی: غیرفعال'}
+                      {formData.authEnabled !== false ? 'وضعیت فعلی: فعال' : 'وضعیت فعلی: غیرفعال'}
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 leading-relaxed max-w-xl">
-                    در حالت پیش‌فرض (غیرفعال)، هنگام ورود به نرم‌افزار نیازی به نام کاربری و رمز عبور نیست و ورود تنها با انتخاب کاربر (development، management/admin یا user) انجام می‌شود. در صورت فعال‌سازی، ورود با نام کاربری و رمز عبور (یا اثر انگشت و الگو) الزامی خواهد شد.
+                    در حالت پیش‌فرض امن (فعال)، ورود با نام کاربری و رمز عبور (یا اثر انگشت و الگوی ثبت‌شده) الزامی است و پس از ۵ تلاش ناموفق حساب موقتاً قفل می‌شود.
                   </p>
                 </div>
 
                 <div className="flex items-center gap-3 shrink-0">
                   <span className="text-xs font-bold text-slate-600">
-                    {formData.authEnabled ? 'فعال' : 'غیرفعال'}
+                    {formData.authEnabled !== false ? 'فعال' : 'غیرفعال'}
                   </span>
                   <label className="relative inline-flex items-center cursor-pointer shrink-0">
                     <input
                       type="checkbox"
-                      checked={Boolean(formData.authEnabled)}
+                      checked={formData.authEnabled !== false}
                       onChange={async (e) => {
                         const enabled = e.target.checked;
-                        const updated = stripClientAiSecrets({ ...formData, authEnabled: enabled });
+                        const updated = stripClientAiSecrets({
+                          ...formData,
+                          authEnabled: enabled,
+                          allowPasswordlessSelection: !enabled,
+                        });
                         setFormData(updated);
                         try {
                           await db.settings.put(updated, 1);
@@ -3518,7 +3481,7 @@ const Settings = () => {
                           toast.success(
                             enabled
                               ? 'ورود با نام کاربری و رمز عبور فعال شد'
-                              : 'ورود با نام کاربری و رمز عبور غیرفعال شد (ورود بدون رمز)'
+                              : 'ورود انتخابی بدون رمز با تایید مدیر فعال شد'
                           );
                         } catch {
                           toast.success('تغییر وضعیت اعمال شد؛ لطفاً دکمه ذخیره تنظیمات را بزنید');

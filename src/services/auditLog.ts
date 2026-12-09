@@ -15,14 +15,8 @@ export interface WriteAuditLogInput {
  * Keep business actions independent from the UI so future API/cloud sync
  * can consume the same audit events.
  */
-export async function writeAuditLog(input: WriteAuditLogInput): Promise<void> {
-  const entry: AuditLog = {
-    ...input,
-    entityId: input.entityId == null ? undefined : String(input.entityId),
-    createdAt: Date.now(),
-  };
-
-  await db.auditLogs.add(entry);
+export async function writeAuditLog(_input: WriteAuditLogInput): Promise<void> {
+  // Authoritative audit events are recorded server-side on API mutations.
 }
 
 export async function clearAuditLogs(): Promise<void> {

@@ -49,7 +49,7 @@ import {
   LayoutDashboard
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import * as XLSX from 'xlsx';
+import { exportObjectsToXlsx } from '../utils/excel';
 import moment from 'moment-jalaali';
 import toast from 'react-hot-toast';
 import axios from 'axios';
@@ -242,23 +242,24 @@ export const Dashboard = () => {
 
   // خروجی آماری اکسل
   const exportStats = () => runWithLock('export-stats', async () => {
-    const ws = XLSX.utils.json_to_sheet([
-      { 
-        'کل املاک ثبت شده': totalProperties,
-        'املاک فروشی': saleProperties.length,
-        'املاک رهن کامل': mortgageProperties.length,
-        'املاک اجاره‌ای': rentProperties.length,
-        'کل مشتریان': totalCustomers,
-        'متقاضیان خرید': buyerCustomers.length,
-        'مستاجران': tenantCustomers.length,
-        'موجران': landlordCustomers.length,
-        'تعداد قراردادها': totalContracts,
-        'مجموع کمیسیون (تومان)': totalRevenue
-      }
-    ]);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "آمار داشبورد");
-    XLSX.writeFile(wb, "آمار_جامع_داشبورد.xlsx");
+    await exportObjectsToXlsx(
+      [
+        {
+          'کل املاک ثبت شده': totalProperties,
+          'املاک فروشی': saleProperties.length,
+          'املاک رهن کامل': mortgageProperties.length,
+          'املاک اجاره‌ای': rentProperties.length,
+          'کل مشتریان': totalCustomers,
+          'متقاضیان خرید': buyerCustomers.length,
+          'مستاجران': tenantCustomers.length,
+          'موجران': landlordCustomers.length,
+          'تعداد قراردادها': totalContracts,
+          'مجموع کمیسیون (تومان)': totalRevenue
+        }
+      ],
+      'آمار داشبورد',
+      'آمار_جامع_داشبورد.xlsx'
+    );
     toast.success('خروجی اکسل آمار با موفقیت تولید شد');
   });
 
@@ -284,10 +285,7 @@ export const Dashboard = () => {
       'وضعیت سند': g.status === 'with_agency' ? 'نزد املاک' : g.status === 'delivered_to_landlord' ? 'تحویل به موجر' : g.status === 'returned_to_tenant' ? 'عودت به مستأجر' : g.status === 'executed' ? 'وصول شده' : 'ابطال / اختلاف',
       'توضیحات': g.description || '-',
     }));
-    const ws = XLSX.utils.json_to_sheet(data);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "اسناد_ضمانت");
-    XLSX.writeFile(wb, "گزارش_اسناد_ضمانت_اجاره_و_تخلیه.xlsx");
+    await exportObjectsToXlsx(data, 'اسناد_ضمانت', 'گزارش_اسناد_ضمانت_اجاره_و_تخلیه.xlsx');
     toast.success('فایل اکسل اسناد ضمانت با موفقیت ایجاد شد');
   });
 

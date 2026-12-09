@@ -26,7 +26,7 @@ import {
   RefreshCw,
   Sparkles
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import { exportWorkbookSheetsToXlsx, type WorkbookSheetInput } from '../utils/excel';
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import moment from 'moment-jalaali';
@@ -346,9 +346,9 @@ export const FinancialDashboardWidget: React.FC = () => {
   }, [filteredExpenses]);
 
   // EXPORT 1: Export to Excel (.xlsx)
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     try {
-      const wb = XLSX.utils.book_new();
+      const sheets: WorkbookSheetInput[] = [];
 
       // Sheet 1: Financial Summary KPIs
       const summaryRows = [
@@ -365,8 +365,7 @@ export const FinancialDashboardWidget: React.FC = () => {
         ['تعداد معاملات', filteredContracts.length],
         ['میانگین کمیسیون هر معامله', avgCommission],
       ];
-      const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
-      XLSX.utils.book_append_sheet(wb, wsSummary, 'خلاصه مالی');
+      sheets.push({ name: 'خلاصه مالی', aoa: summaryRows });
 
       // Sheet 2: Contracts & Invoicing Ledger
       const contractRows = filteredContracts.map((c, idx) => ({
@@ -381,8 +380,7 @@ export const FinancialDashboardWidget: React.FC = () => {
         'روش پرداخت': c.paymentMethod || 'کارتخوان',
         'وضعیت': c.status || 'فعال'
       }));
-      const wsContracts = XLSX.utils.json_to_sheet(contractRows);
-      XLSX.utils.book_append_sheet(wb, wsContracts, 'فهرست قراردادها');
+      sheets.push({ name: 'فهرست قراردادها', objects: contractRows });
 
       // Sheet 3: Expenses Ledger
       if (filteredExpenses.length > 0) {
@@ -394,11 +392,10 @@ export const FinancialDashboardWidget: React.FC = () => {
           'مبلغ (تومان)': Number(e.amount) || 0,
           'توضیحات': e.description || '-'
         }));
-        const wsExpenses = XLSX.utils.json_to_sheet(expenseRows);
-        XLSX.utils.book_append_sheet(wb, wsExpenses, 'هزینه‌های جاری');
+        sheets.push({ name: 'هزینه‌های جاری', objects: expenseRows });
       }
 
-      XLSX.writeFile(wb, `گزارش_مالی_املاک_${moment().format('jYYYY-jMM-jDD')}.xlsx`);
+      await exportWorkbookSheetsToXlsx(sheets, `گزارش_مالی_املاک_${moment().format('jYYYY-jMM-jDD')}.xlsx`);
       toast.success('فایل اکسل گزارش مالی با موفقیت دانلود شد 📊');
     } catch (e: any) {
       toast.error('خطا در تولید فایل اکسل: ' + (e?.message || 'نامشخص'));

@@ -7,16 +7,56 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 
-// Session/JWT signing secret with in-memory ephemeral fallback when env is not set
+// Session/JWT signing secret with in-memory ephemeral fallback in non-production environments
 const EPHEMERAL_FALLBACK = randomBytes(32);
+const MIN_PRODUCTION_SECRET_LENGTH = 32;
+
+function isProductionEnv(): boolean {
+  return process.env.NODE_ENV === 'production';
+}
+
+export function validateProductionSecrets(): void {
+  if (!isProductionEnv()) return;
+
+  const authSecret = (process.env.AUTH_SECRET || '').trim();
+  const dataKey = (process.env.DATA_ENCRYPTION_KEY || '').trim();
+
+  if (authSecret.length < MIN_PRODUCTION_SECRET_LENGTH) {
+    throw new Error(
+      `SECURITY_MISCONFIGURATION: AUTH_SECRET must be set and at least ${MIN_PRODUCTION_SECRET_LENGTH} characters in production.`
+    );
+  }
+  if (dataKey.length < MIN_PRODUCTION_SECRET_LENGTH) {
+    throw new Error(
+      `SECURITY_MISCONFIGURATION: DATA_ENCRYPTION_KEY must be set and at least ${MIN_PRODUCTION_SECRET_LENGTH} characters in production.`
+    );
+  }
+}
 
 export function getAuthSecret(): string {
   const envSecret = (process.env.AUTH_SECRET || '').trim();
+  if (isProductionEnv()) {
+    if (envSecret.length < MIN_PRODUCTION_SECRET_LENGTH) {
+      throw new Error(
+        `SECURITY_MISCONFIGURATION: AUTH_SECRET must be set and at least ${MIN_PRODUCTION_SECRET_LENGTH} characters in production.`
+      );
+    }
+    return envSecret;
+  }
   return envSecret || EPHEMERAL_FALLBACK.toString('hex');
 }
 
-function getEncryptionKey(): Buffer {
+export function getEncryptionKey(): Buffer {
   const raw = (process.env.DATA_ENCRYPTION_KEY || process.env.AUTH_SECRET || '').trim();
+  if (isProductionEnv()) {
+    const dedicated = (process.env.DATA_ENCRYPTION_KEY || '').trim();
+    if (dedicated.length < MIN_PRODUCTION_SECRET_LENGTH) {
+      throw new Error(
+        `SECURITY_MISCONFIGURATION: DATA_ENCRYPTION_KEY must be set and at least ${MIN_PRODUCTION_SECRET_LENGTH} characters in production.`
+      );
+    }
+    return createHash('sha256').update(dedicated, 'utf8').digest();
+  }
   if (raw) {
     return createHash('sha256').update(raw, 'utf8').digest();
   }

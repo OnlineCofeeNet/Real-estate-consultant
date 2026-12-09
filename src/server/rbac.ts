@@ -55,7 +55,12 @@ export interface ServerUserRecord {
   securityAnswer2Hash?: string | null;
   createdAt: number | null;
   lastLoginAt?: number | null;
+  failedLoginAttempts: number;
+  lockedUntil?: number | null;
 }
+
+export const MAX_FAILED_LOGIN_ATTEMPTS = 5;
+export const ACCOUNT_LOCK_DURATION_MS = 15 * 60 * 1000;
 
 export interface TokenPayload {
   userId: number;
@@ -151,6 +156,8 @@ function mapUserRow(row: typeof users.$inferSelect): ServerUserRecord {
     securityAnswer2Hash: row.securityAnswer2Hash,
     createdAt: row.createdAt,
     lastLoginAt: row.lastLoginAt,
+    failedLoginAttempts: row.failedLoginAttempts ?? 0,
+    lockedUntil: row.lockedUntil ?? null,
   };
 }
 
@@ -159,9 +166,18 @@ let coreSeedComplete = false;
 
 export async function ensureCoreUsersInDb(): Promise<void> {
   if (coreSeedComplete) return;
+  if (process.env.DISABLE_CORE_SEED === 'true') {
+    coreSeedComplete = true;
+    return;
+  }
   if (coreSeedPromise) return coreSeedPromise;
 
   coreSeedPromise = (async () => {
+    const existingAny = await db.select({ id: users.id }).from(users).limit(1);
+    if (existingAny.length > 0 && process.env.SEED_CORE_USERS !== 'true') {
+      coreSeedComplete = true;
+      return;
+    }
     const now = Date.now();
     const coreSeeds: Array<{
       username: string;
@@ -217,10 +233,10 @@ export async function ensureCoreUsersInDb(): Promise<void> {
           emailHash: createBlindIndex(seed.email),
           phone: encryptSensitive(seed.phone),
           phoneHash: createBlindIndex(seed.phone),
-          securityQuestion1: encryptSensitive('شهر تولد شما چیست؟'),
-          securityAnswer1Hash: hashPassword('تهران', salt),
-          securityQuestion2: encryptSensitive('نام اولین مشاور املاک شما چیست؟'),
-          securityAnswer2Hash: hashPassword('فراز', salt),
+          securityQuestion1: null,
+          securityAnswer1Hash: null,
+          securityQuestion2: null,
+          securityAnswer2Hash: null,
           createdAt: now,
         })
         .onConflictDoNothing({ target: users.username });

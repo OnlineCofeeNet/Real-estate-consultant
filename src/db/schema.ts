@@ -9,6 +9,7 @@ import {
   jsonb,
   real,
   date,
+  index,
 } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
@@ -31,6 +32,8 @@ export const users = pgTable('users', {
   emailHash: text('email_hash'),
   createdAt: bigint('created_at', { mode: 'number' }),
   lastLoginAt: bigint('last_login_at', { mode: 'number' }),
+  failedLoginAttempts: integer('failed_login_attempts').notNull().default(0),
+  lockedUntil: bigint('locked_until', { mode: 'number' }),
 });
 
 export const customers = pgTable('customers', {
@@ -62,7 +65,10 @@ export const customers = pgTable('customers', {
   updatedAt: bigint('updated_at', { mode: 'number' }),
   syncStatus: text('sync_status'),
   createdAt: bigint('created_at', { mode: 'number' }),
-});
+}, (table) => [
+  index('customers_phone_idx').on(table.phone),
+  index('customers_national_id_idx').on(table.nationalId),
+]);
 
 export const contracts = pgTable('contracts', {
   id: serial('id').primaryKey(),
@@ -116,7 +122,9 @@ export const contracts = pgTable('contracts', {
   updatedAt: bigint('updated_at', { mode: 'number' }),
   syncStatus: text('sync_status'),
   createdAt: bigint('created_at', { mode: 'number' }),
-});
+}, (table) => [
+  index('contracts_created_at_idx').on(table.createdAt),
+]);
 
 export const invoices = pgTable('invoices', {
   id: serial('id').primaryKey(),
@@ -188,7 +196,9 @@ export const auditLogs = pgTable('audit_logs', {
   before: jsonb('before'),
   after: jsonb('after'),
   createdAt: bigint('created_at', { mode: 'number' }),
-});
+}, (table) => [
+  index('audit_logs_created_at_idx').on(table.createdAt),
+]);
 
 export const areas = pgTable('areas', {
   id: serial('id').primaryKey(),
@@ -249,7 +259,9 @@ export const properties = pgTable('properties', {
   listedAt: bigint('listed_at', { mode: 'number' }),
   createdAt: bigint('created_at', { mode: 'number' }),
   updatedAt: bigint('updated_at', { mode: 'number' }),
-});
+}, (table) => [
+  index('properties_status_idx').on(table.status),
+]);
 
 export const propertyImages = pgTable('property_images', {
   id: serial('id').primaryKey(),
@@ -378,7 +390,9 @@ export const cheques = pgTable('cheques', {
   description: text('description'),
   createdAt: bigint('created_at', { mode: 'number' }),
   updatedAt: bigint('updated_at', { mode: 'number' }),
-});
+}, (table) => [
+  index('cheques_due_date_idx').on(table.dueDate),
+]);
 
 export const guarantees = pgTable('guarantees', {
   id: serial('id').primaryKey(),
@@ -479,6 +493,18 @@ export const tickets = pgTable('tickets', {
   sentVia: text('sent_via'),
   createdAt: bigint('created_at', { mode: 'number' }),
   resolvedAt: bigint('resolved_at', { mode: 'number' }),
+});
+
+export const paymentQuotes = pgTable('payment_quotes', {
+  id: serial('id').primaryKey(),
+  quoteId: text('quote_id').notNull().unique(),
+  dealType: text('deal_type').notNull(),
+  payload: jsonb('payload').notNull(),
+  signature: text('signature').notNull(),
+  consumed: boolean('consumed').notNull().default(false),
+  consumedAt: bigint('consumed_at', { mode: 'number' }),
+  createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  expiresAt: bigint('expires_at', { mode: 'number' }).notNull(),
 });
 
 export const propertiesRelations = relations(properties, ({ one, many }) => ({

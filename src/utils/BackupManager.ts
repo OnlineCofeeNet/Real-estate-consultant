@@ -3,15 +3,17 @@ import { db, invalidateDbTables } from '../db/db';
 import { hasActiveSession } from '../services/auth';
 
 let timer: ReturnType<typeof setInterval> | null = null;
+let lastAutoBackupAt = 0;
+const AUTO_BACKUP_COOLDOWN_MS = 5 * 60 * 1000;
 
 export const createBackupData = async () => {
   try {
-    const res = await axios.get('/api/backup/snapshot');
+    const res = await axios.get('/api/backup/download');
     if (res.data?.data) {
       return res.data;
     }
   } catch {
-    // Fallback to client table serialization when snapshot endpoint isn't used (e.g. non-admin read)
+    // Fallback to serialized table reads when download endpoint isn't available
   }
 
   const data: Record<string, unknown> = {};
@@ -25,22 +27,23 @@ export const restoreFromBackupData = async (payload: any) => {
   if (!payload?.data || typeof payload.data !== 'object') {
     throw new Error('نسخه پشتیبان نامعتبر است');
   }
-  for (const table of db.tables) {
-    const rows = payload.data[table.name];
-    if (!Array.isArray(rows)) continue;
-    await table.clear();
-    if (rows.length > 0) {
-      await table.bulkAdd(rows);
-    }
+  const res = await axios.post('/api/backup/restore', { backup: payload });
+  if (!res.data?.success) {
+    throw new Error(res.data?.error || 'خطا در بازیابی تراکنشی نسخه پشتیبان');
   }
   invalidateDbTables();
+  return res.data;
 };
 
-export const doAutoBackup = async () => {
+export const doAutoBackup = async (force = false) => {
   if (!hasActiveSession()) return;
+  const now = Date.now();
+  if (!force && now - lastAutoBackupAt < AUTO_BACKUP_COOLDOWN_MS) {
+    return;
+  }
+  lastAutoBackupAt = now;
   try {
-    const snapshot = await createBackupData();
-    await axios.post('/api/backup', snapshot).catch(() => {});
+    await axios.post('/api/backup', { reason: 'auto' }).catch(() => {});
   } catch (e) {
     console.warn('Server auto-backup skipped:', e);
   }
@@ -59,8 +62,8 @@ export const startAutoBackupScheduler = () => {
       const settings: any = await db.settings.get(1);
       const cfg = settings?.backupSettings || {};
       if (cfg.enabled === false) return;
-      const minutes = Math.max(1, Math.min(1440, Number(cfg.intervalMinutes) || 30));
-      await doAutoBackup();
+      const minutes = Math.max(5, Math.min(1440, Number(cfg.intervalMinutes) || 30));
+      await doAutoBackup(true);
       if (timer) {
         clearInterval(timer);
         timer = setInterval(tick, minutes * 60000);
@@ -69,7 +72,7 @@ export const startAutoBackupScheduler = () => {
       console.warn('Auto-backup scheduler notice:', e);
     }
   };
-  void tick();
+  timer = setInterval(tick, 30 * 60000);
 };
 
 export const stopAutoBackupScheduler = () => {

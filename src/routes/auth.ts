@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from 'express';
-import { randomBytes, randomInt } from 'node:crypto';
+import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import axios from 'axios';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -25,12 +25,21 @@ import {
   verifyCsrfToken,
   ROLE_PERMISSIONS,
   ROLE_LABELS_FA,
+  MAX_FAILED_LOGIN_ATTEMPTS,
+  ACCOUNT_LOCK_DURATION_MS,
+  type ServerUserRecord,
   type UserRole,
   type PermissionKey,
   type AuthenticatedRequest,
 } from '../server/rbac.ts';
 import { encryptSensitive, createBlindIndex } from '../server/crypto.ts';
-import { getServerSettings, getPublicAuthSettings } from '../server/settingsStore.ts';
+import {
+  getServerSettings,
+  getPublicAuthSettings,
+  verifyPatternCode,
+  saveServerSettings,
+} from '../server/settingsStore.ts';
+import { addServerAuditLog } from '../server/audit.ts';
 
 const router = Router();
 const USERNAME_RE = /^[a-z0-9._-]{3,40}$/;
@@ -52,6 +61,65 @@ function validUsername(value: unknown): value is string {
 function safeError(error: unknown) {
   console.error('[Auth Error]:', error);
   return { success: false, error: 'خطای داخلی در سیستم احراز هویت رخ داد.' };
+}
+
+function constantTimeEquals(aStr: string, bStr: string): boolean {
+  const a = Buffer.from(aStr, 'utf8');
+  const b = Buffer.from(bStr, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function checkLockoutResponse(user: ServerUserRecord, res: Response): boolean {
+  const now = Date.now();
+  if (user.lockedUntil && user.lockedUntil > now) {
+    const remainingMinutes = Math.max(1, Math.ceil((user.lockedUntil - now) / 60000));
+    res.status(423).json({
+      success: false,
+      code: 'ACCOUNT_LOCKED',
+      error: `به دلیل تلاش‌های ناموفق متوالی، حساب کاربری به مدت ${remainingMinutes} دقیقه قفل شده است.`,
+      lockedUntil: user.lockedUntil,
+    });
+    return true;
+  }
+  return false;
+}
+
+async function recordFailedAttempt(user: ServerUserRecord): Promise<{ locked: boolean; lockedUntil: number | null }> {
+  const now = Date.now();
+  const baseCount = user.lockedUntil && user.lockedUntil <= now ? 0 : Number(user.failedLoginAttempts || 0);
+  const nextCount = baseCount + 1;
+  const shouldLock = nextCount >= MAX_FAILED_LOGIN_ATTEMPTS;
+  const lockedUntil = shouldLock ? now + ACCOUNT_LOCK_DURATION_MS : null;
+
+  await db
+    .update(users)
+    .set({
+      failedLoginAttempts: nextCount,
+      lockedUntil,
+    })
+    .where(eq(users.id, user.id));
+
+  if (shouldLock) {
+    await addServerAuditLog(
+      'account_locked',
+      'auth',
+      `حساب کاربری ${user.username} پس از ${nextCount} تلاش ناموفق قفل شد.`,
+      user.username
+    );
+  }
+  return { locked: shouldLock, lockedUntil };
+}
+
+async function resetFailedAttempts(userId: number): Promise<void> {
+  await db
+    .update(users)
+    .set({
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      lastLoginAt: Date.now(),
+    })
+    .where(eq(users.id, userId));
 }
 
 // 0. Issue/Refresh CSRF token cookie and return value for SPA headers
@@ -135,7 +203,7 @@ router.post('/first-admin', async (req: Request, res: Response) => {
   }
 });
 
-// 3. User Login with Server-Side Verification and HttpOnly Cookie Issuance
+// 3. User Login with Server-Side Verification, Account Lockout, and HttpOnly Cookie Issuance
 router.post('/login', async (req: Request, res: Response) => {
   const username = normalizeUsername(req.body?.username);
   const password = req.body?.password;
@@ -150,6 +218,10 @@ router.post('/login', async (req: Request, res: Response) => {
       return res.status(401).json({ success: false, error: 'نام کاربری یا رمز عبور اشتباه است.' });
     }
 
+    if (checkLockoutResponse(user, res)) {
+      return;
+    }
+
     if (!user.passwordHash || !user.salt) {
       return res.status(401).json({
         success: false,
@@ -160,6 +232,16 @@ router.post('/login', async (req: Request, res: Response) => {
 
     const isValid = verifyPassword(password, user.salt, user.passwordHash);
     if (!isValid) {
+      const { locked, lockedUntil } = await recordFailedAttempt(user);
+      await addServerAuditLog('login_failed', 'auth', `تلاش ناموفق ورود برای ${user.username}`, user.username);
+      if (locked) {
+        return res.status(423).json({
+          success: false,
+          code: 'ACCOUNT_LOCKED',
+          error: 'به دلیل ۵ تلاش ناموفق متوالی، حساب به مدت ۱۵ دقیقه قفل شد.',
+          lockedUntil,
+        });
+      }
       return res.status(401).json({ success: false, error: 'نام کاربری یا رمز عبور اشتباه است.' });
     }
 
@@ -172,7 +254,8 @@ router.post('/login', async (req: Request, res: Response) => {
       });
     }
 
-    await db.update(users).set({ lastLoginAt: Date.now() }).where(eq(users.id, user.id));
+    await resetFailedAttempts(user.id);
+    await addServerAuditLog('login', 'auth', `ورود موفق کاربر: ${user.username}`, user.username);
 
     const token = createToken({ userId: user.id, username: user.username, role });
     const csrfToken = setAuthCookies(res, token);
@@ -201,7 +284,8 @@ router.post('/login', async (req: Request, res: Response) => {
 router.get('/available-users', async (req: Request, res: Response) => {
   try {
     const settings = await getServerSettings();
-    const authEnabled = settings?.authEnabled === true;
+    const publicCfg = getPublicAuthSettings(settings || {});
+    const authEnabled = publicCfg.authEnabled !== false;
 
     const list = await getAllUsersSafe();
     const coreOrder = ['development', 'management', 'user'];
@@ -234,7 +318,7 @@ router.get('/available-users', async (req: Request, res: Response) => {
     return res.json({
       success: true,
       authEnabled,
-      publicSettings: getPublicAuthSettings(settings || {}),
+      publicSettings: publicCfg,
       csrfToken,
       users: selectable,
     });
@@ -268,8 +352,16 @@ router.post('/claim-password', async (req: Request, res: Response) => {
     const passwordHash = hashPassword(password, salt);
     await db
       .update(users)
-      .set({ salt, passwordHash, lastLoginAt: Date.now() })
+      .set({
+        salt,
+        passwordHash,
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+        lastLoginAt: Date.now(),
+      })
       .where(eq(users.id, user.id));
+
+    await addServerAuditLog('claim_password', 'auth', `تنظیم رمز اولیه حساب: ${user.username}`, user.username);
 
     const role = user.role || 'user';
     const token = createToken({ userId: user.id, username: user.username, role });
@@ -295,7 +387,7 @@ router.post('/claim-password', async (req: Request, res: Response) => {
   }
 });
 
-// 3.2. Passwordless User Selection Login (Active when authEnabled is false)
+// 3.2. Passwordless User Selection Login (Disabled by default; requires explicit opt-in)
 router.post('/select-user', async (req: Request, res: Response) => {
   const username = normalizeUsername(req.body?.username);
   if (!username) {
@@ -304,10 +396,15 @@ router.post('/select-user', async (req: Request, res: Response) => {
 
   try {
     const settings = await getServerSettings();
-    if (settings?.authEnabled === true) {
+    const passwordlessAllowed =
+      (settings?.authEnabled === false && settings?.allowPasswordlessSelection === true) ||
+      process.env.ALLOW_PASSWORDLESS_LOGIN === 'true';
+
+    if (!passwordlessAllowed) {
       return res.status(403).json({
         success: false,
-        error: 'ورود با نام کاربری و رمز عبور در تنظیمات فعال شده است. لطفاً با رمز عبور وارد شوید.',
+        code: 'PASSWORDLESS_DISABLED',
+        error: 'ورود بدون رمز عبور غیرفعال است. لطفاً با نام کاربری و رمز عبور وارد شوید.',
       });
     }
 
@@ -325,7 +422,8 @@ router.post('/select-user', async (req: Request, res: Response) => {
       });
     }
 
-    await db.update(users).set({ lastLoginAt: Date.now() }).where(eq(users.id, user.id));
+    await resetFailedAttempts(user.id);
+    await addServerAuditLog('login_select_user', 'auth', `ورود انتخابی کاربر: ${user.username}`, user.username);
 
     const token = createToken({ userId: user.id, username: user.username, role });
     const csrfToken = setAuthCookies(res, token);
@@ -350,7 +448,7 @@ router.post('/select-user', async (req: Request, res: Response) => {
   }
 });
 
-// 3.3. Server-verified Pattern Lock Login (never sends patternLockCode to client)
+// 3.3. Server-verified Pattern Lock Login (hashed scrypt pattern + lockout)
 router.post('/login-pattern', async (req: Request, res: Response) => {
   const patternCode = typeof req.body?.patternCode === 'string' ? req.body.patternCode.trim() : '';
   if (!patternCode) {
@@ -362,16 +460,37 @@ router.post('/login-pattern', async (req: Request, res: Response) => {
     if (!settings?.patternLockEnabled || !settings?.patternLockCode) {
       return res.status(400).json({ success: false, error: 'ورود با الگو در تنظیمات فعال نیست.' });
     }
-    if (String(settings.patternLockCode) !== patternCode) {
-      return res.status(401).json({ success: false, error: 'الگوی رسم‌شده صحیح نمی‌باشد.' });
-    }
 
     const user = await findUserByUsername('management');
     if (!user) {
       return res.status(404).json({ success: false, error: 'حساب مدیریت یافت نشد.' });
     }
+    if (checkLockoutResponse(user, res)) {
+      return;
+    }
 
-    await db.update(users).set({ lastLoginAt: Date.now() }).where(eq(users.id, user.id));
+    const storedPattern = String(settings.patternLockCode);
+    if (!verifyPatternCode(patternCode, storedPattern)) {
+      const { locked, lockedUntil } = await recordFailedAttempt(user);
+      await addServerAuditLog('login_pattern_failed', 'auth', 'الگوی رسم‌شده نامعتبر بود.', user.username);
+      if (locked) {
+        return res.status(423).json({
+          success: false,
+          code: 'ACCOUNT_LOCKED',
+          error: 'به دلیل ۵ تلاش ناموفق، حساب مدیریت به مدت ۱۵ دقیقه قفل شد.',
+          lockedUntil,
+        });
+      }
+      return res.status(401).json({ success: false, error: 'الگوی رسم‌شده صحیح نمی‌باشد.' });
+    }
+
+    // Transparently upgrade legacy unhashed pattern codes
+    if (!storedPattern.startsWith('pattern:v1:')) {
+      await saveServerSettings({ patternLockCode: patternCode }, 'developer').catch(() => {});
+    }
+
+    await resetFailedAttempts(user.id);
+    await addServerAuditLog('login_pattern', 'auth', `ورود با الگوی امنیتی: ${user.username}`, user.username);
     const token = createToken({ userId: user.id, username: user.username, role: user.role });
     const csrfToken = setAuthCookies(res, token);
 
@@ -393,24 +512,50 @@ router.post('/login-pattern', async (req: Request, res: Response) => {
   }
 });
 
-// 3.4. Server-verified Biometric Login
+// 3.4. Server-verified Biometric Login (strictly requires registered credentialId)
 router.post('/login-biometric', async (req: Request, res: Response) => {
   try {
     const settings = await getServerSettings();
     if (!settings?.biometricLoginEnabled) {
       return res.status(400).json({ success: false, error: 'ورود با اثر انگشت در تنظیمات فعال نیست.' });
     }
+
+    const expectedCred =
+      typeof settings.biometricCredentialId === 'string' ? settings.biometricCredentialId.trim() : '';
     const credentialId = typeof req.body?.credentialId === 'string' ? req.body.credentialId.trim() : '';
-    if (settings.biometricCredentialId && credentialId && settings.biometricCredentialId !== credentialId) {
-      return res.status(401).json({ success: false, error: 'اعتبارسنجی بیومتریک نامعتبر است.' });
+
+    if (!expectedCred || !credentialId) {
+      return res.status(401).json({
+        success: false,
+        code: 'BIOMETRIC_NOT_REGISTERED',
+        error: 'شناسه بیومتریک معتبر ارسال یا ثبت نشده است.',
+      });
     }
 
     const user = await findUserByUsername('management');
     if (!user) {
       return res.status(404).json({ success: false, error: 'حساب مدیریت یافت نشد.' });
     }
+    if (checkLockoutResponse(user, res)) {
+      return;
+    }
 
-    await db.update(users).set({ lastLoginAt: Date.now() }).where(eq(users.id, user.id));
+    if (!constantTimeEquals(expectedCred, credentialId)) {
+      const { locked, lockedUntil } = await recordFailedAttempt(user);
+      await addServerAuditLog('login_biometric_failed', 'auth', 'عدم تطابق شناسه بیومتریک.', user.username);
+      if (locked) {
+        return res.status(423).json({
+          success: false,
+          code: 'ACCOUNT_LOCKED',
+          error: 'به دلیل ۵ تلاش ناموفق، حساب مدیریت به مدت ۱۵ دقیقه قفل شد.',
+          lockedUntil,
+        });
+      }
+      return res.status(401).json({ success: false, error: 'اعتبارسنجی بیومتریک نامعتبر است.' });
+    }
+
+    await resetFailedAttempts(user.id);
+    await addServerAuditLog('login_biometric', 'auth', `ورود با اثر انگشت: ${user.username}`, user.username);
     const token = createToken({ userId: user.id, username: user.username, role: user.role });
     const csrfToken = setAuthCookies(res, token);
 
@@ -433,7 +578,10 @@ router.post('/login-biometric', async (req: Request, res: Response) => {
 });
 
 // 3.5 Logout (clears HttpOnly cookie)
-router.post('/logout', (_req: Request, res: Response) => {
+router.post('/logout', (req: AuthenticatedRequest, res: Response) => {
+  if (req.user?.username) {
+    void addServerAuditLog('logout', 'auth', `خروج کاربر: ${req.user.username}`, req.user.username);
+  }
   clearAuthCookies(res);
   return res.json({ success: true });
 });
@@ -809,20 +957,30 @@ router.post('/recover-password', async (req: Request, res: Response) => {
     if (!user?.salt || !user.securityAnswer1Hash || !user.securityAnswer2Hash) {
       return res.status(400).json({ success: false, error: 'اطلاعات بازیابی امنیتی برای این حساب تکمیل نشده است.' });
     }
+    if (checkLockoutResponse(user, res)) {
+      return;
+    }
 
     if (
       !verifyPassword(a1, user.salt, user.securityAnswer1Hash) ||
       !verifyPassword(a2, user.salt, user.securityAnswer2Hash)
     ) {
+      await recordFailedAttempt(user);
       return res.status(400).json({ success: false, error: 'پاسخ سؤالات امنیتی نادرست است.' });
     }
 
     const newSalt = randomBytes(16).toString('base64');
     await db
       .update(users)
-      .set({ salt: newSalt, passwordHash: hashPassword(newPassword, newSalt) })
+      .set({
+        salt: newSalt,
+        passwordHash: hashPassword(newPassword, newSalt),
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+      })
       .where(eq(users.id, user.id));
 
+    await addServerAuditLog('password_reset_questions', 'auth', `بازیابی رمز عبور با سوالات امنیتی: ${user.username}`, user.username);
     return res.json({ success: true, message: 'رمز عبور با موفقیت تغییر یافت.' });
   } catch (error) {
     return res.status(500).json(safeError(error));
@@ -961,13 +1119,27 @@ router.post('/bot-recovery/verify-and-reset', async (req: Request, res: Response
       botRecoveryCodes.delete(recordKey);
       return res.status(400).json({ success: false, error: 'کد تایید منقضی شده است.' });
     }
-    if (record.code !== code) {
-      return res.status(400).json({ success: false, error: 'کد تایید وارد شده نادرست است.' });
-    }
 
     const user = await findUserByUsername(rawUsername);
     if (!user) {
       return res.status(404).json({ success: false, error: 'کاربر یافت نشد.' });
+    }
+    if (checkLockoutResponse(user, res)) {
+      return;
+    }
+
+    if (!constantTimeEquals(record.code, code)) {
+      const { locked, lockedUntil } = await recordFailedAttempt(user);
+      if (locked) {
+        botRecoveryCodes.delete(recordKey);
+        return res.status(423).json({
+          success: false,
+          code: 'ACCOUNT_LOCKED',
+          error: 'به دلیل ۵ تلاش ناموفق، حساب کاربری به مدت ۱۵ دقیقه قفل شد.',
+          lockedUntil,
+        });
+      }
+      return res.status(400).json({ success: false, error: 'کد تایید وارد شده نادرست است.' });
     }
 
     if (newPassword) {
@@ -977,11 +1149,19 @@ router.post('/bot-recovery/verify-and-reset', async (req: Request, res: Response
       const newSalt = randomBytes(16).toString('base64');
       await db
         .update(users)
-        .set({ salt: newSalt, passwordHash: hashPassword(newPassword, newSalt) })
+        .set({
+          salt: newSalt,
+          passwordHash: hashPassword(newPassword, newSalt),
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+        })
         .where(eq(users.id, user.id));
+    } else {
+      await resetFailedAttempts(user.id);
     }
 
     botRecoveryCodes.delete(recordKey);
+    await addServerAuditLog('password_reset_bot', 'auth', `تایید هویت و بازنشانی از طریق بات: ${user.username}`, user.username);
 
     const token = createToken({ userId: user.id, username: user.username, role: user.role });
     const csrfToken = setAuthCookies(res, token);

@@ -1,6 +1,9 @@
 import { Router, type Response } from 'express';
 import { randomBytes, randomInt } from 'node:crypto';
+import { eq, lt } from 'drizzle-orm';
 import { z } from 'zod';
+import { db } from '../db/index.ts';
+import { paymentQuotes } from '../db/schema.ts';
 import {
   authenticateUser,
   requirePermission,
@@ -38,15 +41,20 @@ interface StoredQuote {
   createdAt: number;
   expiresAt: number;
   signature: string;
+  settledParties?: {
+    party1?: boolean;
+    party2?: boolean;
+    both?: boolean;
+  };
 }
 
 const QUOTE_TTL_MS = 2 * 60 * 60 * 1000;
-const quoteStore = new Map<string, StoredQuote>();
 
-function cleanupExpiredQuotes() {
-  const now = Date.now();
-  for (const [id, q] of quoteStore.entries()) {
-    if (now > q.expiresAt) quoteStore.delete(id);
+async function cleanupExpiredQuotes() {
+  try {
+    await db.delete(paymentQuotes).where(lt(paymentQuotes.expiresAt, Date.now()));
+  } catch {
+    // non-fatal cleanup error
   }
 }
 
@@ -97,7 +105,7 @@ const verifyInvoicePaymentSchema = z.object({
 
 /**
  * Server-authoritative commission, discount, tax and share calculation.
- * Never relies on client-calculated totals.
+ * Persists signed quotes durably in PostgreSQL `payment_quotes`.
  */
 router.post('/calculate-invoice', authenticateUser, requirePermission('contracts'), async (req: AuthenticatedRequest, res: Response) => {
   const parsed = calculateInvoiceSchema.safeParse(req.body);
@@ -108,7 +116,7 @@ router.post('/calculate-invoice', authenticateUser, requirePermission('contracts
     });
   }
 
-  cleanupExpiredQuotes();
+  await cleanupExpiredQuotes();
 
   const settings = await getServerSettings();
   const { dealType, price, rent, discountPercent, discountCode, agentCommissionPercent } = parsed.data;
@@ -185,10 +193,27 @@ router.post('/calculate-invoice', authenticateUser, requirePermission('contracts
     agencyNet,
     createdAt,
     expiresAt,
-    signature
+    signature,
+    settledParties: {}
   };
 
-  quoteStore.set(quoteId, quote);
+  try {
+    await db.insert(paymentQuotes).values({
+      quoteId,
+      dealType,
+      payload: quote,
+      signature,
+      consumed: false,
+      createdAt,
+      expiresAt,
+    });
+  } catch (err) {
+    console.error('[finance calculate-invoice DB save error]:', err);
+    return res.status(500).json({
+      success: false,
+      error: 'خطا در ذخیره‌سازی پیش‌فاکتور در پایگاه داده.'
+    });
+  }
 
   return res.json({
     success: true,
@@ -197,10 +222,10 @@ router.post('/calculate-invoice', authenticateUser, requirePermission('contracts
 });
 
 /**
- * Server-authoritative POS / payment confirmation bound to server quoteId.
- * Rejects any mismatched or tampered client amount.
+ * Atomic single-use payment registration bound to PostgreSQL `payment_quotes`.
+ * Uses row locking (`FOR UPDATE`) to block duplicate/replay consumption and does not fabricate PSP approvals.
  */
-router.post('/verify-payment', authenticateUser, requirePermission('contracts'), (req: AuthenticatedRequest, res: Response) => {
+router.post('/verify-payment', authenticateUser, requirePermission('contracts'), async (req: AuthenticatedRequest, res: Response) => {
   const parsed = verifyPaymentSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
@@ -209,52 +234,127 @@ router.post('/verify-payment', authenticateUser, requirePermission('contracts'),
     });
   }
 
-  cleanupExpiredQuotes();
   const { quoteId, party, paymentMethod, clientAmount, terminalId, trackingRef } = parsed.data;
-  const quote = quoteStore.get(quoteId);
 
-  if (!quote) {
-    return res.status(404).json({
+  try {
+    const outcome = await db.transaction(async (tx) => {
+      const rows = await tx
+        .select()
+        .from(paymentQuotes)
+        .where(eq(paymentQuotes.quoteId, quoteId))
+        .for('update');
+
+      const record = rows[0];
+      if (!record || Date.now() > Number(record.expiresAt)) {
+        return {
+          status: 404 as const,
+          body: {
+            success: false,
+            error: 'شناسه محاسبه فاکتور یافت نشد یا منقضی شده است. لطفاً مجدداً محاسبه را انجام دهید.'
+          }
+        };
+      }
+
+      const quote = record.payload as StoredQuote;
+      const signaturePayload = `${quote.quoteId}|${quote.dealType}|${quote.baseCommission}|${quote.discountAmount}|${quote.tax}|${quote.totalPayable}|${quote.expiresAt}`;
+      if (!verifyServerData(signaturePayload, record.signature)) {
+        return {
+          status: 403 as const,
+          body: {
+            success: false,
+            error: 'امضای دیجیتال فاکتور نامعتبر است.'
+          }
+        };
+      }
+
+      const settled = { ...(quote.settledParties || {}) };
+      const alreadyConsumedForParty =
+        record.consumed ||
+        settled.both === true ||
+        (party === 'both' && (settled.party1 || settled.party2)) ||
+        (party === 'party1' && settled.party1 === true) ||
+        (party === 'party2' && settled.party2 === true);
+
+      if (alreadyConsumedForParty) {
+        return {
+          status: 409 as const,
+          body: {
+            success: false,
+            code: 'QUOTE_ALREADY_CONSUMED',
+            error: 'این پیش‌فاکتور قبلاً ثبت و مصرف شده است و امکان استفاده مجدد ندارد.'
+          }
+        };
+      }
+
+      const authoritativeAmount =
+        party === 'party1' ? quote.party1Share : party === 'party2' ? quote.party2Share : quote.totalPayable;
+
+      if (typeof clientAmount === 'number' && clientAmount > 0 && Math.abs(clientAmount - authoritativeAmount) > 1) {
+        return {
+          status: 400 as const,
+          body: {
+            success: false,
+            error: `مبلغ ارسالی (${clientAmount.toLocaleString('fa-IR')}) با مبلغ محاسبه‌شده سرور (${authoritativeAmount.toLocaleString('fa-IR')}) مطابقت ندارد.`
+          }
+        };
+      }
+
+      if (party === 'both') {
+        settled.both = true;
+        settled.party1 = true;
+        settled.party2 = true;
+      } else {
+        settled[party] = true;
+      }
+      const fullyConsumed = Boolean(settled.both || (settled.party1 && settled.party2));
+      const verifiedAt = Date.now();
+
+      await tx
+        .update(paymentQuotes)
+        .set({
+          payload: { ...quote, settledParties: settled },
+          consumed: fullyConsumed,
+          ...(fullyConsumed ? { consumedAt: verifiedAt } : {}),
+        })
+        .where(eq(paymentQuotes.id, record.id));
+
+      const hasExternalTrace = Boolean(trackingRef && trackingRef.trim().length > 0);
+      const receiptNumber = hasExternalTrace
+        ? trackingRef!.trim()
+        : `MANUAL-${randomInt(100000, 999999)}`;
+      const verificationStatus = hasExternalTrace ? 'operator_recorded_trace' : 'manual_unverified';
+      const verificationSignature = signServerData(
+        `${quote.quoteId}|${party}|${authoritativeAmount}|${receiptNumber}|${verificationStatus}|${verifiedAt}`
+      );
+
+      return {
+        status: 200 as const,
+        body: {
+          success: true,
+          data: {
+            quoteId: quote.quoteId,
+            party,
+            paymentMethod,
+            verifiedAmount: authoritativeAmount,
+            receiptNumber,
+            terminalId: terminalId || 'MANUAL-POS',
+            gatewayVerified: false,
+            verificationStatus,
+            verifiedAt,
+            verificationSignature
+          }
+        }
+      };
+    });
+
+    return res.status(outcome.status).json(outcome.body);
+  } catch (err) {
+    console.error('[finance verify-payment error]:', err);
+    return res.status(500).json({
       success: false,
-      error: 'شناسه محاسبه فاکتور یافت نشد یا منقضی شده است. لطفاً مجدداً محاسبه را انجام دهید.'
+      error: 'خطا در ثبت و اعتبارسنجی پرداخت در پایگاه داده.'
     });
   }
-
-  const signaturePayload = `${quote.quoteId}|${quote.dealType}|${quote.baseCommission}|${quote.discountAmount}|${quote.tax}|${quote.totalPayable}|${quote.expiresAt}`;
-  if (!verifyServerData(signaturePayload, quote.signature)) {
-    return res.status(403).json({
-      success: false,
-      error: 'امضای دیجیتال فاکتور نامعتبر است.'
-    });
-  }
-
-  const authoritativeAmount =
-    party === 'party1' ? quote.party1Share : party === 'party2' ? quote.party2Share : quote.totalPayable;
-
-  if (typeof clientAmount === 'number' && clientAmount > 0 && Math.abs(clientAmount - authoritativeAmount) > 1) {
-    return res.status(400).json({
-      success: false,
-      error: `مبلغ ارسالی (${clientAmount.toLocaleString('fa-IR')}) با مبلغ محاسبه‌شده سرور (${authoritativeAmount.toLocaleString('fa-IR')}) مطابقت ندارد.`
-    });
-  }
-
-  const verifiedAt = Date.now();
-  const receiptNumber = trackingRef || `POS-${randomInt(100000, 999999)}`;
-  const verificationSignature = signServerData(`${quote.quoteId}|${party}|${authoritativeAmount}|${receiptNumber}|${verifiedAt}`);
-
-  return res.json({
-    success: true,
-    data: {
-      quoteId: quote.quoteId,
-      party,
-      paymentMethod,
-      verifiedAmount: authoritativeAmount,
-      receiptNumber,
-      terminalId: terminalId || 'POS-SERVER-01',
-      verifiedAt,
-      verificationSignature
-    }
-  });
 });
 
 /**
@@ -289,7 +389,8 @@ router.post('/verify-invoice-payment', authenticateUser, requirePermission('fina
   const verifiedAmount = Math.round(paymentAmount);
   const newTotalPaid = Math.round(previouslyPaid + verifiedAmount);
   const nextStatus = newTotalPaid >= invoiceTotal ? 'paid' : 'partial';
-  const receiptNumber = reference || `INV-${invoiceId}-${randomInt(10000, 99999)}`;
+  const hasExternalRef = Boolean(reference && reference.trim().length > 0);
+  const receiptNumber = hasExternalRef ? reference!.trim() : `MANUAL-INV-${invoiceId}-${randomInt(10000, 99999)}`;
   const paidAt = Date.now();
   const verificationSignature = signServerData(`${invoiceId}|${verifiedAmount}|${newTotalPaid}|${receiptNumber}|${paidAt}`);
 
@@ -303,6 +404,8 @@ router.post('/verify-invoice-payment', authenticateUser, requirePermission('fina
       nextStatus,
       paymentMethod,
       receiptNumber,
+      gatewayVerified: false,
+      verificationStatus: hasExternalRef ? 'operator_recorded_trace' : 'manual_unverified',
       paidAt,
       verificationSignature
     }

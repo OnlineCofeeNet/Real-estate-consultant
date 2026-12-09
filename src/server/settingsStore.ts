@@ -1,6 +1,40 @@
 import { eq } from 'drizzle-orm';
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { db } from '../db/index.ts';
 import { settings as settingsTable } from '../db/schema.ts';
+
+const PATTERN_HASH_PREFIX = 'pattern:v1:';
+
+export function hashPatternCode(code: string): string {
+  const clean = String(code || '').trim();
+  if (!clean) return '';
+  if (clean.startsWith(PATTERN_HASH_PREFIX)) return clean;
+  const salt = randomBytes(16).toString('base64url');
+  const derived = scryptSync(clean, salt, 32).toString('base64url');
+  return `${PATTERN_HASH_PREFIX}${salt}:${derived}`;
+}
+
+export function verifyPatternCode(inputCode: string, storedValue: string): boolean {
+  const candidate = String(inputCode || '').trim();
+  const stored = String(storedValue || '').trim();
+  if (!candidate || !stored) return false;
+
+  if (stored.startsWith(PATTERN_HASH_PREFIX)) {
+    const rest = stored.slice(PATTERN_HASH_PREFIX.length);
+    const parts = rest.split(':');
+    if (parts.length !== 2) return false;
+    const [salt, expectedB64] = parts;
+    const actualBuf = scryptSync(candidate, salt, 32);
+    const expectedBuf = Buffer.from(expectedB64, 'base64url');
+    return actualBuf.length === expectedBuf.length && timingSafeEqual(actualBuf, expectedBuf);
+  }
+
+  // Legacy plaintext compatibility with constant-time compare
+  const a = Buffer.from(candidate, 'utf8');
+  const b = Buffer.from(stored, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
 
 export const DEFAULT_APP_SETTINGS: Record<string, any> = {
   id: 1,
@@ -35,9 +69,11 @@ export const DEFAULT_APP_SETTINGS: Record<string, any> = {
   invoiceLayout: 'standard',
   paperSize: 'a4',
   darkMode: false,
-  authEnabled: false,
+  authEnabled: true,
+  allowPasswordlessSelection: false,
   biometricLoginEnabled: false,
   patternLockEnabled: false,
+  settingVersion: 1,
   autoSendInvoices: false,
   autoSendChequeReminder: false,
   autoSendRentReminder: false,
@@ -128,10 +164,25 @@ export async function saveServerSettings(
   actorRole?: string
 ): Promise<Record<string, any>> {
   const current = await getServerSettings(true);
+
+  if (
+    typeof incoming.expectedSettingVersion === 'number' &&
+    typeof current.settingVersion === 'number' &&
+    incoming.expectedSettingVersion !== current.settingVersion
+  ) {
+    const conflictErr: any = new Error('تنظیمات هم‌زمان توسط کاربر دیگری تغییر کرده است. لطفاً صفحه را بازآوری کنید.');
+    conflictErr.code = 'SETTINGS_VERSION_CONFLICT';
+    throw conflictErr;
+  }
+
+  const sanitizedIncoming = { ...incoming };
+  delete sanitizedIncoming.expectedSettingVersion;
+
   const next: Record<string, any> = {
     ...current,
-    ...incoming,
+    ...sanitizedIncoming,
     id: 1,
+    settingVersion: (Number(current.settingVersion) || 0) + 1,
     updatedAt: Date.now(),
   };
 
@@ -140,19 +191,21 @@ export async function saveServerSettings(
   for (const field of [...AI_SECRET_FIELDS, ...BOT_SECRET_FIELDS, ...AUTH_SECRET_FIELDS]) {
     if (
       field === 'patternLockCode' &&
-      incoming.patternLockEnabled === false &&
-      incoming.patternLockCode === ''
+      sanitizedIncoming.patternLockEnabled === false &&
+      sanitizedIncoming.patternLockCode === ''
     ) {
       next.patternLockCode = '';
       continue;
     }
 
-    const val = incoming[field];
+    const val = sanitizedIncoming[field];
     const isEmptyOrMasked = typeof val !== 'string' || !val.trim() || val.includes('••••');
     if (isEmptyOrMasked && current[field]) {
       next[field] = current[field];
     } else if ((AI_SECRET_FIELDS as readonly string[]).includes(field) && actorRole !== 'developer') {
       next[field] = current[field];
+    } else if (field === 'patternLockCode' && typeof val === 'string' && val.trim()) {
+      next.patternLockCode = hashPatternCode(val.trim());
     }
   }
 
@@ -206,7 +259,10 @@ export function getPublicAuthSettings(raw: Record<string, any>): Record<string, 
     glassIntensity: raw.glassIntensity || 'medium',
     darkMode: Boolean(raw.darkMode),
     font: raw.font || 'vazirmatn',
-    authEnabled: raw.authEnabled === true,
+    authEnabled: raw.authEnabled !== false,
+    allowPasswordlessSelection:
+      raw.authEnabled === false &&
+      (raw.allowPasswordlessSelection === true || process.env.ALLOW_PASSWORDLESS_LOGIN === 'true'),
     biometricLoginEnabled: Boolean(raw.biometricLoginEnabled),
     patternLockEnabled: Boolean(raw.patternLockEnabled),
     patternLockConfigured: Boolean(raw.patternLockCode),

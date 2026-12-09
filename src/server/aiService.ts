@@ -1,4 +1,6 @@
 import axios from 'axios';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import { GoogleGenAI } from '@google/genai';
 import { getCleanEnv } from './env.ts';
 
@@ -28,6 +30,108 @@ export interface AiCompletionResult {
   latencyMs?: number;
 }
 
+const MAX_AI_MESSAGES = 30;
+const MAX_AI_MESSAGE_CHARS = 8000;
+
+function isPrivateOrLocalIp(ip: string): boolean {
+  if (!ip) return true;
+  const cleaned = ip.toLowerCase().trim();
+  if (cleaned === '::1' || cleaned === '::' || cleaned.startsWith('fe80:') || cleaned.startsWith('fc') || cleaned.startsWith('fd')) {
+    return true;
+  }
+  if (cleaned.startsWith('::ffff:')) {
+    return isPrivateOrLocalIp(cleaned.slice(7));
+  }
+  const parts = cleaned.split('.').map((p) => Number(p));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return net.isIP(cleaned) === 6 ? true : false;
+  }
+  const [a, b] = parts;
+  if (a === 10 || a === 127 || a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
+export async function assertSafeExternalAiUrl(rawUrl: string): Promise<string> {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) {
+    throw new Error('آدرس سرویس هوش مصنوعی نمی‌تواند خالی باشد.');
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('آدرس سرور هوش مصنوعی معتبر نیست.');
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('پروتکل آدرس هوش مصنوعی باید https یا http باشد.');
+  }
+  if (process.env.NODE_ENV === 'production' && parsed.protocol !== 'https:') {
+    throw new Error('در محیط عملیاتی فقط آدرس‌های امن HTTPS برای سرویس هوش مصنوعی مجاز هستند.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('آدرس هوش مصنوعی نباید شامل نام کاربری یا رمز عبور باشد.');
+  }
+
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal'
+  ) {
+    throw new Error('دسترسی به آدرس‌های داخلی و شبکه محلی برای سرویس هوش مصنوعی مجاز نیست.');
+  }
+
+  if (net.isIP(host)) {
+    if (isPrivateOrLocalIp(host)) {
+      throw new Error('آدرس IP خصوصی یا لوکال برای سرویس هوش مصنوعی مسدود است.');
+    }
+    return parsed.toString();
+  }
+
+  try {
+    const records = await dns.lookup(host, { all: true });
+    if (!records || records.length === 0) {
+      throw new Error('دامنه سرویس هوش مصنوعی قابل شناسایی نیست.');
+    }
+    for (const rec of records) {
+      if (isPrivateOrLocalIp(rec.address)) {
+        throw new Error('دامنه وارد شده به آدرس شبکه داخلی یا خصوصی اشاره دارد و مسدود شد.');
+      }
+    }
+  } catch (err: any) {
+    if (err?.message?.includes('مسدود') || err?.message?.includes('خصوصی')) {
+      throw err;
+    }
+    // Fail closed when DNS resolution blocks or fails
+    throw new Error('اعتبارسنجی DNS برای آدرس سرور هوش مصنوعی ناموفق بود.');
+  }
+
+  return parsed.toString();
+}
+
+export function sanitizeCallerMessages(messages?: AiChatMessage[]): Array<{ role: 'user' | 'assistant'; content: string }> {
+  if (!Array.isArray(messages)) return [];
+  const filtered: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  for (const m of messages) {
+    if (!m || typeof m.content !== 'string') continue;
+    // Security: strictly reject/strip caller-supplied 'system' role overrides
+    if (m.role !== 'user' && m.role !== 'assistant') continue;
+    const content = m.content.trim().slice(0, MAX_AI_MESSAGE_CHARS);
+    if (!content) continue;
+    filtered.push({ role: m.role, content });
+  }
+  return filtered.slice(-MAX_AI_MESSAGES);
+}
+
 /**
  * Call DeepSeek AI completion endpoint (OpenAI compatible API)
  * Supports both deepseek-chat (V3) and deepseek-reasoner (R1)
@@ -42,8 +146,7 @@ async function callDeepSeek(options: AiCompletionOptions): Promise<AiCompletionR
   }
 
   const model = options.model || settings.deepseekModel || 'deepseek-chat';
-  
-  // Format URL: if user provided custom URL, ensure it has /chat/completions or /v1/chat/completions
+
   let endpoint = (options.apiUrl || settings.deepseekApiUrl || getCleanEnv('DEEPSEEK_BASE_URL') || 'https://api.deepseek.com').trim();
   if (endpoint.endsWith('/')) {
     endpoint = endpoint.slice(0, -1);
@@ -51,25 +154,18 @@ async function callDeepSeek(options: AiCompletionOptions): Promise<AiCompletionR
   if (!endpoint.includes('/chat/completions')) {
     endpoint = `${endpoint}/chat/completions`;
   }
+  endpoint = await assertSafeExternalAiUrl(endpoint);
 
   const formattedMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
+  if (options.systemPrompt && options.systemPrompt.trim()) {
+    formattedMessages.push({ role: 'system', content: options.systemPrompt.trim() });
+  }
 
-  if (options.messages && options.messages.length > 0) {
-    // Has multi-turn history
-    if (options.systemPrompt && !options.messages.some(m => m.role === 'system')) {
-      formattedMessages.push({ role: 'system', content: options.systemPrompt.trim() });
-    }
-    for (const msg of options.messages) {
-      formattedMessages.push({
-        role: msg.role,
-        content: msg.content.trim()
-      });
-    }
-  } else if (options.prompt) {
-    if (options.systemPrompt && options.systemPrompt.trim()) {
-      formattedMessages.push({ role: 'system', content: options.systemPrompt.trim() });
-    }
-    formattedMessages.push({ role: 'user', content: options.prompt.trim() });
+  const callerHistory = sanitizeCallerMessages(options.messages);
+  if (callerHistory.length > 0) {
+    formattedMessages.push(...callerHistory);
+  } else if (options.prompt && options.prompt.trim()) {
+    formattedMessages.push({ role: 'user', content: options.prompt.trim().slice(0, MAX_AI_MESSAGE_CHARS) });
   } else {
     throw new Error('هیچ پیام یا درخواستی برای ارسال به دیپ‌سیک مشخص نشده است.');
   }
@@ -80,7 +176,6 @@ async function callDeepSeek(options: AiCompletionOptions): Promise<AiCompletionR
     stream: false
   };
 
-  // Only set temperature if not using deepseek-reasoner (R1 doesn't support custom temperature in official specs)
   if (model !== 'deepseek-reasoner') {
     requestBody.temperature = typeof options.temperature === 'number' ? options.temperature : 0.7;
   }
@@ -94,7 +189,7 @@ async function callDeepSeek(options: AiCompletionOptions): Promise<AiCompletionR
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${apiKey}`
     },
-    timeout: 70000 // DeepSeek R1 reasoning may take up to 70s
+    timeout: 70000
   });
 
   const choice = response.data?.choices?.[0];
@@ -136,20 +231,25 @@ async function callGemini(options: AiCompletionOptions): Promise<AiCompletionRes
     }
   });
 
-  let fullPrompt = options.prompt || '';
-  if (options.messages && options.messages.length > 0) {
-    fullPrompt = options.messages.map(m => `${m.role === 'user' ? 'کاربر' : m.role === 'system' ? 'دستورالعمل سیستم' : 'دستیار'}: ${m.content}`).join('\n\n');
+  const callerHistory = sanitizeCallerMessages(options.messages);
+  let userContent = (options.prompt || '').trim().slice(0, MAX_AI_MESSAGE_CHARS);
+  if (callerHistory.length > 0) {
+    userContent = callerHistory
+      .map((m) => `${m.role === 'user' ? 'کاربر' : 'دستیار'}: ${m.content}`)
+      .join('\n\n');
   }
 
-  if (options.systemPrompt && !fullPrompt.includes(options.systemPrompt)) {
-    fullPrompt = `${options.systemPrompt}\n\n${fullPrompt}`;
-  }
+  const fullPrompt = options.systemPrompt?.trim()
+    ? `${options.systemPrompt.trim()}\n\n${userContent}`
+    : userContent;
 
+  const genConfig = options.jsonMode ? { responseMimeType: 'application/json' } : undefined;
   let usedModel = options.model || 'gemini-3.8-flash';
   try {
     const res = await ai.models.generateContent({
       model: usedModel,
-      contents: fullPrompt
+      contents: fullPrompt,
+      ...(genConfig ? { config: genConfig } : {}),
     });
     return {
       text: res.text?.trim() || '',
@@ -157,11 +257,12 @@ async function callGemini(options: AiCompletionOptions): Promise<AiCompletionRes
       model: usedModel,
       latencyMs: Date.now() - startTime
     };
-  } catch (err: any) {
+  } catch {
     usedModel = 'gemini-3.1-flash-lite';
     const fallbackRes = await ai.models.generateContent({
       model: 'gemini-3.1-flash-lite',
-      contents: fullPrompt
+      contents: fullPrompt,
+      ...(genConfig ? { config: genConfig } : {}),
     });
     return {
       text: fallbackRes.text?.trim() || '',
@@ -186,19 +287,15 @@ async function callOpenAI(options: AiCompletionOptions): Promise<AiCompletionRes
 
   const model = options.model || settings.openaiModel || 'gpt-4o';
   const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
+  if (options.systemPrompt?.trim()) {
+    messages.push({ role: 'system', content: options.systemPrompt.trim() });
+  }
 
-  if (options.messages && options.messages.length > 0) {
-    if (options.systemPrompt && !options.messages.some(m => m.role === 'system')) {
-      messages.push({ role: 'system', content: options.systemPrompt.trim() });
-    }
-    messages.push(...options.messages);
-  } else {
-    if (options.systemPrompt) {
-      messages.push({ role: 'system', content: options.systemPrompt });
-    }
-    if (options.prompt) {
-      messages.push({ role: 'user', content: options.prompt });
-    }
+  const callerHistory = sanitizeCallerMessages(options.messages);
+  if (callerHistory.length > 0) {
+    messages.push(...callerHistory);
+  } else if (options.prompt?.trim()) {
+    messages.push({ role: 'user', content: options.prompt.trim().slice(0, MAX_AI_MESSAGE_CHARS) });
   }
 
   const response = await axios.post('https://api.openai.com/v1/chat/completions', {
@@ -234,7 +331,8 @@ async function callClaude(options: AiCompletionOptions): Promise<AiCompletionRes
     throw new Error('کلید API کلود (Anthropic Claude) تنظیم نشده است.');
   }
 
-  const userPrompt = options.prompt || options.messages?.filter(m => m.role === 'user').map(m => m.content).join('\n') || '';
+  const callerHistory = sanitizeCallerMessages(options.messages);
+  const userPrompt = (options.prompt || callerHistory.filter((m) => m.role === 'user').map((m) => m.content).join('\n') || '').slice(0, MAX_AI_MESSAGE_CHARS);
 
   const claudeModel = options.model || settings.claudeModel || 'claude-3-5-sonnet-20241022';
 
@@ -262,35 +360,39 @@ async function callClaude(options: AiCompletionOptions): Promise<AiCompletionRes
 }
 
 /**
- * Call Custom AI endpoint
+ * Call Custom AI endpoint (with strict SSRF URL/DNS validation)
  */
 async function callCustom(options: AiCompletionOptions): Promise<AiCompletionResult> {
   const startTime = Date.now();
   const settings = options.settings || {};
-  const endpoint = options.apiUrl || settings.customAiEndpoint;
+  const rawEndpoint = options.apiUrl || settings.customAiEndpoint;
   const token = options.apiKey || settings.customAiToken;
 
-  if (!endpoint || !endpoint.trim()) {
+  if (!rawEndpoint || !rawEndpoint.trim()) {
     throw new Error('آدرس سرور اختصاصی هوش مصنوعی (Custom Endpoint) تنظیم نشده است.');
   }
+
+  const endpoint = await assertSafeExternalAiUrl(rawEndpoint);
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token && token.trim()) {
     headers['Authorization'] = token.trim().startsWith('Bearer ') ? token.trim() : `Bearer ${token.trim()}`;
   }
 
-  const promptText = options.prompt || options.messages?.map(m => m.content).join('\n') || '';
-
+  const callerHistory = sanitizeCallerMessages(options.messages);
+  const promptText = (options.prompt || callerHistory.map((m) => m.content).join('\n') || '').slice(0, MAX_AI_MESSAGE_CHARS);
   const customModel = options.model || settings.customAiModel || 'gpt-4o-mini';
 
-  const response = await axios.post(endpoint.trim(), {
+  const outboundMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+    ...(options.systemPrompt?.trim() ? [{ role: 'system' as const, content: options.systemPrompt.trim() }] : []),
+    ...(callerHistory.length > 0 ? callerHistory : [{ role: 'user' as const, content: promptText }]),
+  ];
+
+  const response = await axios.post(endpoint, {
     model: customModel,
     prompt: promptText,
     system: options.systemPrompt,
-    messages: options.messages || [
-      ...(options.systemPrompt ? [{ role: 'system', content: options.systemPrompt }] : []),
-      { role: 'user', content: promptText }
-    ]
+    messages: outboundMessages,
   }, { headers, timeout: 60000 });
 
   let text = '';

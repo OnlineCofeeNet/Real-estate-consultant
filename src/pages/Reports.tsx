@@ -25,7 +25,7 @@ import {
   Layers,
   ArrowRight
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import { exportObjectsToXlsx } from '../utils/excel';
 import moment from 'moment-jalaali';
 import toast from 'react-hot-toast';
 import { toPersianDigits, toEnglishDigits, formatCurrency } from '../utils/format';
@@ -379,12 +379,8 @@ export default function Reports() {
         'گردش مالی کل (تومان)': totals.totalVolume
       });
 
-      const ws = XLSX.utils.json_to_sheet(rows);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'آمار تفکیکی املاک');
-
       const fileName = `Gozaresh-Moamelat-${selectedYear}-${viewMode}.xlsx`;
-      XLSX.writeFile(wb, fileName);
+      await exportObjectsToXlsx(rows, 'آمار تفکیکی املاک', fileName);
       toast.success('فایل اکسل گزارش آماری با موفقیت ایجاد و دانلود شد');
     } catch (err: any) {
       toast.error('خطا در صدور فایل اکسل: ' + err.message);

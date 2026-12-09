@@ -5,7 +5,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-faraz}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-faraz_dev_pass}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       POSTGRES_DB: ${POSTGRES_DB:-faraz_real_estate}
     ports:
       - "${SQL_PORT:-5432}:5432"
@@ -32,9 +32,9 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3000
-      DATABASE_URL: postgresql://${POSTGRES_USER:-faraz}:${POSTGRES_PASSWORD:-faraz_dev_pass}@db:5432/${POSTGRES_DB:-faraz_real_estate}?sslmode=disable
-      AUTH_SECRET: ${AUTH_SECRET:-dev-local-auth-secret-change-in-production-64chars-minimum}
-      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:-dev-local-encryption-key-change-in-production-64chars}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-faraz}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:-faraz_real_estate}?sslmode=disable
+      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:?DATA_ENCRYPTION_KEY is required}
       ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:3000}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
 

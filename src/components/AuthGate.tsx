@@ -70,7 +70,7 @@ const PublicConfigContext = React.createContext<PublicAuthSettings | null>(null)
 
 export const AuthGate = () => {
   const [ready, setReady] = useState(false);
-  const [serverAuthEnabled, setServerAuthEnabled] = useState(false);
+  const [serverAuthEnabled, setServerAuthEnabled] = useState(true);
   const [publicSettings, setPublicSettings] = useState<PublicAuthSettings | null>(null);
   const [initialUsers, setInitialUsers] = useState<SelectableUser[]>([]);
   const [session, setSession] = useState<StoredSession | null>(() => getSession());
@@ -83,9 +83,9 @@ export const AuthGate = () => {
     Promise.all([
       accountCount(),
       verifyServerSession(),
-      fetchAvailableUsers().catch(() => ({ authEnabled: false, users: [], publicSettings: undefined }))
+      fetchAvailableUsers().catch(() => ({ authEnabled: true, users: [], publicSettings: undefined }))
     ]).then(([_count, verifiedSession, available]) => {
-      setServerAuthEnabled(available?.authEnabled === true);
+      setServerAuthEnabled(available?.authEnabled !== false);
       if (available?.publicSettings) setPublicSettings(available.publicSettings);
       if (available?.users) setInitialUsers(available.users);
       setSession(verifiedSession);
@@ -117,11 +117,14 @@ export const AuthGate = () => {
       ? publicSettings.authEnabled
       : serverAuthEnabled;
 
-  // If no active user session, show Passwordless 3-User Selection (default) or Password Login (if authEnabled === true)
+  const canShowPasswordlessSelection =
+    !isAuthEnabled && (publicSettings as any)?.allowPasswordlessSelection === true;
+
+  // If no active user session, show AuthFlow by default unless passwordless selection is explicitly opted in
   if (!session) {
     return (
       <PublicConfigContext.Provider value={publicSettings}>
-        {isAuthEnabled ? <AuthFlow /> : <UserSelectionGate initialUsers={initialUsers} />}
+        {canShowPasswordlessSelection ? <UserSelectionGate initialUsers={initialUsers} /> : <AuthFlow />}
       </PublicConfigContext.Provider>
     );
   }

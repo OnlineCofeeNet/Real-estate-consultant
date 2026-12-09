@@ -32,7 +32,7 @@ import { moveToTrash } from "../utils/trashService";
 import { RecycleBinModal } from "../components/RecycleBinModal";
 import { NotesModal } from "../components/NotesModal";
 import toast from "react-hot-toast";
-import * as XLSX from "xlsx";
+import { exportObjectsToXlsx, readSpreadsheetToObjects } from "../utils/excel";
 import DatePicker from "react-multi-date-picker";
 import persian from "react-date-object/calendars/persian";
 import persian_fa from "react-date-object/locales/persian_fa";
@@ -493,9 +493,9 @@ const Customers = () => {
     });
   };
 
-  const exportToExcel = () => {
+  const exportToExcel = async () => {
     if (!filteredCustomers || filteredCustomers.length === 0) return;
-    const worksheet = XLSX.utils.json_to_sheet(
+    await exportObjectsToXlsx(
       filteredCustomers.map((c) => ({
         "نام و نام خانوادگی": c.fullName,
         "کد ملی": c.nationalId,
@@ -504,53 +504,44 @@ const Customers = () => {
         "تاریخ تولد": c.birthDate || "",
         "تاریخ ثبت": new Date(c.createdAt).toLocaleDateString("fa-IR"),
       })),
+      "مشتریان",
+      "customers.xlsx"
     );
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "مشتریان");
-    XLSX.writeFile(workbook, "customers.xlsx");
   };
 
-  const importFromExcel = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const importFromExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = async (evt) => {
-      try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: "binary" });
-        const wsname = wb.SheetNames[0];
-        const ws = wb.Sheets[wsname];
-        const data = XLSX.utils.sheet_to_json(ws);
+    try {
+      const data = await readSpreadsheetToObjects(file);
 
-        let imported = 0;
-        for (const row of data as any[]) {
-          const fullName =
-            row["نام و نام خانوادگی"] || row["نام"] || row["fullName"] || "";
-          const phone = toEnglishDigits(
-            row["موبایل"] || row["تلفن"] || row["phone"] || "",
-          );
-          const nationalId = toEnglishDigits(
-            row["کد ملی"] || row["کدملی"] || row["nationalId"] || "",
-          );
+      let imported = 0;
+      for (const row of data as any[]) {
+        const fullName =
+          row["نام و نام خانوادگی"] || row["نام"] || row["fullName"] || "";
+        const phone = toEnglishDigits(
+          row["موبایل"] || row["تلفن"] || row["phone"] || "",
+        );
+        const nationalId = toEnglishDigits(
+          row["کد ملی"] || row["کدملی"] || row["nationalId"] || "",
+        );
 
-          if (fullName && phone) {
-            await db.customers.put({
-              fullName,
-              phone: phone.toString(),
-              nationalId: nationalId.toString(),
-              createdAt: Date.now(),
-              roles: [],
-            });
-            imported++;
-          }
+        if (fullName && phone) {
+          await db.customers.put({
+            fullName,
+            phone: phone.toString(),
+            nationalId: nationalId.toString(),
+            createdAt: Date.now(),
+            roles: [],
+          });
+          imported++;
         }
-        toast.success(`${toPersianDigits(imported)} مشتری با موفقیت وارد شد`);
-      } catch (err) {
-        toast.error("خطا در خواندن فایل اکسل");
       }
-    };
-    reader.readAsBinaryString(file);
+      toast.success(`${toPersianDigits(imported)} مشتری با موفقیت وارد شد`);
+    } catch (err: any) {
+      toast.error(err?.message || "خطا در خواندن فایل اکسل");
+    }
   };
 
   const syncFromBot = async () => {
@@ -850,7 +841,7 @@ const Customers = () => {
               <Upload size={18} /> وارد کردن اکسل
               <input
                 type="file"
-                accept=".xlsx,.xls,.csv"
+                accept=".xlsx,.csv"
                 className="hidden"
                 onChange={importFromExcel}
               />

@@ -1,5 +1,4 @@
 import { Router } from 'express';
-import axios from 'axios';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/index.ts';
@@ -13,6 +12,7 @@ import { rankMatches, buildPublicPropertyMessage, scorePropertyAgainstRequest } 
 import type { Property, PropertyRequest } from '../types.ts';
 import { authenticateUser, requirePermission } from '../server/rbac.ts';
 import { getServerSettings } from '../server/settingsStore.ts';
+import { dispatchMessengerMessage, dispatchSmsNotification } from '../server/messaging.ts';
 
 const router = Router();
 const positiveIntParam = z.coerce.number().int().positive();
@@ -309,11 +309,6 @@ router.post('/share', async (req, res) => {
       channel = 'sms';
     }
 
-    const forwardHeaders: Record<string, string> = {};
-    if (req.headers.cookie) forwardHeaders.cookie = req.headers.cookie;
-    const csrfHeader = req.headers['x-csrf-token'] || req.cookies?.amlak_csrf;
-    if (csrfHeader) forwardHeaders['x-csrf-token'] = String(csrfHeader);
-
     let status: 'sent' | 'failed' = 'failed';
     let errorDetail = '';
 
@@ -322,54 +317,43 @@ router.post('/share', async (req, res) => {
         const smsText = botLink
           ? `${message}\n\nبرای دریافت فایل‌های بیشتر در ربات عضو شوید:\n${botLink}`
           : message;
-
-        await axios.post(
-          'http://127.0.0.1:3000/api/bot/send-sms',
-          {
-            phone: customer.phone,
-            message: smsText,
-            customerName: customer.fullName,
-          },
-          { timeout: 20000, headers: forwardHeaders },
-        );
-        status = 'sent';
+        const smsRes = await dispatchSmsNotification({ phone: customer.phone || '', message: smsText });
+        if (smsRes.success) {
+          status = 'sent';
+        } else {
+          errorDetail = smsRes.error || 'ارسال پیامک ناموفق بود';
+        }
       } else {
-        await axios.post(
-          'http://127.0.0.1:3000/api/send-message',
-          {
-            platform: channel,
-            chatId,
-            text: message,
-            phone: customer.phone,
-            customerName: customer.fullName,
-          },
-          { timeout: 20000, headers: forwardHeaders },
-        );
-        status = 'sent';
+        const sendRes = await dispatchMessengerMessage({
+          platform: channel,
+          chatId: chatId || customer.phone || '',
+          text: message,
+        });
+        if (sendRes.success) {
+          status = 'sent';
+        } else {
+          errorDetail = sendRes.details || sendRes.error || 'ارسال ناموفق';
+        }
       }
     } catch (err: any) {
-      errorDetail = err?.response?.data?.error || 'ارسال ناموفق';
+      errorDetail = err?.message || 'ارسال ناموفق';
+    }
 
-      if (channel !== 'sms' && customer.phone) {
-        try {
-          const smsText = botLink
-            ? `${message}\n\nعضویت در ربات:\n${botLink}`
-            : message;
-          await axios.post(
-            'http://127.0.0.1:3000/api/bot/send-sms',
-            {
-              phone: customer.phone,
-              message: smsText,
-              customerName: customer.fullName,
-            },
-            { timeout: 20000, headers: forwardHeaders },
-          );
+    if (status !== 'sent' && channel !== 'sms' && customer.phone) {
+      try {
+        const smsText = botLink
+          ? `${message}\n\nعضویت در ربات:\n${botLink}`
+          : message;
+        const smsRes = await dispatchSmsNotification({ phone: customer.phone, message: smsText });
+        if (smsRes.success) {
           channel = 'sms';
           status = 'sent';
           errorDetail = '';
-        } catch (e2: any) {
-          errorDetail = e2?.response?.data?.error || errorDetail;
+        } else {
+          errorDetail = smsRes.error || errorDetail;
         }
+      } catch (e2: any) {
+        errorDetail = e2?.message || errorDetail;
       }
     }
 

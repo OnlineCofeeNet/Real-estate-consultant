@@ -2,7 +2,7 @@ import React, { useMemo, useState, useEffect } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import axios from 'axios';
-import * as XLSX from 'xlsx';
+import { exportObjectsToXlsx } from '../utils/excel';
 import { PropertyMediaGallery } from '../components/PropertyMediaGallery';
 import {
   Building2, Save, X, MapPin, Home, Banknote, Ruler,
@@ -249,11 +249,9 @@ export default function Properties() {
       'توضیحات': p.description || '',
     }));
 
-    const ws = XLSX.utils.json_to_sheet(exportData);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "فهرست املاک");
-    XLSX.writeFile(wb, "فهرست_املاک_سامانه.xlsx");
-    toast.success(`${filtered.length} ملک با موفقیت به فایل اکسل خروجی گرفته شد`);
+    void exportObjectsToXlsx(exportData, 'فهرست املاک', 'فهرست_املاک_سامانه.xlsx')
+      .then(() => toast.success(`${filtered.length} ملک با موفقیت به فایل اکسل خروجی گرفته شد`))
+      .catch(() => toast.error('خطا در تولید فایل اکسل'));
   };
 
   useEffect(() => {

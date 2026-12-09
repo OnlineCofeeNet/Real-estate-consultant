@@ -39,6 +39,7 @@ import {
   type AuthenticatedRequest,
 } from '../server/rbac.ts';
 import { encryptSensitive, decryptSensitive, createBlindIndex } from '../server/crypto.ts';
+import { addServerAuditLog } from '../server/audit.ts';
 import {
   getServerSettings,
   saveServerSettings,
@@ -59,19 +60,13 @@ function serverErrorResponse(res: Response, logContext: string, error: unknown, 
   return res.status(status).json({ error: 'خطای داخلی سرور رخ داد.' });
 }
 
-const addAuditLog = async (action: string, entity: string, details: string, user: string = 'System') => {
-  try {
-    await db.insert(auditLogs).values({
-      createdAt: Date.now(),
-      action,
-      entity,
-      description: details,
-      entityId: user,
-    });
-  } catch (e) {
-    console.error('[Audit Log Error]:', e);
+class BulkValidationError extends Error {
+  status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.status = status;
   }
-};
+}
 
 // Common helpers for date normalization & serialization
 const optDateField = z.union([z.string(), z.date(), z.null()]).optional();
@@ -577,7 +572,7 @@ const TABLE_REGISTRY: Record<string, TableConfig> = {
   },
   auditLogs: {
     schema: auditLogs,
-    middlewares: [authenticateUser],
+    middlewares: [authenticateUser, requireRole('admin')],
     createSchema: auditLogSchema,
     updateSchema: auditLogSchema.partial(),
     dateFields: [],
@@ -664,7 +659,7 @@ const TABLE_REGISTRY: Record<string, TableConfig> = {
   },
   deletedItems: {
     schema: deletedItems,
-    middlewares: [authenticateUser],
+    middlewares: [authenticateUser, requireRole('admin')],
     createSchema: deletedItemSchema,
     updateSchema: deletedItemSchema.partial(),
     dateFields: [],
@@ -771,6 +766,10 @@ function registerCrudRoutes(tableName: string, cfg: TableConfig) {
 
   // Create row
   router.post(`/${tableName}`, ...middlewares, async (req: AuthenticatedRequest, res: Response) => {
+    if (tableName === 'auditLogs') {
+      return res.status(403).json({ error: 'ثبت مستقیم گزارش‌های امنیتی توسط کلاینت مجاز نیست.' });
+    }
+
     const parsed = createSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({
@@ -789,30 +788,32 @@ function registerCrudRoutes(tableName: string, cfg: TableConfig) {
     try {
       const result = await db.insert(tableSchema).values(normalized.data).returning();
       const inserted = result[0] as any;
-      if (tableName !== 'auditLogs') {
-        const actor = req.user?.username || 'System';
-        await addAuditLog('create', tableName, `Created record ID: ${inserted?.id}`, actor);
-      }
+      const actor = req.user?.username || 'System';
+      await addServerAuditLog('create', tableName, `Created record ID: ${inserted?.id}`, actor);
       res.json(inserted?.id);
     } catch (e) {
       serverErrorResponse(res, `POST /${tableName}`, e);
     }
   });
 
-  // Bulk create/upsert rows
+  // Bulk create/upsert rows (Atomic Transaction)
   router.post(`/${tableName}/bulk`, ...middlewares, async (req: AuthenticatedRequest, res: Response) => {
+    if (tableName === 'auditLogs') {
+      return res.status(403).json({ error: 'درج گروهی گزارش‌های امنیتی توسط کلاینت مجاز نیست.' });
+    }
+
     const itemsRaw = Array.isArray(req.body?.items) ? req.body.items : Array.isArray(req.body) ? req.body : null;
     if (!itemsRaw) {
       return res.status(400).json({ error: 'آرایه آیتم‌ها برای ثبت گروهی الزامی است.' });
     }
     const mode = req.body?.mode === 'put' ? 'put' : 'add';
-    const insertedIds: number[] = [];
 
     try {
+      const prepared: Array<{ explicitId?: number; data: Record<string, any> }> = [];
       for (const item of itemsRaw) {
         const parsed = createSchema.safeParse(item);
         if (!parsed.success) {
-          return res.status(400).json({ error: 'یکی از رکوردهای ارسالی نامعتبر است.' });
+          throw new BulkValidationError('یکی از رکوردهای ارسالی نامعتبر است.', 400);
         }
         const rawData: Record<string, any> = { ...parsed.data };
         const explicitId = typeof rawData.id === 'number' && rawData.id > 0 ? rawData.id : undefined;
@@ -820,39 +821,51 @@ function registerCrudRoutes(tableName: string, cfg: TableConfig) {
 
         const normalized = normalizeRecordDatesForWrite(rawData, dateFields, requiredDateFields, true);
         if (!normalized.ok) {
-          return res.status(400).json({ error: (normalized as { ok: false; error: string }).error });
+          throw new BulkValidationError((normalized as { ok: false; error: string }).error, 400);
         }
+        prepared.push({ explicitId, data: normalized.data });
+      }
 
-        if (mode === 'put' && explicitId) {
-          const updatePatch = { ...normalized.data };
-          delete updatePatch.id;
-          const updated = await db
-            .update(tableSchema)
-            .set(updatePatch)
-            .where(eq(tableSchema.id, explicitId))
-            .returning();
-          if (updated[0]) {
-            insertedIds.push((updated[0] as any).id);
-            continue;
+      const insertedIds = await db.transaction(async (tx) => {
+        const ids: number[] = [];
+        for (const entry of prepared) {
+          if (mode === 'put' && entry.explicitId) {
+            const updatePatch = { ...entry.data };
+            delete updatePatch.id;
+            const updated = await tx
+              .update(tableSchema)
+              .set(updatePatch)
+              .where(eq(tableSchema.id, entry.explicitId))
+              .returning();
+            if (updated[0]) {
+              ids.push((updated[0] as any).id);
+              continue;
+            }
+            delete entry.data.id;
           }
-          delete normalized.data.id;
+
+          const inserted = await tx.insert(tableSchema).values(entry.data).returning();
+          if (inserted[0]) ids.push((inserted[0] as any).id);
         }
+        return ids;
+      });
 
-        const inserted = await db.insert(tableSchema).values(normalized.data).returning();
-        if (inserted[0]) insertedIds.push((inserted[0] as any).id);
-      }
-
-      if (tableName !== 'auditLogs') {
-        await addAuditLog('bulk', tableName, `Bulk ${mode} (${insertedIds.length} rows)`, req.user?.username || 'System');
-      }
+      await addServerAuditLog('bulk', tableName, `Bulk ${mode} (${insertedIds.length} rows)`, req.user?.username || 'System');
       res.json({ success: true, ids: insertedIds });
-    } catch (e) {
+    } catch (e: any) {
+      if (e instanceof BulkValidationError) {
+        return res.status(e.status).json({ error: e.message });
+      }
       serverErrorResponse(res, `POST /${tableName}/bulk`, e);
     }
   });
 
   // Update row
   router.put(`/${tableName}/:id`, ...middlewares, async (req: AuthenticatedRequest, res: Response) => {
+    if (tableName === 'auditLogs') {
+      return res.status(403).json({ error: 'گزارش‌های امنیتی قابل ویرایش نیستند (Append-Only).' });
+    }
+
     const idParsed = positiveIntParam.safeParse(req.params.id);
     if (!idParsed.success) {
       return res.status(400).json({ error: 'شناسه رکورد نامعتبر است.' });
@@ -875,9 +888,7 @@ function registerCrudRoutes(tableName: string, cfg: TableConfig) {
 
     try {
       await db.update(tableSchema).set(normalized.data).where(eq(tableSchema.id, idParsed.data));
-      if (tableName !== 'auditLogs') {
-        await addAuditLog('update', tableName, `Updated record ID: ${idParsed.data}`, req.user?.username || 'System');
-      }
+      await addServerAuditLog('update', tableName, `Updated record ID: ${idParsed.data}`, req.user?.username || 'System');
       res.json({ success: true });
     } catch (e) {
       serverErrorResponse(res, `PUT /${tableName}/:id`, e);
@@ -886,33 +897,42 @@ function registerCrudRoutes(tableName: string, cfg: TableConfig) {
 
   // Delete single row
   router.delete(`/${tableName}/:id`, ...middlewares, async (req: AuthenticatedRequest, res: Response) => {
+    if (tableName === 'auditLogs') {
+      return res.status(403).json({ error: 'حذف تکی گزارش‌های امنیتی مجاز نیست.' });
+    }
+
     const idParsed = positiveIntParam.safeParse(req.params.id);
     if (!idParsed.success) {
       return res.status(400).json({ error: 'شناسه رکورد نامعتبر است.' });
     }
     try {
       await db.delete(tableSchema).where(eq(tableSchema.id, idParsed.data));
-      if (tableName !== 'auditLogs') {
-        await addAuditLog('delete', tableName, `Deleted record ID: ${idParsed.data}`, req.user?.username || 'System');
-      }
+      await addServerAuditLog('delete', tableName, `Deleted record ID: ${idParsed.data}`, req.user?.username || 'System');
       res.json({ success: true });
     } catch (e) {
       serverErrorResponse(res, `DELETE /${tableName}/:id`, e);
     }
   });
 
-  // Clear entire table (Admin only)
-  router.delete(`/${tableName}`, authenticateUser, requireRole('admin'), async (req: AuthenticatedRequest, res: Response) => {
-    try {
-      await db.delete(tableSchema);
-      if (tableName !== 'auditLogs') {
-        await addAuditLog('clear', tableName, `Cleared table ${tableName}`, req.user?.username || 'System');
+  // Clear entire table (Admin only; auditLogs developer only)
+  router.delete(
+    `/${tableName}`,
+    authenticateUser,
+    requireRole(tableName === 'auditLogs' ? 'developer' : 'admin'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        await db.delete(tableSchema);
+        if (tableName !== 'auditLogs') {
+          await addServerAuditLog('clear', tableName, `Cleared table ${tableName}`, req.user?.username || 'System');
+        } else {
+          await addServerAuditLog('clear', 'auditLogs', 'Cleared auditLogs by developer', req.user?.username || 'developer');
+        }
+        res.json({ success: true });
+      } catch (e) {
+        serverErrorResponse(res, `DELETE /${tableName}`, e);
       }
-      res.json({ success: true });
-    } catch (e) {
-      serverErrorResponse(res, `DELETE /${tableName}`, e);
     }
-  });
+  );
 }
 
 for (const [tableName, cfg] of Object.entries(TABLE_REGISTRY)) {
@@ -1005,6 +1025,13 @@ router.put('/users/:id', authenticateUser, requireRole('admin'), async (req: Aut
       return res.status(403).json({ error: 'تغییر یا اعطای نقش توسعه‌دهنده مجاز نیست.' });
     }
 
+    if (parsed.data.role && parsed.data.role !== 'admin' && target.role === 'admin') {
+      const admins = await db.select({ id: users.id }).from(users).where(eq(users.role, 'admin'));
+      if (admins.length <= 1) {
+        return res.status(400).json({ error: 'حداقل یک مدیر ارشد باید در سامانه باقی بماند.' });
+      }
+    }
+
     const updatePatch: Record<string, any> = {};
     if (parsed.data.displayName !== undefined) updatePatch.displayName = parsed.data.displayName;
     if (parsed.data.description !== undefined) updatePatch.description = parsed.data.description;
@@ -1021,7 +1048,7 @@ router.put('/users/:id', authenticateUser, requireRole('admin'), async (req: Aut
 
     if (Object.keys(updatePatch).length > 0) {
       await db.update(users).set(updatePatch).where(eq(users.id, idParsed.data));
-      await addAuditLog('update', 'users', `Updated user profile/role ID: ${idParsed.data}`, req.user?.username);
+      await addServerAuditLog('update', 'users', `Updated user profile/role ID: ${idParsed.data}`, req.user?.username);
     }
     res.json({ success: true });
   } catch (e) {
@@ -1044,7 +1071,7 @@ router.delete('/users/:id', authenticateUser, requireRole('admin'), async (req: 
       return res.status(400).json({ error: 'نمی‌توانید حساب کاربری فعال خود را حذف کنید.' });
     }
     await db.delete(users).where(eq(users.id, idParsed.data));
-    await addAuditLog('delete', 'users', `Deleted user ID: ${idParsed.data}`, req.user?.username);
+    await addServerAuditLog('delete', 'users', `Deleted user ID: ${idParsed.data}`, req.user?.username);
     res.json({ success: true });
   } catch (e) {
     serverErrorResponse(res, 'DELETE /users/:id', e);
@@ -1079,9 +1106,12 @@ router.post('/settings', authenticateUser, requireRole('admin'), async (req: Aut
   }
   try {
     await saveServerSettings(parsed.data, req.user?.role);
-    await addAuditLog('create/update', 'settings', 'Updated global settings', req.user?.username);
+    await addServerAuditLog('create/update', 'settings', 'Updated global settings', req.user?.username);
     res.json(1);
-  } catch (e) {
+  } catch (e: any) {
+    if (e?.code === 'SETTINGS_VERSION_CONFLICT') {
+      return res.status(409).json({ error: e.message, code: e.code });
+    }
     serverErrorResponse(res, 'POST /settings', e);
   }
 });
@@ -1093,9 +1123,12 @@ router.put('/settings/:id', authenticateUser, requireRole('admin'), async (req: 
   }
   try {
     await saveServerSettings(parsed.data, req.user?.role);
-    await addAuditLog('update', 'settings', 'Updated global settings', req.user?.username);
+    await addServerAuditLog('update', 'settings', 'Updated global settings', req.user?.username);
     res.json({ success: true });
-  } catch (e) {
+  } catch (e: any) {
+    if (e?.code === 'SETTINGS_VERSION_CONFLICT') {
+      return res.status(409).json({ error: e.message, code: e.code });
+    }
     serverErrorResponse(res, 'PUT /settings/:id', e);
   }
 });
@@ -1173,7 +1206,7 @@ router.post('/contracts/complete', authenticateUser, requirePermission('contract
       }
       return resData;
     });
-    await addAuditLog('create', 'contracts', `Completed contract transaction ID: ${result.contractId}`, req.user?.username);
+    await addServerAuditLog('create', 'contracts', `Completed contract transaction ID: ${result.contractId}`, req.user?.username);
     res.json(result);
   } catch (e) {
     serverErrorResponse(res, 'POST /contracts/complete', e);
@@ -1192,7 +1225,7 @@ router.delete('/contracts/:id/cascade', authenticateUser, requireRole('admin', '
       await tx.delete(invoices).where(eq(invoices.contractId, contractId));
       await tx.delete(contracts).where(eq(contracts.id, contractId));
     });
-    await addAuditLog('delete', 'contracts', `Cascade deleted contract ID: ${contractId}`, req.user?.username);
+    await addServerAuditLog('delete', 'contracts', `Cascade deleted contract ID: ${contractId}`, req.user?.username);
     res.json({ success: true });
   } catch (e) {
     serverErrorResponse(res, 'DELETE /contracts/:id/cascade', e);

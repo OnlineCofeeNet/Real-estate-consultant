@@ -33,9 +33,8 @@ const MAX_VIDEO_BYTES = 80 * 1024 * 1024;
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, propertyUploadsDir),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase() || '.bin';
-    cb(null, `${Date.now()}-${randomUUID()}${ext}`);
+  filename: (_req, _file, cb) => {
+    cb(null, `${Date.now()}-${randomUUID()}.upload`);
   },
 });
 
@@ -43,6 +42,68 @@ function mediaKind(mime: string): 'image' | 'video' | null {
   if (ALLOWED_IMAGE.has(mime)) return 'image';
   if (ALLOWED_VIDEO.has(mime)) return 'video';
   return null;
+}
+
+export interface DetectedMedia {
+  kind: 'image' | 'video';
+  mime: string;
+  ext: string;
+}
+
+export function detectMediaFromBuffer(buf: Buffer): DetectedMedia | null {
+  if (!buf || buf.length < 12) return null;
+
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { kind: 'image', mime: 'image/jpeg', ext: '.jpg' };
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return { kind: 'image', mime: 'image/png', ext: '.png' };
+  }
+  // GIF: GIF87a / GIF89a
+  const gifSig = buf.subarray(0, 6).toString('ascii');
+  if (gifSig === 'GIF87a' || gifSig === 'GIF89a') {
+    return { kind: 'image', mime: 'image/gif', ext: '.gif' };
+  }
+  // WebP: RIFF....WEBP
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+    return { kind: 'image', mime: 'image/webp', ext: '.webp' };
+  }
+  // WebM / Matroska EBML header: 1A 45 DF A3
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    return { kind: 'video', mime: 'video/webm', ext: '.webm' };
+  }
+  // ISO Base Media File Format (MP4 / QuickTime MOV): 'ftyp' at offset 4
+  if (buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = buf.subarray(8, 12).toString('ascii');
+    if (brand === 'qt  ') {
+      return { kind: 'video', mime: 'video/quicktime', ext: '.mov' };
+    }
+    return { kind: 'video', mime: 'video/mp4', ext: '.mp4' };
+  }
+
+  return null;
+}
+
+function detectMediaMagic(filePath: string): DetectedMedia | null {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const header = Buffer.alloc(32);
+    const bytesRead = fs.readSync(fd, header, 0, 32, 0);
+    return detectMediaFromBuffer(header.subarray(0, bytesRead));
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 const upload = multer({
@@ -85,10 +146,13 @@ router.get('/quota', async (_req, res) => {
   }
 });
 
-/** سرو فایل محلی */
+/** سرو امن فایل محلی با جلوگیری از اجرای اسکریپت یا MIME sniffing */
 router.get('/file/:filename', (req, res) => {
   const fp = localFilePath(req.params.filename);
   if (!fp) return res.status(404).json({ error: 'فایل یافت نشد' });
+  const safeName = path.basename(fp).replace(/[^a-zA-Z0-9._-]/g, '_');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
   res.sendFile(fp);
 });
 
@@ -127,31 +191,34 @@ router.post('/upload', upload.array('files', 12), async (req, res) => {
     const created: any[] = [];
 
     for (const file of files) {
+      const detected = detectMediaMagic(file.path);
       const kind = mediaKind(file.mimetype);
-      if (!kind) {
-        try { fs.unlinkSync(file.path); } catch {}
-        continue;
+      if (!detected || !kind || detected.kind !== kind) {
+        for (const f of files) {
+          try { fs.unlinkSync(f.path); } catch {}
+        }
+        return res.status(400).json({ error: 'محتوای واقعی فایل با فرمت مجاز عکس یا ویدیو مطابقت ندارد.' });
       }
 
-      if (kind === 'image' && file.size > MAX_IMAGE_BYTES) {
+      if (detected.kind === 'image' && file.size > MAX_IMAGE_BYTES) {
         try { fs.unlinkSync(file.path); } catch {}
         return res.status(400).json({ error: `حجم عکس نباید بیشتر از ${MAX_IMAGE_BYTES / (1024 * 1024)}MB باشد` });
       }
-      if (kind === 'video' && file.size > MAX_VIDEO_BYTES) {
+      if (detected.kind === 'video' && file.size > MAX_VIDEO_BYTES) {
         try { fs.unlinkSync(file.path); } catch {}
         return res.status(400).json({ error: `حجم فیلم نباید بیشتر از ${MAX_VIDEO_BYTES / (1024 * 1024)}MB باشد` });
       }
 
       let finalUrl = '';
       let finalSize = file.size;
-      let finalMime = file.mimetype;
+      let finalMime = detected.mime;
       let width: number | undefined;
       let height: number | undefined;
       let thumbnailUrl: string | undefined;
       let objectKey = '';
 
-      if (kind === 'image') {
-        const processed = await compressImage(file.path, file.mimetype);
+      if (detected.kind === 'image') {
+        const processed = await compressImage(file.path, detected.mime);
         objectKey = makeObjectKey(`${randomUUID()}${processed.ext}`);
         const saved = await saveBuffer(objectKey, processed.buffer, processed.mimeType);
         finalUrl = saved.url;
@@ -161,17 +228,15 @@ router.post('/upload', upload.array('files', 12), async (req, res) => {
         height = processed.height;
         try { fs.unlinkSync(file.path); } catch {}
       } else {
-        objectKey = makeObjectKey(file.originalname || `${randomUUID()}.mp4`);
-        const saved = await saveLocalFile(objectKey, file.path, file.mimetype);
+        objectKey = makeObjectKey(`${randomUUID()}${detected.ext}`);
+        const saved = await saveLocalFile(objectKey, file.path, detected.mime);
         finalUrl = saved.url;
         finalSize = saved.size;
 
         const thumb = await generateVideoThumbnail(file.path);
         if (thumb) thumbnailUrl = thumb.url;
 
-        if (getStorageDriver() === 's3') {
-          try { fs.unlinkSync(file.path); } catch {}
-        }
+        try { fs.unlinkSync(file.path); } catch {}
       }
 
       const rows = await db.insert(propertyMedia).values({

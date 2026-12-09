@@ -1,3 +1,9 @@
+export enum CurrencyUnit {
+  TOMAN = 'تومان',
+  RIAL = 'ریال',
+  MILLION_TOMAN = 'میلیون تومان',
+}
+
 export interface NoteItem {
   id: string;
   text: string;
@@ -187,11 +193,12 @@ export interface Settings {
     retentionCount?: number;
   };
   // Authentication & Security Settings
-  authEnabled?: boolean; // فعال‌سازی الزام ورود با نام کاربری و رمز عبور (پیش‌فرض: غیرفعال)
+  authEnabled?: boolean; // فعال‌سازی الزام ورود با نام کاربری و رمز عبور (پیش‌فرض: فعال)
+  allowPasswordlessSelection?: boolean; // فعال‌سازی ورود بدون رمز فقط با انتخاب صریح
   biometricLoginEnabled?: boolean; // فعال‌سازی ورود با اثر انگشت (بیومتریک)
   biometricCredentialId?: string; // شناسه اعتبارسنجی اثر انگشت
   patternLockEnabled?: boolean; // فعال‌سازی ورود با رسم الگو (Pattern Lock)
-  patternLockCode?: string; // کد الگوی ذخیره شده (رشته نقاط متصل)
+  patternLockCode?: string; // کد الگوی ذخیره شده (هش‌شده در سرور)
 
   darkMode: boolean;
   invoiceLayout?: 'standard' | 'modern' | 'compact';

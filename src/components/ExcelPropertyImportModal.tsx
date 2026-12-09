@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import * as XLSX from 'xlsx';
+import { exportObjectsToXlsx, readSpreadsheetToObjects } from '../utils/excel';
 import { 
   Upload, 
   Download, 
@@ -69,7 +69,7 @@ export const ExcelPropertyImportModal: React.FC<ExcelPropertyImportModalProps> =
   if (!isOpen) return null;
 
   // تابع تولید و دانلود فایل نمونه اکسل با داده‌های فارسی استاندارد
-  const handleDownloadTemplate = () => {
+  const handleDownloadTemplate = async () => {
     try {
       const templateData = [
         {
@@ -170,37 +170,12 @@ export const ExcelPropertyImportModal: React.FC<ExcelPropertyImportModalProps> =
         }
       ];
 
-      const ws = XLSX.utils.json_to_sheet(templateData);
-      
-      // تنظیم عرض ستون‌ها
-      ws['!cols'] = [
-        { wch: 15 }, // کد ملک
-        { wch: 35 }, // عنوان ملک
-        { wch: 15 }, // نوع ملک
-        { wch: 15 }, // نوع معامله
-        { wch: 20 }, // قیمت فروش
-        { wch: 20 }, // ودیعه
-        { wch: 18 }, // اجاره
-        { wch: 10 }, // متراژ
-        { wch: 12 }, // تعداد خواب
-        { wch: 8 },  // طبقه
-        { wch: 10 }, // کل طبقات
-        { wch: 10 }, // سال ساخت
-        { wch: 10 }, // پارکینگ
-        { wch: 10 }, // آسانسور
-        { wch: 10 }, // انباری
-        { wch: 10 }, // بالکن
-        { wch: 18 }, // محله
-        { wch: 35 }, // آدرس
-        { wch: 20 }, // نام مالک
-        { wch: 16 }, // تلفن مالک
-        { wch: 30 }, // امکانات
-        { wch: 40 }, // توضیحات
-      ];
-
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "الگوی املاک");
-      XLSX.writeFile(wb, "الگوی_ورود_املاک_اکسل.xlsx");
+      await exportObjectsToXlsx(
+        templateData,
+        'الگوی املاک',
+        'الگوی_ورود_املاک_اکسل.xlsx',
+        [15, 35, 15, 15, 20, 20, 18, 10, 12, 8, 10, 10, 10, 10, 10, 10, 18, 35, 20, 16, 30, 40]
+      );
       toast.success('فایل الگوی نمونه اکسل با موفقیت دانلود شد');
     } catch (err) {
       console.error(err);
@@ -256,29 +231,23 @@ export const ExcelPropertyImportModal: React.FC<ExcelPropertyImportModalProps> =
   };
 
   // پردازش فایل اکسل
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const uploadedFile = e.target.files?.[0];
     if (!uploadedFile) return;
 
     setFile(uploadedFile);
     setIsProcessing(true);
 
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
-        const wsname = wb.SheetNames[0];
-        const ws = wb.Sheets[wsname];
-        const data = XLSX.utils.sheet_to_json(ws, { defval: '' }) as Record<string, any>[];
+    try {
+      const data = await readSpreadsheetToObjects(uploadedFile);
 
-        if (!data || data.length === 0) {
-          toast.error('فایل انتخاب شده فاقد اطلاعات است');
-          setIsProcessing(false);
-          return;
-        }
+      if (!data || data.length === 0) {
+        toast.error('فایل انتخاب شده فاقد اطلاعات است');
+        setIsProcessing(false);
+        return;
+      }
 
-        const rows: ParsedPropertyRow[] = [];
+      const rows: ParsedPropertyRow[] = [];
 
         data.forEach((row, index) => {
           const errors: string[] = [];
@@ -405,22 +374,14 @@ export const ExcelPropertyImportModal: React.FC<ExcelPropertyImportModalProps> =
           });
         });
 
-        setParsedRows(rows);
-        toast.success(`${toPersianDigits(rows.length)} ردیف ملک با موفقیت از اکسل خوانده شد`);
-      } catch (err: any) {
-        console.error(err);
-        toast.error('خطا در پردازش فایل اکسل: ' + (err.message || 'فرمت فایل معتبر نیست'));
-      } finally {
-        setIsProcessing(false);
-      }
-    };
-
-    reader.onerror = () => {
-      toast.error('خطا در خواندن فایل اکسل');
+      setParsedRows(rows);
+      toast.success(`${toPersianDigits(rows.length)} ردیف ملک با موفقیت از اکسل خوانده شد`);
+    } catch (err: any) {
+      console.error(err);
+      toast.error('خطا در پردازش فایل اکسل: ' + (err.message || 'فرمت فایل معتبر نیست'));
+    } finally {
       setIsProcessing(false);
-    };
-
-    reader.readAsBinaryString(uploadedFile);
+    }
   };
 
   // حذف یک سطر از پیش‌نمایش
@@ -570,7 +531,7 @@ export const ExcelPropertyImportModal: React.FC<ExcelPropertyImportModalProps> =
                   type="file"
                   ref={fileInputRef}
                   onChange={handleFileUpload}
-                  accept=".xlsx, .xls, .csv"
+                  accept=".xlsx, .csv"
                   className="hidden"
                 />
                 <span className="text-[11px] text-slate-500 truncate max-w-[200px]">

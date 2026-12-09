@@ -374,7 +374,7 @@ export function rankMatches(
 
 export function buildPublicPropertyMessage(
   property: Property,
-  agency?: { name?: string; phone?: string; botLink?: string },
+  agency?: { name?: string; phone?: string; botLink?: string; currency?: string },
 ): string {
   const lines: string[] = [];
   lines.push(`🏠 ${property.title}`);
@@ -406,11 +406,12 @@ export function buildPublicPropertyMessage(
     lines.push(`طبقه: ${property.floor}${property.totalFloors ? ` از ${property.totalFloors}` : ''}`);
   }
 
+  const unit = agency?.currency || 'تومان';
   if (property.transactionType === 'sale' && property.price != null) {
-    lines.push(`قیمت: ${property.price.toLocaleString('fa-IR')} ریال`);
+    lines.push(`قیمت: ${property.price.toLocaleString('fa-IR')} ${unit}`);
   } else {
-    if (property.deposit != null) lines.push(`ودیعه: ${property.deposit.toLocaleString('fa-IR')} ریال`);
-    if (property.rent != null) lines.push(`اجاره: ${property.rent.toLocaleString('fa-IR')} ریال`);
+    if (property.deposit != null) lines.push(`ودیعه: ${property.deposit.toLocaleString('fa-IR')} ${unit}`);
+    if (property.rent != null) lines.push(`اجاره: ${property.rent.toLocaleString('fa-IR')} ${unit}`);
   }
 
   if (property.address) lines.push(`موقعیت: ${property.address}`);

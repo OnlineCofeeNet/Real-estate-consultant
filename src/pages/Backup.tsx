@@ -10,6 +10,7 @@ import {
   FileText, Users, Building2, CreditCard, DollarSign
 } from 'lucide-react';
 import { useSubmitLock } from '../hooks/useSubmitLock';
+import { createBackupData, restoreFromBackupData } from '../utils/BackupManager';
 
 const DEFAULTS = { enabled: true, intervalMinutes: 30, backupOnExit: true, retentionCount: 30 };
 type BackupConfig = typeof DEFAULTS;
@@ -74,23 +75,7 @@ const Backup = () => {
   const createLocalBackup = () => runWithLock('local-backup', async () => {
     setBusy(true);
     try {
-      const data: Record<string, unknown> = {};
-      for (const table of db.tables) {
-        data[table.name] = await table.toArray();
-      }
-      const payload = {
-        format: 'real-estate-consultant-backup',
-        version: 3,
-        createdAt: Date.now(),
-        metadata: {
-          contractsCount,
-          customersCount,
-          propertiesCount,
-          chequesCount,
-          expensesCount
-        },
-        data
-      };
+      const payload = await createBackupData();
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -99,7 +84,7 @@ const Backup = () => {
       a.download = `amlak-backup-${dateStr}-${Date.now().toString().slice(-4)}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      
+
       const now = Date.now();
       setLastBackup(now);
       toast.success('فایل پشتیبان با موفقیت ایجاد و دانلود شد');
@@ -110,7 +95,7 @@ const Backup = () => {
     }
   });
 
-  // 2. Restore from Local JSON file
+  // 2. Restore from Local JSON file via server-side transactional restore
   const restoreLocalBackup = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -129,7 +114,7 @@ const Backup = () => {
           .join(' | ');
 
         const confirmed = window.confirm(
-          `آیا از بازیابی نسخه پشتیبان اطمینان دارید؟\nاین عملیات داده‌های فعلی را با محتوای فایل جایگزین می‌کند.\n(شامل: ${countsMsg})`
+          `آیا از بازیابی نسخه پشتیبان اطمینان دارید؟\nاین عملیات به‌صورت تراکنشی در سرور اجرا شده و پیش از آن یک بکاپ امن خودکار می‌گیرد.\n(شامل: ${countsMsg})`
         );
 
         if (!confirmed) {
@@ -138,19 +123,12 @@ const Backup = () => {
         }
 
         setBusy(true);
-        for (const table of db.tables) {
-          const rows = payload.data[table.name];
-          if (!Array.isArray(rows)) continue;
-          await table.clear();
-          if (rows.length > 0) {
-            await table.bulkAdd(rows);
-          }
-        }
+        await restoreFromBackupData(payload);
 
-        toast.success('اطلاعات با موفقیت از فایل پشتیبان بازیابی شد');
+        toast.success('اطلاعات با موفقیت و به‌صورت تراکنشی بازیابی شد');
         window.setTimeout(() => window.location.reload(), 1000);
       } catch (e: any) {
-        toast.error('فایل پشتیبان نامعتبر است: ' + (e.message || 'خطا در خواندن فایل'));
+        toast.error('فایل پشتیبان نامعتبر است: ' + (e.response?.data?.error || e.message || 'خطا در خواندن فایل'));
       } finally {
         setBusy(false);
         if (fileRef.current) fileRef.current.value = '';
@@ -158,59 +136,38 @@ const Backup = () => {
     });
   };
 
-  // 3. Online Server Backup
+  // 3. Online Server Encrypted Backup
   const saveBackupToServer = () => runWithLock('server-backup', async () => {
     setServerBackupBusy(true);
     try {
-      const data: Record<string, unknown> = {};
-      for (const table of db.tables) {
-        data[table.name] = await table.toArray();
-      }
-      const payload = {
-        format: 'real-estate-server-backup',
-        version: 3,
-        createdAt: Date.now(),
-        data
-      };
-
-      const res = await axios.post('/api/backup', payload);
+      const res = await axios.post('/api/backup', { reason: 'manual' });
       if (res.data?.success) {
         setLastServerBackupDate(new Date().toLocaleString('fa-IR'));
-        toast.success('نسخه پشتیبان آنلاین با موفقیت بر روی سرور ذخیره شد');
+        toast.success('نسخه پشتیبان رمزگذاری‌شده روی سرور ذخیره شد');
       } else {
         throw new Error(res.data?.error || 'خطای سرور');
       }
     } catch (err: any) {
-      toast.error('پشتیبان‌گیری روی سرور ناموفق بود: ' + err.message);
+      toast.error('پشتیبان‌گیری روی سرور ناموفق بود: ' + (err.response?.data?.error || err.message));
     } finally {
       setServerBackupBusy(false);
     }
   });
 
-  // 4. Restore from Server Backup
+  // 4. Restore from Server Encrypted Backup (Transactional)
   const restoreBackupFromServer = () => runWithLock('server-restore', async () => {
-    if (!window.confirm('آیا می‌خواهید آخرین نسخه پشتیبان ذخیره شده در سرور را بازیابی کنید؟')) return;
+    if (!window.confirm('آیا می‌خواهید آخرین نسخه پشتیبان رمزگذاری‌شده سرور را به‌صورت تراکنشی بازیابی کنید؟')) return;
     setServerBackupBusy(true);
     try {
-      const res = await axios.get('/api/backup');
-      const payload = res.data;
-      if (!payload?.data || typeof payload.data !== 'object') {
-        throw new Error('هیچ نسخه پشتیبانی روی سرور یافت نشد');
-      }
-
-      for (const table of db.tables) {
-        const rows = payload.data[table.name];
-        if (!Array.isArray(rows)) continue;
-        await table.clear();
-        if (rows.length > 0) {
-          await table.bulkAdd(rows);
-        }
+      const res = await axios.post('/api/backup/restore', { useLatestServerBackup: true });
+      if (!res.data?.success) {
+        throw new Error(res.data?.error || 'هیچ نسخه پشتیبانی روی سرور یافت نشد');
       }
 
       toast.success('داده‌ها با موفقیت از سرور بازیابی شدند');
       window.setTimeout(() => window.location.reload(), 1000);
     } catch (err: any) {
-      toast.error('بازیابی از سرور ناموفق بود: ' + err.message);
+      toast.error('بازیابی از سرور ناموفق بود: ' + (err.response?.data?.error || err.message));
     } finally {
       setServerBackupBusy(false);
     }

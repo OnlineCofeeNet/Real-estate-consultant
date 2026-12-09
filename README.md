@@ -85,21 +85,22 @@
 
 1. **کوکی‌های امن نشست و محافظت CSRF:**
    - توکن احراز هویت (HMAC-SHA256) منحصراً درون کوکی `HttpOnly; Secure; SameSite=None; Partitioned` صادر می‌شود و هیچ توکنی در `localStorage` یا `sessionStorage` نگهداری نمی‌شود.
-   - تمامی درخواست‌های تغییردهنده وضعیت (`POST`, `PUT`, `PATCH`, `DELETE`) با مکانیزم Double-Submit (`amlak_csrf` + هدر `X-CSRF-Token`) و تطبیق `Origin` محافظت می‌شوند.
-2. **کنترل دسترسی مبتنی بر نقش (RBAC) در تمام مسیرها:**
-   - تمام مسیرهای دامنه شامل `properties`، `contracts`، `customers`، `finance`، `reports`، `correspondence`، `users` و `settings` دارای گارد `authenticateUser` و `requirePermission` / `requireRole` هستند.
-   - خروجی کاربران (`/api/users`) به‌صورت اختصاصی با انتخاب فیلدهای امن کوئری می‌شود و مقادیر `passwordHash`، `salt` و پاسخ‌های امنیتی هرگز به کلاینت ارسال نمی‌شوند.
-3. **اعتبارسنجی ورودی‌ها با Zod و کنترل تاریخ‌های شمسی/میلادی:**
-   - تمامی درخواست‌های ورودی با اسکیماهای **Zod** (همراه با حذف فیلدهای اضافی `.strip()`) بررسی می‌شوند.
-   - تاریخ‌های شمسی و میلادی توسط `moment-jalaali` (`src/utils/dateValidation.ts`) اعتبارسنجی شده، به‌صورت استاندارد در ستون‌های `date` پایگاه داده PostgreSQL ذخیره می‌شوند و هنگام بازگشت به فرمت شمسی خوانا تبدیل می‌گردند.
-4. **حفاظت کلیدهای API و منطق مالی سمت سرور:**
-   - کلیه کلیدهای هوش مصنوعی و توکن ربات‌ها فقط سمت سرور ذخیره و با **AES-256-GCM** رمزنگاری می‌شوند و به مرورگر کاربر معمولی با ماسک (`••••••`) برمی‌گردند.
-   - محاسبه مبلغ نهایی، تخفیف، مالیات بر ارزش افزوده و تأیید پرداخت منحصراً در بک‌اند (`/api/finance`) انجام می‌شود.
-5. **پاک‌سازی محتوای HTML و خطاهای امن:**
-   - نمایش قالب‌های چاپ و HTML با **DOMPurify** ایمن‌سازی شده و مسیرهای سرور در خطاهای غیرمنتظره به‌جای افشای جزئیات فنی (`stack`/`err.message`)، پیام عمومی فارسی همراه با ثبت لاگ داخلی ارائه می‌دهند.
-6. **ورود منعطف (پیش‌فرض بدون رمز + الگو + بیومتریک):**
-   - قابلیت ورود با نام کاربری و رمز عبور در تنظیمات قابل فعال‌سازی و غیرفعال‌سازی است (به‌صورت پیش‌فرض غیرفعال جهت سهولت شروع).
-   - پشتیبانی از **قفل الگوی تصویری ۹ نقطه** و **احراز هویت بیومتریک اثر انگشت (WebAuthn)** با تایید سمت سرور.
+   - تمامی درخواست‌های تغییردهنده وضعیت (`POST`, `PUT`, `PATCH`, `DELETE`) با مکانیزم Double-Submit (`amlak_csrf` + هدر `X-CSRF-Token`) و تطبیق دقیق `Origin` محافظت می‌شوند.
+2. **احراز هویت سخت‌گیرانه، قفل حساب و نرخ‌سنجی (Rate Limiting):**
+   - ورود با رمز عبور به‌صورت پیش‌فرض فعال (`authEnabled: true`) و انتخاب کاربر بدون رمز (`/api/auth/select-user`) غیرفعال است (تنها با Opt-in صریح فعال می‌شود).
+   - محدودیت نرخ اختصاصی روی مسیرهای احراز هویت و قفل خودکار حساب پس از ۵ تلاش ناموفق به مدت ۱۵ دقیقه (`HTTP 423`).
+   - هش کردن الگوی ۹ نقطه‌ای و رمزهای عبور با `scrypt` + Salt تصادفی و مقایسه زمان‌ثابت (`timingSafeEqual`).
+   - در محیط عملیاتی (`NODE_ENV=production`) کلیدهای `AUTH_SECRET` و `DATA_ENCRYPTION_KEY` با حداقل ۳۲ کاراکتر اجباری هستند.
+3. **کنترل دسترسی مبتنی بر نقش (RBAC) و ممیزی غیرقابل دستکاری (Append-Only):**
+   - تمام مسیرهای دامنه دارای گارد `authenticateUser` و `requirePermission` / `requireRole` هستند و سوابق `auditLogs` تنها توسط سرور ثبت می‌شوند.
+   - آپلود رسانه‌ها با بررسی بایت‌های جادویی (Magic Bytes) و محدودسازی MIME واقعی در بک‌اند انجام می‌شود و دانلود فایل با `X-Content-Type-Options: nosniff` ایمن می‌گردد.
+4. **پشتیبان‌گیری رمزنگاری‌شده (`REC-BACKUP-V3`) و بازیابی تراکنشی:**
+   - نسخه‌های پشتیبان سرور به‌صورت خودکار با الگوریتم **AES-256-GCM + `scryptSync`** و Salt یکتا برای هر فایل رمزنگاری می‌شوند.
+   - بازیابی بکاپ قبل از اجرا یک نسخه ایمن `pre-restore` گرفته و کل عملیات بازگردانی را در یک تراکنش اتمیک PostgreSQL (همراه با همگام‌سازی Sequenceها و اعتبارسنجی Zod) انجام می‌دهد.
+5. **محافظت هوش مصنوعی، وبهوک و مالی سمت سرور:**
+   - جلوگیری از دور زدن `systemPrompt` با حذف پیام‌های `role: 'system'` ارسالی از کلاینت و اعتبارسنجی ضد-SSRF برای نشانی‌های AI سفارشی.
+   - احراز اصالت وبهوک‌های تلگرام و بله با `timingSafeEqual` و بررسی هدر مخفی وبهوک.
+   - ذخیره و مصرف تک‌باره پیش‌فاکتورهای پرداخت در جدول `payment_quotes` با قفل تراکنشی `FOR UPDATE`.
 
 ---
 
@@ -157,7 +158,8 @@
 | **Backend & Security** | Express.js, Zod, Helmet, CORS, Cookie-Parser, DOMPurify | سرور API امن، اعتبارسنجی ورودی، کوکی `HttpOnly`، محافظت CSRF |
 | **Database & ORM** | PostgreSQL (Cloud SQL), Drizzle ORM, `pg` | تک‌منبعِ حقیقت پایدار با ۲۲ جدول و اسکیمای تایپ‌سیف |
 | **AI & Messengers** | `@google/genai`, Axios, Multi-AI Proxy, Bot Polling/Webhooks | اتصال به Gemini، DeepSeek، OpenAI، Claude و ربات‌های بله/تلگرام/روبیکا |
-| **Calendar & Export** | `moment-jalaali`, `react-multi-date-picker`, `jspdf`, `html2canvas`, `xlsx` | تاریخ شمسی دقیق، خروجی PDF، اکسل و تصویر با کیفیت بالا |
+| **Calendar & Export** | `moment-jalaali`, `react-multi-date-picker`, `jspdf`, `html2canvas`, `write-excel-file`, `read-excel-file` | تاریخ شمسی دقیق، خروجی PDF، اکسل امن و تصویر با کیفیت بالا |
+| **Testing** | `vitest`, `supertest` | تست‌های یکپارچه امنیتی (PoC) و تست‌های واحد منطق دامنه |
 
 ---
 
@@ -169,13 +171,17 @@
 |---|---|
 | `PORT` | پورت اجرای سرور Express (در Render به‌صورت خودکار تنظیم می‌شود؛ پیش‌فرض محلی: `3000`) |
 | `ALLOWED_ORIGIN` | لیست مبداهای مجاز CORS با کاما جدا شده (در محیط استقرار) |
-| `AUTH_SECRET` | کلید محرمانه امضای کوکی‌های نشست و CSRF (حداقل ۳۲ کاراکتر تصادفی) |
-| `DATA_ENCRYPTION_KEY` | کلید رمزنگاری AES-256-GCM برای توکن‌ها، کلیدهای AI و داده‌های حساس |
+| `AUTH_SECRET` | کلید محرمانه امضای کوکی‌های نشست و CSRF (در تولید اجباری، حداقل ۳۲ کاراکتر تصادفی) |
+| `DATA_ENCRYPTION_KEY` | کلید رمزنگاری AES-256-GCM برای توکن‌ها، کلیدهای AI و داده‌های حساس (در تولید اجباری، حداقل ۳۲ کاراکتر) |
+| `BACKUP_ENCRYPTION_KEY` | کلید اختصاصی اختیاری برای رمزنگاری فایل‌های بکاپ (`REC-BACKUP-V3`) |
+| `ENABLE_PASSWORDLESS_LOGIN` | فعال‌سازی انتخاب کاربر بدون رمز عبور (پیش‌فرض: `false`) |
 | `DATABASE_URL` | نشانی کامل اتصال PostgreSQL (مناسب برای Render، Railway، Neon و Docker) |
 | `SQL_HOST`, `SQL_PORT`, `SQL_DB_NAME`, `SQL_USER`, `SQL_PASSWORD` | اطلاعات مجزای اتصال به پایگاه داده PostgreSQL / Google Cloud SQL |
 | `SQL_ADMIN_USER`, `SQL_ADMIN_PASSWORD`, `SQL_SSL` | اعتبارنامه مدیریتی مایگریشن Drizzle و فعال‌سازی SSL |
 | `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | کلیدهای پیش‌فرض سرویس‌های هوش مصنوعی سمت سرور |
 | `BALE_BOT_TOKEN`, `TELEGRAM_BOT_TOKEN`, `RUBIKA_BOT_TOKEN` | توکن اختیاری بات پیام‌رسان‌ها در سطح محیط سرور |
+| `TELEGRAM_WEBHOOK_SECRET`, `BALE_WEBHOOK_SECRET` | رمز تطبیق هدر وبهوک پیام‌رسان‌ها |
+| `SMS_PROVIDER`, `SMS_API_KEY`, `SMS_SENDER_NUMBER` | پیکربندی پنل پیامک واقعی (`kavenegar` / `ippanel`) |
 | `DEV_INITIAL_PASSWORD`, `ADMIN_INITIAL_PASSWORD`, `USER_INITIAL_PASSWORD` | رمز اولیه اختیاری برای سه کاربر پایه در اولین راه‌اندازی |
 
 ---
@@ -209,47 +215,56 @@ npm run dev
 ```
 نرم‌افزار روی نشانی `http://localhost:3000` در دسترس خواهد بود. (برای اجرای کامل اپلیکیشن داخل کانتینر: `docker compose --profile full up -d --build`).
 
-### گزینه ۳: ساخت و اجرای دستی (Production)
+### گزینه ۳: ساخت، تست و اجرای دستی (Production)
 ```bash
 npm ci --include=dev
 npm run build
 npm run db:push
+npm test
 npm start
 ```
+
+> **نکته استقرار کانتینر (Docker):** ایمیج `Dockerfile` با کاربر غیرروت `node` اجرا می‌شود و مایگریشن دیتابیس (`npm run db:push`) پیش از استقرار اجرا می‌گردد و در هنگام بوت کانتینر تکرار نمی‌شود.
 
 ---
 
 ## ساختار دایرکتوری‌های پروژه
 
 ```text
-├── server.ts                         # سرور Express، کوکی و CSRF، وبهوک بات‌ها، پروکسی AI و /api/health
+├── server.ts                         # سرور Express، CSP/CORS، نرخ‌سنجی، وبهوک بات‌ها، پروکسی AI و /api/health
 ├── src/
-│   ├── App.tsx                       # جدول مسیریابی کامل تمام ۲۱ صفحه و محافظ دسترسی مسیرها
+│   ├── App.tsx                       # جدول مسیریابی کامل تمام صفحات و محافظ دسترسی مسیرها
 │   ├── types.ts                      # تعاریف TypeScript موجودیت‌های املاک، مالی، قرارداد و تنظیمات
 │   ├── db/
-│   │   ├── schema.ts                 # اسکیمای کامل ۲۲ جدول PostgreSQL در Drizzle ORM
+│   │   ├── schema.ts                 # اسکیمای کامل ۲۳ جدول PostgreSQL (همراه با ایندکس‌ها و payment_quotes)
 │   │   ├── index.ts                  # استخر اتصال PostgreSQL (پشتیبانی از DATABASE_URL و SQL_*)
 │   │   ├── drizzle.config.ts         # پیکربندی Drizzle Kit برای Cloud SQL / Render / Docker
 │   │   └── db.ts                     # کلاینت واکنش‌گرای REST برای کلاینت و هوک `useLiveQuery`
 │   ├── routes/
-│   │   ├── auth.ts                   # مسیرهای ورود (انتخاب/رمز/الگو/بیومتریک/OTP)، نشست و پروفایل
+│   │   ├── auth.ts                   # مسیرهای ورود، قفل ۵ تلاشی، الگو، بیومتریک، OTP و نشست
 │   │   ├── api.ts                    # مسیرهای CRUD معتبرسازی‌شده با Zod و گارد RBAC
-│   │   ├── finance.ts                # محاسبات قطعی قیمت، کمیسیون و تایید پرداخت در سرور
-│   │   ├── media.ts                  # آپلود و مدیریت رسانه املاک
+│   │   ├── backup.ts                 # بکاپ رمزنگاری‌شده AES-256-GCM و بازیابی تراکنشی سرور
+│   │   ├── finance.ts                # محاسبات قطعی و پیش‌فاکتور تک‌مصرفی در PostgreSQL
+│   │   ├── media.ts                  # آپلود و بررسی بایت‌های جادویی رسانه املاک
 │   │   ├── matching.ts               # مسیرهای تطبیق هوشمند ملک و درخواست
 │   │   └── devAi.ts                  # مسیرهای کنسول توسعه‌دهنده و عیب‌یابی کد با هوش مصنوعی
 │   ├── server/
-│   │   ├── rbac.ts                   # Middleware احراز هویت کوکی، CSRF و کنترل نقش‌ها/مجوزها
-│   │   ├── crypto.ts                 # رمزنگاری AES-256-GCM، امضای HMAC و Blind Index
+│   │   ├── rbac.ts                   # Middleware احراز هویت کوکی، CSRF، قفل حساب و کنترل نقش‌ها
+│   │   ├── crypto.ts                 # رمزنگاری AES-256-GCM، اعتبارسنجی اسرار تولید و امضای HMAC
+│   │   ├── backup.ts                 # سرویس بکاپ REC-BACKUP-V3، بازگردانی تراکنشی و زمان‌بندی
+│   │   ├── audit.ts                  # ثبت سرورمحور غیرقابل دستکاری رخدادهای ممیزی
+│   │   ├── messaging.ts              # لایه ارسال یکپارچه پیام‌رسان‌ها و پنل پیامک
 │   │   ├── settingsStore.ts          # مدیریت و جداسازی اسرار تنظیمات در PostgreSQL
-│   │   └── aiService.ts              # موتور یکپارچه Multi-AI (Gemini, DeepSeek, OpenAI, Claude)
-│   ├── pages/                        # صفحات اصلی (Dashboard, Properties, PropertyIntake, PropertyRequests, Matching, Finance, Contracts, Accounting, Reports, Users, Settings, DevAiConsole, Backup, ...)
-│   ├── components/                   # AuthGate، OtpVerificationInput، PatternLock، چارت‌ها، پرینت فاکتور و ...
-│   ├── services/                     # auth.ts (کوکی و CSRF)، matching.ts، auditLog.ts
-│   └── utils/                        # dateValidation.ts، smartMatching.ts، pdfExport.ts، reportExport.ts، BackupManager.ts، payloadNormalizer.ts
+│   │   └── aiService.ts              # موتور یکپارچه Multi-AI همراه با محافظ ضد-SSRF
+│   ├── pages/                        # صفحات اصلی نرم‌افزار
+│   ├── components/                   # AuthGate، OtpVerificationInput، PatternLock، چارت‌ها و ...
+│   ├── services/                     # auth.ts، matching.ts، auditLog.ts
+│   └── utils/                        # excel.ts، dateValidation.ts، smartMatching.ts، pdfExport.ts، BackupManager.ts
+├── tests/                            # تست‌های امنیتی PoC و تست‌های واحد با Vitest و Supertest
 ├── render.yaml                       # تنظیمات استقرار خودکار Render + PostgreSQL
 ├── docker-compose.yml                # راه‌اندازی محلی PostgreSQL و کانتینر برنامه
-├── Dockerfile                        # ایمیج استقرار Node 22 + Express + Drizzle
+├── Dockerfile                        # ایمیج امن غیرروت Node 22 + Express + Drizzle
+├── .dockerignore                     # فیلتر فایل‌های حساس از کانتینر
 ├── vercel.json                       # بازنویسی مسیرهای SPA جهت جلوگیری از 404 صفحات کلاینت
 ├── .env.example                      # الگوی متغیرهای محیطی پروژه (بدون اسرار)
 ├── package.json                      # اسکریپت‌ها و وابستگی‌های پروژه

@@ -44,24 +44,17 @@ export default function App() {
     // On load, check for auto backup
     checkAndRestoreAutoBackup();
 
-    // On exit / hide, do auto backup
+    // On tab hide, trigger server-side encrypted auto-backup (throttled internally to >= 5 min cooldown)
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        doAutoBackup();
+        void doAutoBackup();
       }
-    };
-    
-    // Fallback for beforeunload
-    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      doAutoBackup();
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('beforeunload', handleBeforeUnload);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('beforeunload', handleBeforeUnload);
     };
   }, []);
 

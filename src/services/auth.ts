@@ -292,17 +292,8 @@ export function isValidPassword(password: string): boolean {
   return typeof password === 'string' && password.length >= 8 && /[A-Za-z]/.test(password) && /\d/.test(password);
 }
 
-async function writeAuthAudit(description: string, entityId?: string): Promise<void> {
-  if (!currentSession) return;
-  try {
-    await axios.post('/api/auditLogs', {
-      action: 'login',
-      entity: 'system',
-      entityId: entityId || String(currentSession.userId),
-      description,
-      createdAt: Date.now(),
-    });
-  } catch {}
+async function writeAuthAudit(_description: string, _entityId?: string): Promise<void> {
+  // Server routes record authoritative authentication audit events directly.
 }
 
 export function hasActiveSession(): boolean {
@@ -489,7 +480,7 @@ export async function fetchAvailableUsers(): Promise<{
   } catch {}
 
   return {
-    authEnabled: false,
+    authEnabled: true,
     users: [
       {
         id: 1,

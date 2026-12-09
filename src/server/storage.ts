@@ -137,8 +137,9 @@ export async function deleteByKeyOrUrl(keyOrUrl: string): Promise<void> {
 
 export function localFilePath(filename: string): string | null {
   const safe = path.basename(filename);
-  const full = path.join(localRoot, safe);
-  if (!full.startsWith(localRoot) || !fs.existsSync(full)) return null;
+  const root = path.resolve(localRoot);
+  const full = path.resolve(root, safe);
+  if (!full.startsWith(root + path.sep) || !fs.existsSync(full)) return null;
   return full;
 }
 
