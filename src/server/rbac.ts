@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { createHmac, randomBytes, pbkdf2Sync, timingSafeEqual } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { users } from '../db/schema.ts';
 import {
@@ -162,7 +162,6 @@ export async function ensureCoreUsersInDb(): Promise<void> {
   if (coreSeedPromise) return coreSeedPromise;
 
   coreSeedPromise = (async () => {
-    await db.execute(sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar text`);
     const now = Date.now();
     const coreSeeds: Array<{
       username: string;
