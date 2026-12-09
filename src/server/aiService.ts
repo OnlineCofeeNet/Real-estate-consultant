@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { GoogleGenAI } from '@google/genai';
+import { getCleanEnv } from './env.ts';
 
 export interface AiChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -34,7 +35,7 @@ export interface AiCompletionResult {
 async function callDeepSeek(options: AiCompletionOptions): Promise<AiCompletionResult> {
   const startTime = Date.now();
   const settings = options.settings || {};
-  const apiKey = (options.apiKey || settings.deepseekApiKey || process.env.DEEPSEEK_API_KEY || '').trim();
+  const apiKey = (options.apiKey || settings.deepseekApiKey || getCleanEnv('DEEPSEEK_API_KEY') || '').trim();
 
   if (!apiKey) {
     throw new Error('کلید API هوش مصنوعی دیپ‌سیک (DeepSeek API Key) تنظیم نشده است. لطفاً در تنظیمات سیستم یا پنجره دستیار، کلید را وارد نمایید.');
@@ -43,7 +44,7 @@ async function callDeepSeek(options: AiCompletionOptions): Promise<AiCompletionR
   const model = options.model || settings.deepseekModel || 'deepseek-chat';
   
   // Format URL: if user provided custom URL, ensure it has /chat/completions or /v1/chat/completions
-  let endpoint = (options.apiUrl || settings.deepseekApiUrl || process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').trim();
+  let endpoint = (options.apiUrl || settings.deepseekApiUrl || getCleanEnv('DEEPSEEK_BASE_URL') || 'https://api.deepseek.com').trim();
   if (endpoint.endsWith('/')) {
     endpoint = endpoint.slice(0, -1);
   }
@@ -120,7 +121,7 @@ async function callDeepSeek(options: AiCompletionOptions): Promise<AiCompletionR
 async function callGemini(options: AiCompletionOptions): Promise<AiCompletionResult> {
   const startTime = Date.now();
   const settings = options.settings || {};
-  const apiKey = (options.apiKey || settings.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+  const apiKey = (options.apiKey || settings.geminiApiKey || getCleanEnv('GEMINI_API_KEY') || '').trim();
 
   if (!apiKey) {
     throw new Error('کلید API گوگل جیمینای در متغیرهای محیطی یا تنظیمات یافت نشد.');
@@ -177,7 +178,7 @@ async function callGemini(options: AiCompletionOptions): Promise<AiCompletionRes
 async function callOpenAI(options: AiCompletionOptions): Promise<AiCompletionResult> {
   const startTime = Date.now();
   const settings = options.settings || {};
-  const apiKey = (options.apiKey || settings.openaiApiKey || process.env.OPENAI_API_KEY || '').trim();
+  const apiKey = (options.apiKey || settings.openaiApiKey || getCleanEnv('OPENAI_API_KEY') || '').trim();
 
   if (!apiKey) {
     throw new Error('کلید API اوپن‌ای‌آی (OpenAI API Key) تنظیم نشده است.');
@@ -227,7 +228,7 @@ async function callOpenAI(options: AiCompletionOptions): Promise<AiCompletionRes
 async function callClaude(options: AiCompletionOptions): Promise<AiCompletionResult> {
   const startTime = Date.now();
   const settings = options.settings || {};
-  const apiKey = (options.apiKey || settings.claudeApiKey || process.env.ANTHROPIC_API_KEY || '').trim();
+  const apiKey = (options.apiKey || settings.claudeApiKey || getCleanEnv('ANTHROPIC_API_KEY') || '').trim();
 
   if (!apiKey) {
     throw new Error('کلید API کلود (Anthropic Claude) تنظیم نشده است.');
@@ -319,7 +320,7 @@ async function callCustom(options: AiCompletionOptions): Promise<AiCompletionRes
  */
 export async function generateAiCompletion(options: AiCompletionOptions): Promise<AiCompletionResult> {
   const settings = options.settings || {};
-  const provider = (options.provider || settings.aiProvider || (process.env.DEEPSEEK_API_KEY ? 'deepseek' : 'gemini')).toLowerCase();
+  const provider = (options.provider || settings.aiProvider || (getCleanEnv('DEEPSEEK_API_KEY') ? 'deepseek' : 'gemini')).toLowerCase();
 
   switch (provider) {
     case 'deepseek':

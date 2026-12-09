@@ -1,6 +1,7 @@
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import * as schema from './schema.ts';
+import { getCleanEnv } from '../server/env.ts';
 
 declare global {
   var _postgresPool: Pool | undefined;
@@ -13,9 +14,32 @@ if (isProduction && useMockDatabase) {
   throw new Error('DB_MOCK=true is not allowed in production. Configure PostgreSQL instead.');
 }
 
-function resolveSslConfig(databaseUrl?: string) {
-  if (process.env.SQL_SSL === 'false') return undefined;
-  if (process.env.SQL_SSL === 'true') return { rejectUnauthorized: false };
+function getValidDatabaseUrl(): string | undefined {
+  const raw = getCleanEnv('DATABASE_URL');
+  if (!raw || !/^postgres(ql)?:\/\//i.test(raw)) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(raw);
+    if (!parsed.hostname) return undefined;
+    return raw;
+  } catch {
+    return undefined;
+  }
+}
+
+function parsePositiveInt(name: string, fallback: number): number {
+  const raw = getCleanEnv(name);
+  if (!raw) return fallback;
+  const num = Number(raw);
+  return Number.isFinite(num) && num > 0 ? num : fallback;
+}
+
+function resolveSslConfig(databaseUrl?: string, host?: string) {
+  const sqlSsl = getCleanEnv('SQL_SSL');
+  if (sqlSsl === 'false') return undefined;
+  if (sqlSsl === 'true') return { rejectUnauthorized: false };
+  if (host?.startsWith('/')) return undefined;
   if (databaseUrl) {
     if (/sslmode=disable/i.test(databaseUrl)) return undefined;
     if (/sslmode=(require|verify-full|verify-ca|prefer)/i.test(databaseUrl)) {
@@ -29,9 +53,9 @@ function resolveSslConfig(databaseUrl?: string) {
 }
 
 function requireDatabaseConfig() {
-  if (process.env.DATABASE_URL?.trim()) return;
+  if (getValidDatabaseUrl()) return;
   const required = ['SQL_HOST', 'SQL_USER', 'SQL_PASSWORD', 'SQL_DB_NAME'] as const;
-  const missing = required.filter((key) => !process.env[key]);
+  const missing = required.filter((key) => !getCleanEnv(key));
   if (missing.length > 0) {
     throw new Error(`Missing PostgreSQL configuration: set DATABASE_URL or ${missing.join(', ')}`);
   }
@@ -42,26 +66,30 @@ export const createPool = () => {
   requireDatabaseConfig();
 
   if (!global._postgresPool) {
-    const databaseUrl = process.env.DATABASE_URL?.trim();
-    const ssl = resolveSslConfig(databaseUrl);
+    const databaseUrl = getValidDatabaseUrl();
+    const host = getCleanEnv('SQL_HOST');
+    const ssl = resolveSslConfig(databaseUrl, host);
+    const max = parsePositiveInt('SQL_POOL_MAX', 10);
+    const connectionTimeoutMillis = parsePositiveInt('SQL_CONNECTION_TIMEOUT_MS', 15000);
+    const idleTimeoutMillis = parsePositiveInt('SQL_IDLE_TIMEOUT_MS', 30000);
 
     global._postgresPool = databaseUrl
       ? new Pool({
           connectionString: databaseUrl,
-          max: Number(process.env.SQL_POOL_MAX || 10),
-          connectionTimeoutMillis: Number(process.env.SQL_CONNECTION_TIMEOUT_MS || 15000),
-          idleTimeoutMillis: Number(process.env.SQL_IDLE_TIMEOUT_MS || 30000),
+          max,
+          connectionTimeoutMillis,
+          idleTimeoutMillis,
           ssl,
         })
       : new Pool({
-          host: process.env.SQL_HOST,
-          port: Number(process.env.SQL_PORT || 5432),
-          user: process.env.SQL_USER,
-          password: process.env.SQL_PASSWORD,
-          database: process.env.SQL_DB_NAME,
-          max: Number(process.env.SQL_POOL_MAX || 10),
-          connectionTimeoutMillis: Number(process.env.SQL_CONNECTION_TIMEOUT_MS || 15000),
-          idleTimeoutMillis: Number(process.env.SQL_IDLE_TIMEOUT_MS || 30000),
+          host,
+          port: parsePositiveInt('SQL_PORT', 5432),
+          user: getCleanEnv('SQL_USER'),
+          password: getCleanEnv('SQL_PASSWORD'),
+          database: getCleanEnv('SQL_DB_NAME'),
+          max,
+          connectionTimeoutMillis,
+          idleTimeoutMillis,
           ssl,
         });
 

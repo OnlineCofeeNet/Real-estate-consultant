@@ -10,6 +10,7 @@ import {
 } from '../server/rbac.ts';
 import { generateAiCompletion } from '../server/aiService.ts';
 import { getServerSettings, saveServerSettings } from '../server/settingsStore.ts';
+import { getCleanEnv } from '../server/env.ts';
 
 const execFileAsync = promisify(execFile);
 const router = Router();
@@ -383,10 +384,15 @@ router.post('/diagnose', async (req: AuthenticatedRequest, res: Response) => {
 // 8. Server-Side AI Keys Status (Never exposes plaintext keys to browser)
 router.get('/ai-keys/status', async (_req: AuthenticatedRequest, res: Response) => {
   const cached = await getServerSettings();
-  const gemini = process.env.GEMINI_API_KEY || cached.geminiApiKey || '';
-  const deepseek = process.env.DEEPSEEK_API_KEY || cached.deepseekApiKey || '';
-  const openai = process.env.OPENAI_API_KEY || cached.openaiApiKey || '';
-  const claude = process.env.ANTHROPIC_API_KEY || cached.claudeApiKey || '';
+  const envGemini = getCleanEnv('GEMINI_API_KEY');
+  const envDeepseek = getCleanEnv('DEEPSEEK_API_KEY');
+  const envOpenai = getCleanEnv('OPENAI_API_KEY');
+  const envClaude = getCleanEnv('ANTHROPIC_API_KEY');
+
+  const gemini = envGemini || cached.geminiApiKey || '';
+  const deepseek = envDeepseek || cached.deepseekApiKey || '';
+  const openai = envOpenai || cached.openaiApiKey || '';
+  const claude = envClaude || cached.claudeApiKey || '';
   const custom = cached.customAiToken || '';
 
   return res.json({
@@ -401,10 +407,10 @@ router.get('/ai-keys/status', async (_req: AuthenticatedRequest, res: Response) 
       customAiModel: cached.customAiModel || 'gpt-4o-mini'
     },
     keys: {
-      gemini: { configured: Boolean(gemini), masked: maskSecret(gemini), source: process.env.GEMINI_API_KEY ? 'env' : 'server' },
-      deepseek: { configured: Boolean(deepseek), masked: maskSecret(deepseek), source: process.env.DEEPSEEK_API_KEY ? 'env' : 'server' },
-      openai: { configured: Boolean(openai), masked: maskSecret(openai), source: process.env.OPENAI_API_KEY ? 'env' : 'server' },
-      claude: { configured: Boolean(claude), masked: maskSecret(claude), source: process.env.ANTHROPIC_API_KEY ? 'env' : 'server' },
+      gemini: { configured: Boolean(gemini), masked: maskSecret(gemini), source: envGemini ? 'env' : 'server' },
+      deepseek: { configured: Boolean(deepseek), masked: maskSecret(deepseek), source: envDeepseek ? 'env' : 'server' },
+      openai: { configured: Boolean(openai), masked: maskSecret(openai), source: envOpenai ? 'env' : 'server' },
+      claude: { configured: Boolean(claude), masked: maskSecret(claude), source: envClaude ? 'env' : 'server' },
       custom: { configured: Boolean(custom), masked: maskSecret(custom), source: 'server' }
     }
   });

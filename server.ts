@@ -25,6 +25,7 @@ import {
 } from './src/server/rbac.ts';
 import { getServerSettings, saveServerSettings } from './src/server/settingsStore.ts';
 import { checkDatabaseHealth } from './src/db/index.ts';
+import { getCleanEnv } from './src/server/env.ts';
 
 // Path for registered bot users registry on disk
 const BOT_USERS_FILE = path.join(process.cwd(), 'bot-users.json');
@@ -918,9 +919,9 @@ async function startServer() {
   }));
 
   const explicitOrigins = [
-    ...(process.env.ALLOWED_ORIGIN ? process.env.ALLOWED_ORIGIN.split(',') : []),
-    process.env.RENDER_EXTERNAL_URL || '',
-    process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '',
+    ...(getCleanEnv('ALLOWED_ORIGIN')?.split(',') || []),
+    getCleanEnv('RENDER_EXTERNAL_URL') || '',
+    getCleanEnv('RAILWAY_PUBLIC_DOMAIN') ? `https://${getCleanEnv('RAILWAY_PUBLIC_DOMAIN')}` : '',
   ]
     .map((o) => o.trim())
     .filter(Boolean);
@@ -1056,11 +1057,11 @@ async function startServer() {
     // Fallback to environment variables or stored token if not supplied
     if (!cleanTok) {
       if (targetPlatform === 'telegram') {
-        cleanTok = cleanToken(process.env.TELEGRAM_BOT_TOKEN || settings?.telegramToken);
+        cleanTok = cleanToken(getCleanEnv('TELEGRAM_BOT_TOKEN') || settings?.telegramToken);
       } else if (targetPlatform === 'bale') {
-        cleanTok = cleanToken(process.env.BALE_BOT_TOKEN || settings?.baleToken);
+        cleanTok = cleanToken(getCleanEnv('BALE_BOT_TOKEN') || settings?.baleToken);
       } else if (targetPlatform === 'rubika') {
-        cleanTok = cleanToken(process.env.RUBIKA_BOT_TOKEN || settings?.rubikaToken);
+        cleanTok = cleanToken(getCleanEnv('RUBIKA_BOT_TOKEN') || settings?.rubikaToken);
       }
     }
 
@@ -1720,7 +1721,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
       }
 
       const effectiveAgencyName = agencyName || settings?.agencyName || 'مشاورین املاک';
-      const apiKey = process.env.GEMINI_API_KEY;
+      const apiKey = getCleanEnv('GEMINI_API_KEY') || settings?.geminiApiKey || '';
 
       const defaultFallbackResponse = {
         success: true,
@@ -1745,7 +1746,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
       }
 
       const ai = new GoogleGenAI({
-        apiKey: process.env.GEMINI_API_KEY,
+        apiKey,
         httpOptions: {
           headers: {
             'User-Agent': 'aistudio-build'

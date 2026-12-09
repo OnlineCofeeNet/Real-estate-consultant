@@ -11,6 +11,7 @@ import {
   signServerData,
   verifyServerData,
 } from './crypto.ts';
+import { getCleanEnv } from './env.ts';
 
 export type UserRole =
   | 'developer'
@@ -171,7 +172,7 @@ export async function ensureCoreUsersInDb(): Promise<void> {
       {
         username: 'development',
         role: 'developer',
-        envPass: process.env.DEV_INITIAL_PASSWORD,
+        envPass: getCleanEnv('DEV_INITIAL_PASSWORD'),
         displayName: 'development',
         description: 'دسترسی کامل سیستم + تعریف کلید API هوش مصنوعی، عیب‌یابی کد و تغییرات نرم‌افزار',
         email: 'dev@amlak.ir',
@@ -181,7 +182,7 @@ export async function ensureCoreUsersInDb(): Promise<void> {
         username: 'management',
         role: 'admin',
         displayName: 'management/admin',
-        envPass: process.env.ADMIN_INITIAL_PASSWORD,
+        envPass: getCleanEnv('ADMIN_INITIAL_PASSWORD'),
         description: 'مدیریت آژانس، گزارش‌ها، مالی و حسابداری، تنظیمات، کاربران، فایل‌ها و قراردادها',
         email: 'management@amlak.ir',
         phone: '09120000002',
@@ -189,7 +190,7 @@ export async function ensureCoreUsersInDb(): Promise<void> {
       {
         username: 'user',
         role: 'user',
-        envPass: process.env.USER_INITIAL_PASSWORD,
+        envPass: getCleanEnv('USER_INITIAL_PASSWORD'),
         displayName: 'user',
         description: 'دسترسی عملیاتی به داشبورد، املاک و فایل‌ها، تابلو، مشتریان، قراردادها و مکاتبات',
         email: 'user@amlak.ir',
@@ -449,7 +450,7 @@ function isAllowedOriginHeader(req: Request, rawOrigin: string): boolean {
     const parsed = new URL(rawOrigin);
     const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
     if (reqHost && parsed.host === reqHost) return true;
-    const configured = (process.env.ALLOWED_ORIGIN || '')
+    const configured = (getCleanEnv('ALLOWED_ORIGIN') || '')
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
