@@ -1491,7 +1491,7 @@ async function startServer() {
     }
   });
 
-  // API Route: Interactive AI Chat Copilot (DeepSeek V3 / R1 Reasoner & Multi-Provider)
+  // API Route: Interactive AI Chat Copilot (Restricted Coding/API/Security or Domain Mode)
   app.post('/api/ai/chat', authenticateUser, async (req: AuthenticatedRequest, res) => {
     try {
       const settings = await loadSettingsSafe();
@@ -1503,7 +1503,8 @@ async function startServer() {
         apiKey,
         apiUrl,
         systemPrompt,
-        temperature
+        temperature,
+        scope
       } = req.body || {};
 
       if (!prompt && (!messages || messages.length === 0)) {
@@ -1512,26 +1513,89 @@ async function startServer() {
 
       const isDeveloper = req.user?.role === 'developer';
       const effectiveAgencyName = settings?.agencyName || 'مشاورین املاک فراز';
-      const defaultSystemPrompt = `شما «دستیار هوش مصنوعی فوق‌حرفه‌ای و تخصصی مشاورین املاک در ایران» (قدرت‌گرفته از هوش مصنوعی DeepSeek) هستید که برای مدیریت و کادر مشاور املاک «${effectiveAgencyName}» فعالیت می‌کنید.
+      const isCodingSecurityScope = scope === 'coding_security';
+
+      // Enforce strict topic boundary on coding/code/API/security assistant
+      if (isCodingSecurityScope) {
+        const latestUserText = String(
+          prompt || (Array.isArray(messages) ? [...messages].reverse().find((m: any) => m?.role === 'user')?.content || '' : '')
+        ).trim();
+
+        const offTopicRealEstatePattern = /(آگهی\s*دیوار|آگهی\s*فروش|آپارتمان\s*\d+\s*متری|تبدیل\s*رهن|مبایعه‌?نامه|اجاره‌?نامه|کمیسیون\s*املاک|آشپزی|فال|طالع)/i;
+        const techKeywordPattern = /(code|api|rest|graphql|sql|postgres|drizzle|react|typescript|javascript|node|express|http|https|json|jwt|csrf|xss|cors|rbac|oauth|webhook|token|auth|ssl|tls|hash|encrypt|debug|error|bug|stack|security|docker|git|regex|کد|برنامه|برنامه‌نویسی|توسعه|خطا|باگ|دیباگ|ایراد|امنیت|احراز\s*هویت|توکن|کوکی|هش|رمزنگاری|دیتابیس|پایگاه\s*داده|کوئری|سرور|بک‌?اند|فرانت|اندپوینت|پست|گت|فانکشن|کامپوننت|استیت|اسکیما|ولیدیشن|ای‌?پی‌?آی)/i;
+
+        if (offTopicRealEstatePattern.test(latestUserText) && !techKeywordPattern.test(latestUserText)) {
+          return res.json({
+            success: true,
+            text: 'این دستیار هوشمند منحصراً محدود به پاسخگویی در زمینه برنامه‌نویسی، تحلیل کد، طراحی و عیب‌یابی API و مسائل امنیتی است. لطفاً پرسش خود را در همین چارچوب فنی مطرح فرمایید.',
+            model: 'policy-guard',
+            provider: 'system',
+            latencyMs: 1
+          });
+        }
+      }
+
+      const codingSecuritySystemPrompt = `شما «دستیار هوشمند تخصصی برنامه‌نویسی، کد، API و امنیت» هستید.
+قوانین قطعی و غیرقابل تخطی:
+۱. شما منحصراً مجاز به پاسخگویی به پرسش‌های مرتبط با:
+   - برنامه‌نویسی و مهندسی نرم‌افزار (TypeScript, JavaScript, React, Node.js, SQL, HTML/CSS و...)
+   - بررسی، تحلیل، بهینه‌سازی و رفع خطای کدها (Debugging & Refactoring)
+   - طراحی، تست، مستندسازی و خطایابی APIها، Webhookها، REST/JSON و ارتباط با پایگاه داده
+   - امنیت نرم‌افزار و وب (OWASP، احراز هویت، RBAC، کوکی HttpOnly، محافظت CSRF/XSS/SQLi، رمزنگاری و مدیریت امن کلیدها)
+۲. اگر کاربر سوالی خارج از این حوزه‌های تخصصی پرسید (مثل نگارش آگهی ملک، مسائل حقوقی/قرارداد، موضوعات روزمره، آشپزی، سرگرمی و...)، باید مؤدبانه اما قاطع عذرخواهی کنید و بگویید: «پاسخگویی من محدود به برنامه‌نویسی، کد، API و مسائل امنیتی است.» و از پاسخ به موضوع غیرمرتبط خودداری کنید.
+۳. پاسخ‌ها را دقیق، مستند، همراه با مثال کد امن و استاندارد به زبان فارسی شفاف ارائه دهید.`;
+
+      const defaultSystemPrompt = `شما «دستیار هوش مصنوعی تخصصی مشاورین املاک» هستید که برای مدیریت و کادر مشاور املاک «${effectiveAgencyName}» فعالیت می‌کنید.
 تخصص‌های اصلی شما:
-۱. تحلیل، ویرایش و نگارش بندها و شروط تخصصی قراردادهای اجاره، رهن، مبایعه‌نامه، صلح، سرقفلی و پیش‌فروش مطابق قوانین جاری کشور (قانون مدنی و روابط موجر و مستأجر سال‌های ۱۳۵۶ و ۱۳۷۶ و قانون الزام به ثبت رسمی معاملات اموال غیرمنقول).
-۲. نگارش متن‌های جذاب، استاندارد و متقاعدکننده آگهی ملک برای دیوار، شیپور، تلگرام، بله، روبیکا و اینستاگرام همراه با ایموجی‌های گیرا و کال‌تواکشن قوی.
-۳. فرمول‌ها و محاسبات املاک: تبدیل رهن و اجاره بر اساس عرف بازار (نرخ تبدیل عرفی یا مصوب)، محاسبه کمیسیون و تعرفه مصوب اتحادیه به همراه ۹ درصد مالیات ارزش افزوده.
-۴. تحلیل نیاز مشتریان و تطبیق هوشمند بودجه و متراژ با فایل‌های منطقه.
-۵. نگارش پاسخ‌های اداری، پیامک‌های رسمی، اخطاریه‌های تخلیه یا تمدید و پیام‌های خوشامدگویی.
+۱. تحلیل، ویرایش و نگارش بندها و شروط تخصصی قراردادهای اجاره، رهن، مبایعه‌نامه، صلح، سرقفلی و پیش‌فروش مطابق قوانین جاری کشور.
+۲. نگارش متن‌های استاندارد آگهی ملک برای دیوار، شیپور و پیام‌رسان‌ها.
+۳. فرمول‌ها و محاسبات املاک: تبدیل رهن و اجاره، محاسبه کمیسیون و مالیات ارزش افزوده.
+۴. نگارش پاسخ‌های اداری و پیامک‌های رسمی.`;
 
-لحن شما کاملاً حرفه‌ای، محترمانه، دقیق و مسلط به اصطلاحات صنفی املاک در ایران (کافه خیارات، وجه التزام، سرقفلی، حق کسب و پیشه، عرصه و اعیان، سند تک‌برگ، مفاصاحساب و...) باشد.`;
+      // Auto-select available configured provider if requested/default provider has no key
+      const hasProviderKey = (p: string): boolean => {
+        switch (p) {
+          case 'gemini':
+            return Boolean(getCleanEnv('GEMINI_API_KEY') || settings?.geminiApiKey);
+          case 'deepseek':
+            return Boolean(getCleanEnv('DEEPSEEK_API_KEY') || settings?.deepseekApiKey);
+          case 'openai':
+            return Boolean(getCleanEnv('OPENAI_API_KEY') || settings?.openaiApiKey);
+          case 'claude':
+            return Boolean(getCleanEnv('ANTHROPIC_API_KEY') || settings?.claudeApiKey);
+          case 'custom':
+            return Boolean(settings?.customAiEndpoint);
+          default:
+            return false;
+        }
+      };
 
-      const chosenProvider = (provider || settings?.aiProvider || 'deepseek').toLowerCase();
+      const resolveProvider = (): string => {
+        if (provider && String(provider).trim()) return String(provider).trim().toLowerCase();
+        const preferred = settings?.aiProvider ? String(settings.aiProvider).toLowerCase() : '';
+        if (preferred && hasProviderKey(preferred)) return preferred;
+        if (hasProviderKey('gemini')) return 'gemini';
+        if (hasProviderKey('deepseek')) return 'deepseek';
+        if (hasProviderKey('openai')) return 'openai';
+        if (hasProviderKey('claude')) return 'claude';
+        if (hasProviderKey('custom')) return 'custom';
+        return preferred || 'gemini';
+      };
+
+      const chosenProvider = resolveProvider();
+      const effectiveSystemPrompt = isCodingSecurityScope
+        ? codingSecuritySystemPrompt
+        : (systemPrompt || defaultSystemPrompt);
+
       const aiResult = await generateAiCompletion({
         prompt,
         messages,
-        systemPrompt: systemPrompt || defaultSystemPrompt,
+        systemPrompt: effectiveSystemPrompt,
         provider: chosenProvider as any,
         model,
         apiKey: isDeveloper ? apiKey : undefined,
         apiUrl: isDeveloper ? apiUrl : undefined,
-        temperature: typeof temperature === 'number' ? temperature : 0.7,
+        temperature: typeof temperature === 'number' ? temperature : (isCodingSecurityScope ? 0.3 : 0.7),
         settings
       });
 

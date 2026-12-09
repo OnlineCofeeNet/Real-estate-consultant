@@ -16,6 +16,7 @@ export const users = pgTable('users', {
   uid: text('uid').unique(),
   username: text('username').notNull().unique(),
   displayName: text('display_name'),
+  avatar: text('avatar'),
   description: text('description'),
   passwordHash: text('password_hash'),
   salt: text('salt'),

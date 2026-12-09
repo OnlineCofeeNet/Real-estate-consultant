@@ -184,6 +184,7 @@ router.post('/login', async (req: Request, res: Response) => {
         id: user.id,
         username: user.username,
         displayName: user.displayName || user.username,
+        avatar: user.avatar || '',
         role,
         roleLabel: ROLE_LABELS_FA[role] || role,
         email: user.email,
@@ -218,6 +219,7 @@ router.get('/available-users', async (req: Request, res: Response) => {
         id: u.id,
         username: u.username,
         displayName: u.displayName || (u.username === 'management' ? 'management/admin' : u.username),
+        avatar: u.avatar || '',
         role: u.role,
         roleLabel: ROLE_LABELS_FA[u.role] || u.role,
         description: u.description || '',
@@ -280,6 +282,7 @@ router.post('/claim-password', async (req: Request, res: Response) => {
         id: user.id,
         username: user.username,
         displayName: user.displayName || user.username,
+        avatar: user.avatar || '',
         role,
         roleLabel: ROLE_LABELS_FA[role] || role,
         email: user.email,
@@ -334,6 +337,7 @@ router.post('/select-user', async (req: Request, res: Response) => {
         id: user.id,
         username: user.username,
         displayName: user.displayName || user.username,
+        avatar: user.avatar || '',
         role,
         roleLabel: ROLE_LABELS_FA[role] || role,
         email: user.email,
@@ -378,6 +382,7 @@ router.post('/login-pattern', async (req: Request, res: Response) => {
         id: user.id,
         username: user.username,
         displayName: 'management/admin (الگو)',
+        avatar: user.avatar || '',
         role: user.role,
         roleLabel: ROLE_LABELS_FA[user.role] || user.role,
       },
@@ -416,6 +421,7 @@ router.post('/login-biometric', async (req: Request, res: Response) => {
         id: user.id,
         username: user.username,
         displayName: 'management/admin (اثر انگشت)',
+        avatar: user.avatar || '',
         role: user.role,
         roleLabel: ROLE_LABELS_FA[user.role] || user.role,
       },
@@ -499,6 +505,7 @@ router.get('/me', authenticateUser, (req: AuthenticatedRequest, res: Response) =
       id: req.user.id,
       username: req.user.username,
       displayName: req.user.displayName || req.user.username,
+      avatar: req.user.avatar || '',
       role: req.user.role,
       roleLabel: ROLE_LABELS_FA[req.user.role] || req.user.role,
       email: req.user.email,
@@ -520,6 +527,7 @@ router.get('/me/profile', authenticateUser, async (req: AuthenticatedRequest, re
         id: user.id,
         username: user.username,
         displayName: user.displayName || user.username,
+        avatar: user.avatar || '',
         role: user.role,
         phone: user.phone || '',
         email: user.email || '',
@@ -532,7 +540,12 @@ router.get('/me/profile', authenticateUser, async (req: AuthenticatedRequest, re
   }
 });
 
+const SAFE_AVATAR_DATA_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const SAFE_AVATAR_PRESET_RE = /^preset:[a-z0-9_-]{2,40}$/;
+
 const profileUpdateSchema = z.object({
+  displayName: z.string().trim().min(2).max(80).optional(),
+  avatar: z.string().trim().max(180_000).optional().or(z.literal('')),
   phone: z.string().trim().min(5).max(32),
   email: z.string().trim().email().max(120).optional().or(z.literal('')),
   securityQuestion1: z.string().trim().min(3).max(200),
@@ -553,7 +566,7 @@ router.put('/me/profile', authenticateUser, async (req: AuthenticatedRequest, re
       return res.status(404).json({ success: false, error: 'حساب کاربری یافت نشد.' });
     }
 
-    const { phone, email, securityQuestion1, securityAnswer1, securityQuestion2, securityAnswer2 } = parsed.data;
+    const { displayName, avatar, phone, email, securityQuestion1, securityAnswer1, securityQuestion2, securityAnswer2 } = parsed.data;
     const salt = user.salt || randomBytes(16).toString('base64');
 
     const updateSet: Record<string, any> = {
@@ -562,6 +575,21 @@ router.put('/me/profile', authenticateUser, async (req: AuthenticatedRequest, re
       securityQuestion1: encryptSensitive(securityQuestion1),
       securityQuestion2: encryptSensitive(securityQuestion2),
     };
+
+    if (displayName !== undefined && displayName.trim()) {
+      updateSet.displayName = displayName.trim();
+    }
+
+    if (avatar !== undefined) {
+      if (avatar === '') {
+        updateSet.avatar = null;
+      } else if (SAFE_AVATAR_PRESET_RE.test(avatar) || SAFE_AVATAR_DATA_RE.test(avatar)) {
+        updateSet.avatar = avatar;
+      } else {
+        return res.status(400).json({ success: false, error: 'فرمت آواتار نامعتبر است.' });
+      }
+    }
+
     if (!user.salt) {
       updateSet.salt = salt;
     }
@@ -578,7 +606,14 @@ router.put('/me/profile', authenticateUser, async (req: AuthenticatedRequest, re
     }
 
     await db.update(users).set(updateSet).where(eq(users.id, user.id));
-    return res.json({ success: true, message: 'پروفایل و تنظیمات امنیتی با موفقیت به‌روزرسانی شد.' });
+    return res.json({
+      success: true,
+      message: 'پروفایل و تنظیمات امنیتی با موفقیت به‌روزرسانی شد.',
+      profile: {
+        displayName: updateSet.displayName ?? user.displayName ?? user.username,
+        avatar: updateSet.avatar !== undefined ? (updateSet.avatar || '') : (user.avatar || ''),
+      },
+    });
   } catch (error) {
     return res.status(500).json(safeError(error));
   }
@@ -958,6 +993,8 @@ router.post('/bot-recovery/verify-and-reset', async (req: Request, res: Response
       user: {
         id: user.id,
         username: user.username,
+        displayName: user.displayName || user.username,
+        avatar: user.avatar || '',
         role: user.role,
         roleLabel: ROLE_LABELS_FA[user.role] || user.role,
         email: user.email,

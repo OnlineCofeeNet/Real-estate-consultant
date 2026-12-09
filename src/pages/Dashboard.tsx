@@ -39,7 +39,6 @@ import {
   ChevronUp,
   Sliders,
   Sparkles,
-  Infinity as InfinityIcon,
   ShieldCheck,
   Bot,
   BarChart3,
@@ -254,8 +253,7 @@ export const Dashboard = () => {
         'مستاجران': tenantCustomers.length,
         'موجران': landlordCustomers.length,
         'تعداد قراردادها': totalContracts,
-        'مجموع کمیسیون (تومان)': totalRevenue,
-        'ظرفیت سیستم': 'نامحدود (∞)'
+        'مجموع کمیسیون (تومان)': totalRevenue
       }
     ]);
     const wb = XLSX.utils.book_new();
@@ -429,9 +427,6 @@ export const Dashboard = () => {
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="font-extrabold text-sm sm:text-base tracking-tight">واحدهای ثبت شده و فایلینگ</h3>
-                <span className="text-[10px] bg-sky-400/40 text-sky-100 px-2 py-0.5 rounded-full border border-sky-300/30 font-bold">
-                  ظرفیت: بی‌نهایت ∞
-                </span>
               </div>
               <p className="text-[11px] text-sky-100/80">فروش، رهن کامل و اجاره</p>
             </div>
@@ -479,7 +474,7 @@ export const Dashboard = () => {
               <div className="bg-white p-3.5 rounded-2xl border border-sky-200/80 shadow-2xs hover:border-sky-400 transition-all">
                 <div className="flex items-center justify-between text-slate-500 mb-1">
                   <span className="text-xs font-bold text-slate-700">کل واحدها</span>
-                  <InfinityIcon size={14} className="text-sky-600" />
+                  <Building2 size={14} className="text-sky-600" />
                 </div>
                 <div className="text-2xl sm:text-3xl font-extrabold text-sky-950 font-mono">
                   {toPersianDigits(totalProperties)}
@@ -611,9 +606,6 @@ export const Dashboard = () => {
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="font-extrabold text-sm sm:text-base tracking-tight">مشتریان و متقاضیان</h3>
-                <span className="text-[10px] bg-emerald-400/40 text-emerald-100 px-2 py-0.5 rounded-full border border-emerald-300/30 font-bold">
-                  ظرفیت: بی‌نهایت ∞
-                </span>
               </div>
               <p className="text-[11px] text-emerald-100/80">خریداران، مستاجران، موجران و فروشندگان</p>
             </div>
@@ -661,7 +653,7 @@ export const Dashboard = () => {
               <div className="bg-white p-3.5 rounded-2xl border border-emerald-200/80 shadow-2xs hover:border-emerald-400 transition-all">
                 <div className="flex items-center justify-between text-slate-500 mb-1">
                   <span className="text-xs font-bold text-slate-700">کل مشتریان</span>
-                  <InfinityIcon size={14} className="text-emerald-600" />
+                  <Users size={14} className="text-emerald-600" />
                 </div>
                 <div className="text-2xl sm:text-3xl font-extrabold text-emerald-950 font-mono">
                   {toPersianDigits(totalCustomers)}
@@ -1078,10 +1070,6 @@ export const Dashboard = () => {
         <div>
           <div className="flex items-center gap-2.5">
             <h2 className="text-xl sm:text-2xl font-extrabold text-slate-800">داشبورد جامع مدیریت املاک</h2>
-            <span className="text-[11px] bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full font-bold flex items-center gap-1 border border-emerald-200">
-              <InfinityIcon size={13} className="text-emerald-600" />
-              ظرفیت: نامحدود
-            </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
             آمار لحظه‌ای و تفکیکی املاک ثبتی (فروش، رهن، اجاره)، مشتریان و متقاضیان، قراردادها و اتوماسیون

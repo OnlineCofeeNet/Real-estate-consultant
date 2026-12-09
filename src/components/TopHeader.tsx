@@ -5,28 +5,21 @@ import {
   Calendar as CalendarIcon, 
   Building2, 
   Users, 
-  Database, 
   Settings, 
-  Info, 
-  Sparkles, 
-  Infinity as InfinityIcon,
-  ShieldCheck,
-  CheckCircle2,
   Type,
   Sliders,
-  BarChart3,
-  BellRing,
   Mail,
   Calculator,
   EyeOff,
   Menu,
-  Terminal
+  Terminal,
+  Bot
 } from 'lucide-react';
 import { db, useLiveQuery } from '../db/db';
 import { toPersianDigits } from '../utils/format';
 import { InAppNotificationCenter } from './InAppNotificationCenter';
 import { RealEstateCalculatorWidget } from './RealEstateCalculatorWidget';
-import { DeepSeekAiAssistantModal } from './DeepSeekAiAssistantModal';
+import { SmartTechAssistantModal } from './SmartTechAssistantModal';
 import { UserMenu } from './AuthGate';
 import { getSession, canAccess } from '../services/auth';
 import { isGlassEnvironment } from '../utils/themeManager';
@@ -37,16 +30,15 @@ interface TopHeaderProps {
   onOpenShortcutsModal?: () => void;
   onHide?: () => void;
   onToggleDrawer?: () => void;
-  drawerSide?: 'left' | 'right';
+  drawerSide?: 'left' | 'none';
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({ 
   onOpenFontModal, 
   onOpenMenuModal,
-  onOpenShortcutsModal,
   onHide,
   onToggleDrawer,
-  drawerSide = 'right'
+  drawerSide = 'none'
 }) => {
   const location = useLocation();
   const settings = useLiveQuery(() => db.settings.get(1));
@@ -54,7 +46,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const customersCount = useLiveQuery(() => db.customers.count()) || 0;
 
   const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
-  const [isDeepSeekOpen, setIsDeepSeekOpen] = useState(false);
+  const [isSmartAssistantOpen, setIsSmartAssistantOpen] = useState(false);
   const session = getSession();
   const userRole = session?.role || 'user';
   const canOpenSettings = canAccess(userRole, 'settings');
@@ -161,29 +153,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 <span>{currentDateTime.timeStr || '--:--:--'}</span>
               </div>
             </div>
-
-            {/* نشان ظرفیت نامحدود پایگاه داده */}
-            <div className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-[11px] text-emerald-800 font-bold">
-              <InfinityIcon size={14} className="text-emerald-600" />
-              <span>ظرفیت: نامحدود ∞</span>
-            </div>
           </div>
 
           {/* سمت دوم: نام مشاور املاک به همراه ابزارها و دکمه‌های هدر */}
           <div className="flex items-center gap-2 sm:gap-2.5 w-full md:w-auto justify-between md:justify-end text-xs">
-            
-            {/* دکمه منوی کشویی راست (در صورت تنظیم منوی کشویی راست) */}
-            {onToggleDrawer && drawerSide === 'right' && (
-              <button
-                type="button"
-                onClick={onToggleDrawer}
-                className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs font-bold text-xs shrink-0"
-                title="باز کردن منوی کشویی راست"
-              >
-                <Menu size={16} className="text-emerald-700" />
-                <span className="hidden sm:inline">منوی کشویی</span>
-              </button>
-            )}
 
             {/* کادر اختصاصی نام مشاور املاک */}
             <div className="flex items-center gap-2 bg-gradient-to-r from-emerald-50 via-teal-50 to-slate-50 border border-emerald-300/80 px-3.5 py-1.5 rounded-2xl shadow-2xs">
@@ -237,16 +210,15 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               </Link>
             </div>
 
-            {/* دکمه دستیار هوش مصنوعی DeepSeek */}
+            {/* دکمه دستیار هوشمند تخصصی برنامه‌نویسی، کد، API و امنیت */}
             <button
               type="button"
-              onClick={() => setIsDeepSeekOpen(true)}
-              className="px-2.5 py-1.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-800 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-xs transition-all cursor-pointer ring-1 ring-blue-400/40"
-              title="دستیار هوش مصنوعی DeepSeek (نگارش آگهی، استدلال حقوقی و قراردادها)"
+              onClick={() => setIsSmartAssistantOpen(true)}
+              className="px-2.5 py-1.5 bg-gradient-to-r from-indigo-600 via-slate-800 to-indigo-700 hover:from-indigo-700 hover:to-slate-900 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-xs transition-all cursor-pointer ring-1 ring-indigo-400/40"
+              title="دستیار هوشمند (محدود به برنامه‌نویسی، کدها، API و موارد امنیتی)"
             >
-              <Sparkles size={14} className="text-yellow-300 animate-pulse" />
-              <span className="hidden sm:inline">هوش مصنوعی DeepSeek</span>
-              <span className="sm:hidden font-mono text-[10px]">DeepSeek</span>
+              <Bot size={14} className="text-indigo-200" />
+              <span>دستیار هوشمند</span>
             </button>
 
             {/* دکمه ابزارک ماشین‌حساب تخصصی املاک */}
@@ -360,10 +332,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         onClose={() => setIsCalculatorOpen(false)}
       />
 
-      {/* DeepSeek AI Real Estate Assistant Modal */}
-      <DeepSeekAiAssistantModal
-        isOpen={isDeepSeekOpen}
-        onClose={() => setIsDeepSeekOpen(false)}
+      {/* Smart Tech Assistant Modal (Programming, Code, API & Security Only) */}
+      <SmartTechAssistantModal
+        isOpen={isSmartAssistantOpen}
+        onClose={() => setIsSmartAssistantOpen(false)}
       />
     </>
   );

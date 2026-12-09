@@ -12,6 +12,7 @@ export type StoredSession = {
   userId: number;
   username: string;
   displayName?: string;
+  avatar?: string;
   role: UserRole;
   roleLabel?: string;
   createdAt: number;
@@ -36,6 +37,7 @@ export interface SelectableUser {
   id: number;
   username: string;
   displayName: string;
+  avatar?: string;
   role: UserRole;
   roleLabel: string;
   description: string;
@@ -421,6 +423,7 @@ export async function login(username: string, password: string): Promise<StoredS
       id: data.user.id,
       username: data.user.username,
       displayName: data.user.displayName || data.user.username,
+      avatar: data.user.avatar || '',
       role: data.user.role,
       roleLabel: data.user.roleLabel,
     });
@@ -437,6 +440,7 @@ function establishSession(user: {
   id: number;
   username: string;
   displayName?: string;
+  avatar?: string;
   role: UserRole;
   roleLabel?: string;
 }): StoredSession {
@@ -445,6 +449,7 @@ function establishSession(user: {
     userId: user.id,
     username: user.username,
     displayName: user.displayName || user.username,
+    avatar: user.avatar || '',
     role: user.role,
     roleLabel: user.roleLabel,
     createdAt: now,
@@ -453,6 +458,17 @@ function establishSession(user: {
   currentSession = session;
   notifySessionChange();
   return session;
+}
+
+export function updateStoredSessionProfile(updates: { displayName?: string; avatar?: string }): void {
+  if (!currentSession) return;
+  currentSession = {
+    ...currentSession,
+    ...(updates.displayName !== undefined ? { displayName: updates.displayName || currentSession.username } : {}),
+    ...(updates.avatar !== undefined ? { avatar: updates.avatar } : {}),
+    lastActivityAt: Date.now(),
+  };
+  notifySessionChange();
 }
 
 export async function fetchAvailableUsers(): Promise<{
@@ -548,6 +564,7 @@ export async function loginWithUserSelection(username: string): Promise<StoredSe
       id: data.user.id,
       username: data.user.username,
       displayName: data.user.displayName || data.user.username,
+      avatar: data.user.avatar || '',
       role: data.user.role,
       roleLabel: data.user.roleLabel,
     });
@@ -577,6 +594,7 @@ export async function claimInitialPassword(username: string, password: string): 
     id: data.user.id,
     username: data.user.username,
     displayName: data.user.displayName || data.user.username,
+    avatar: data.user.avatar || '',
     role: data.user.role,
     roleLabel: data.user.roleLabel,
   });
@@ -596,6 +614,7 @@ export async function loginWithPattern(patternCode: string): Promise<StoredSessi
       id: data.user.id,
       username: data.user.username,
       displayName: data.user.displayName || 'management/admin (الگو)',
+      avatar: data.user.avatar || '',
       role: data.user.role,
       roleLabel: data.user.roleLabel,
     });
@@ -618,6 +637,7 @@ export async function loginWithBiometric(credentialId?: string): Promise<StoredS
       id: data.user.id,
       username: data.user.username,
       displayName: data.user.displayName || 'management/admin (اثر انگشت)',
+      avatar: data.user.avatar || '',
       role: data.user.role,
       roleLabel: data.user.roleLabel,
     });
@@ -668,6 +688,7 @@ export async function verifyServerSession(): Promise<StoredSession | null> {
         id: data.user.id,
         username: data.user.username,
         displayName: data.user.displayName || data.user.username,
+        avatar: data.user.avatar || '',
         role: data.user.role,
         roleLabel: data.user.roleLabel,
       });
@@ -803,6 +824,7 @@ export async function getMyProfile(): Promise<{
   id: number;
   username: string;
   displayName?: string;
+  avatar?: string;
   role: UserRole;
   phone: string;
   email: string;
@@ -817,18 +839,28 @@ export async function getMyProfile(): Promise<{
 }
 
 export async function updateMyProfile(payload: {
+  displayName?: string;
+  avatar?: string;
   phone: string;
   email?: string;
   securityQuestion1: string;
   securityAnswer1?: string;
   securityQuestion2: string;
   securityAnswer2?: string;
-}): Promise<void> {
+}): Promise<{ displayName?: string; avatar?: string }> {
   try {
     const { data } = await axios.put('/api/auth/me/profile', payload);
     if (!data?.success) {
       throw new Error(data?.error || 'خطا در بروزرسانی پروفایل.');
     }
+    if (data?.profile) {
+      updateStoredSessionProfile({
+        displayName: data.profile.displayName,
+        avatar: data.profile.avatar,
+      });
+      return data.profile;
+    }
+    return {};
   } catch (err: any) {
     throw new Error(formatAuthError(err, 'خطا در بروزرسانی پروفایل.'));
   }
@@ -916,6 +948,7 @@ export async function verifyBotRecoveryAndResetPassword(
           id: data.user.id,
           username: data.user.username,
           displayName: data.user.displayName || data.user.username,
+          avatar: data.user.avatar || '',
           role: data.user.role,
           roleLabel: data.user.roleLabel,
         });

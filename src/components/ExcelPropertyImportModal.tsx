@@ -512,9 +512,6 @@ export const ExcelPropertyImportModal: React.FC<ExcelPropertyImportModalProps> =
             <div>
               <h3 className="font-bold text-lg flex items-center gap-2">
                 ورود املاک از طریق اکسل
-                <span className="text-[11px] bg-sky-500/40 text-sky-100 px-2 py-0.5 rounded-full border border-sky-300/30">
-                  ظرفیت نامحدود (∞)
-                </span>
               </h3>
               <p className="text-xs text-sky-100/90 mt-0.5">
                 ورود دسته‌جمعی مشخصات واحدهای فروشی، رهن و اجاره به صورت مستقیم و بدون محدودیت

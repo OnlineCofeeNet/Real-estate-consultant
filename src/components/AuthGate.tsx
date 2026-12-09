@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { UserProfileModal } from './UserProfileModal';
+import { UserProfileModal, UserAvatarBadge } from './UserProfileModal';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { 
   LockKeyhole, 
@@ -223,9 +223,13 @@ const UserSelectionGate = ({ initialUsers = [] }: { initialUsers?: SelectableUse
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2 mb-3">
-                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${st.iconBg}`}>
-                        {st.icon}
-                      </div>
+                      {u.avatar ? (
+                        <UserAvatarBadge avatar={u.avatar} name={u.displayName || u.username} size="md" />
+                      ) : (
+                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${st.iconBg}`}>
+                          {st.icon}
+                        </div>
+                      )}
                       <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${st.badge}`}>
                         کاربر {idx + 1}
                       </span>
@@ -448,11 +452,15 @@ export const UserMenu = () => {
     <>
       <div className="flex items-center gap-1.5 sm:gap-2 text-xs">
         <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 font-bold">
-          <span className="font-mono text-slate-900">{session.displayName || session.username}</span>
+          <UserAvatarBadge avatar={session.avatar} name={session.displayName || session.username} size="xs" />
+          <span className="text-slate-900">{session.displayName || session.username}</span>
           <span className="text-slate-400">·</span>
           <span className="text-slate-600">{roleLabel[session.role]}</span>
         </span>
-        <button onClick={() => setShowProfile(true)} className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer transition-colors">پروفایل</button>
+        <button onClick={() => setShowProfile(true)} className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer transition-colors flex items-center gap-1.5">
+          <UserAvatarBadge avatar={session.avatar} name={session.displayName || session.username} size="xs" className="sm:hidden" />
+          <span>پروفایل</span>
+        </button>
         <button onClick={switchUser} className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold cursor-pointer transition-colors flex items-center gap-1" title="تغییر کاربر / خروج">
           <LogOut size={13} />
           <span>تغییر کاربر</span>

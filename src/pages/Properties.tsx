@@ -7,7 +7,7 @@ import { PropertyMediaGallery } from '../components/PropertyMediaGallery';
 import {
   Building2, Save, X, MapPin, Home, Banknote, Ruler,
   Car, Hash, FileText, CheckSquare, Plus, Search, Pencil, Trash2, Filter, ImagePlus,
-  Bot, RotateCcw, Check, Sparkles, Send, Users, FileSpreadsheet, Download, Infinity as InfinityIcon,
+  Bot, RotateCcw, Check, Sparkles, Send, Users, FileSpreadsheet, Download,
   LayoutGrid, ShieldCheck, Share2, UserCheck, AlertTriangle, Eye
 } from 'lucide-react';
 import { db, useLiveQuery } from '../db/db';
@@ -497,10 +497,6 @@ export default function Properties() {
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-xl font-bold text-slate-800">املاک و فایل‌ها</h1>
-              <span className="text-[11px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold flex items-center gap-1 border border-emerald-200" title="امکان ثبت بی‌نهایت فایل ملکی در پایگاه داده محلی">
-                <InfinityIcon size={13} className="text-emerald-600" />
-                ظرفیت: بی‌نهایت (∞)
-              </span>
             </div>
             <p className="text-xs text-slate-500 mt-1">
               مجموع {properties.length} ملک ثبت شده (نمایش {filtered.length} مورد) · فروش، رهن کامل و اجاره

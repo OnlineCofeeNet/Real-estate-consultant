@@ -151,12 +151,14 @@ const Layout = () => {
   // Transition effect and layout options from settings
   const transitionEffect = settings?.pageTransitionEffect || 'fade';
   
-  // Requirement: امکان تغییر منو پایین به منوی کشویی چپ و یا منوی کشویی راست و یا منوی بالا
-  const navLayout: 'bottom' | 'drawer_left' | 'drawer_right' | 'top' = 
-    settings?.navLayout || 
-    (settings?.mobileNavPosition === 'top' ? 'top' : (settings?.menuPosition === 'left' ? 'drawer_left' : 'drawer_right'));
+  // چیدمان منو: منوی پایین، منوی کشویی چپ یا منوی بالا
+  const rawNavLayout = settings?.navLayout;
+  const navLayout: 'bottom' | 'drawer_left' | 'top' =
+    rawNavLayout === 'drawer_left' || rawNavLayout === 'top' || rawNavLayout === 'bottom'
+      ? rawNavLayout
+      : (settings?.mobileNavPosition === 'top' ? 'top' : (settings?.menuPosition === 'left' ? 'drawer_left' : 'bottom'));
 
-  const menuPosition = navLayout === 'drawer_left' ? 'left' : (settings?.menuPosition || 'right');
+  const menuPosition = navLayout === 'drawer_left' ? 'left' : 'right';
   const showTopHeader = settings?.showTopHeader !== false;
   const showBottomNav = (settings?.showBottomNav !== false || navLayout === 'bottom') && navLayout !== 'top';
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -421,13 +423,8 @@ const Layout = () => {
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 overflow-hidden">
               <span className="w-2 h-2 bg-emerald-400 rounded-full animate-pulse shrink-0"></span>
-              {!isCollapsed && <span className="truncate">ظرفیت: نامحدود (∞)</span>}
+              {!isCollapsed && <span className="truncate">سامانه مدیریت املاک</span>}
             </span>
-            {!isCollapsed && (
-              <span className="text-[10px] bg-slate-800 px-1.5 py-0.5 rounded text-emerald-400 font-bold shrink-0">
-                Dexie DB
-              </span>
-            )}
           </div>
         </div>
       </aside>
@@ -442,7 +439,7 @@ const Layout = () => {
             onOpenMenuModal={() => setIsMenuModalOpen(true)}
             onHide={() => db.settings.update(1, { showTopHeader: false })}
             onToggleDrawer={() => setIsDrawerOpen(prev => !prev)}
-            drawerSide={navLayout === 'drawer_left' ? 'left' : 'right'}
+            drawerSide={navLayout === 'drawer_left' ? 'left' : 'none'}
           />
         ) : (
           <div className="bg-slate-900 text-white px-3 sm:px-5 py-1.5 flex items-center justify-between text-xs border-b border-slate-800 transition-all z-10">
@@ -453,7 +450,7 @@ const Layout = () => {
               <span className="text-slate-400 text-[11px] hidden sm:inline">منوی بالایی پنهان شده است</span>
             </div>
             <div className="flex items-center gap-2">
-              {(navLayout === 'drawer_left' || navLayout === 'drawer_right') && (
+              {navLayout === 'drawer_left' && (
                 <button
                   type="button"
                   onClick={() => setIsDrawerOpen(true)}
@@ -544,8 +541,8 @@ const Layout = () => {
         )}
       </div>
 
-      {/* Requirement 4: منوی کشویی چپ و منوی کشویی راست (Sliding Off-Canvas Drawer) */}
-      {(isDrawerOpen || navLayout === 'drawer_left' || navLayout === 'drawer_right') && (
+      {/* منوی کشویی چپ و فهرست کامل منوها (Sliding Off-Canvas Drawer) */}
+      {(isDrawerOpen || navLayout === 'drawer_left') && (
         <>
           {/* Backdrop Overlay */}
           {isDrawerOpen && (
@@ -557,10 +554,8 @@ const Layout = () => {
 
           {/* Sliding Drawer Container */}
           <div 
-            className={`fixed top-0 bottom-0 w-72 max-w-[85vw] ${isGlassMode ? 'bg-slate-900/75 backdrop-blur-2xl border-white/15' : 'bg-slate-900 border-slate-800'} text-white shadow-2xl z-50 flex flex-col transition-transform duration-300 ease-in-out ${
-              navLayout === 'drawer_left'
-                ? `left-0 border-r ${isDrawerOpen ? 'translate-x-0' : '-translate-x-full'}`
-                : `right-0 border-l ${isDrawerOpen ? 'translate-x-0' : 'translate-x-full'}`
+            className={`fixed top-0 bottom-0 w-72 max-w-[85vw] ${isGlassMode ? 'bg-slate-900/75 backdrop-blur-2xl border-white/15' : 'bg-slate-900 border-slate-800'} text-white shadow-2xl z-50 flex flex-col transition-transform duration-300 ease-in-out left-0 border-r ${
+              isDrawerOpen ? 'translate-x-0' : '-translate-x-full'
             }`}
           >
             {/* Drawer Header */}
@@ -572,7 +567,7 @@ const Layout = () => {
                 <div className="truncate">
                   <h3 className="font-bold text-sm text-white truncate max-w-[150px]">{agencyName}</h3>
                   <span className="text-[10px] text-emerald-400 font-bold">
-                    {navLayout === 'drawer_left' ? 'منوی کشویی چپ' : 'منوی کشویی راست'}
+                    {navLayout === 'drawer_left' ? 'منوی کشویی چپ' : 'دسترسی سریع منوها'}
                   </span>
                 </div>
               </div>
@@ -637,19 +632,17 @@ const Layout = () => {
         </>
       )}
 
-      {/* Floating Trigger Button for Drawer (when drawer is closed) */}
-      {(navLayout === 'drawer_left' || navLayout === 'drawer_right') && !isDrawerOpen && (
+      {/* Floating Trigger Button for Left Drawer (when drawer is closed) */}
+      {navLayout === 'drawer_left' && !isDrawerOpen && (
         <button
           type="button"
           onClick={() => setIsDrawerOpen(true)}
-          className={`fixed bottom-5 z-40 p-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl shadow-xl flex items-center gap-2 cursor-pointer transition-all hover:scale-105 active:scale-95 ${
-            navLayout === 'drawer_left' ? 'left-5' : 'right-5'
-          }`}
-          title={navLayout === 'drawer_left' ? 'باز کردن منوی کشویی چپ' : 'باز کردن منوی کشویی راست'}
+          className="fixed bottom-5 left-5 z-40 p-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl shadow-xl flex items-center gap-2 cursor-pointer transition-all hover:scale-105 active:scale-95"
+          title="باز کردن منوی کشویی چپ"
         >
           <Menu size={20} />
           <span className="text-xs font-black hidden sm:inline">
-            {navLayout === 'drawer_left' ? 'منوی کشویی چپ' : 'منوی کشویی راست'}
+            منوی کشویی چپ
           </span>
         </button>
       )}

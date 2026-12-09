@@ -45,7 +45,6 @@ import {
   Type,
   Check,
   Layers,
-  Infinity as InfinityIcon,
   LayoutDashboard,
   FileText,
   Landmark,
@@ -1287,21 +1286,21 @@ const Settings = () => {
                   </select>
                 </div>
 
-                {/* Requirement: امکان تغییر منو پایین به منوی کشویی چپ و یا منوی کشویی راست و یا منوی بالا */}
+                {/* چیدمان منوی ناوبری: منوی پایین، منوی کشویی چپ یا منوی بالا */}
                 <div className="md:col-span-2 bg-gradient-to-r from-purple-50 via-indigo-50 to-slate-50 border-2 border-indigo-200 rounded-2xl p-4 sm:p-5 shadow-xs">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
                     <div>
                       <h4 className="font-extrabold text-sm sm:text-base text-indigo-950 flex items-center gap-2">
                         <Sliders className="text-indigo-600" size={18} />
-                        <span>نحوه و موقعیت منوی ناوبری (منوی پایین / کشویی چپ / کشویی راست / منوی بالا)</span>
+                        <span>نحوه و موقعیت منوی ناوبری (منوی پایین / کشویی چپ / منوی بالا)</span>
                       </h4>
                       <p className="text-xs text-indigo-900/80 mt-1">
-                        امکان تغییر منوی پایین به منوی کشویی از چپ، کشویی از راست، یا منوی افقی بالای صفحه
+                        امکان تغییر منوی پایین به منوی کشویی از چپ یا منوی افقی بالای صفحه
                       </p>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                     {/* گزینه ۱: منوی پایین */}
                     <div 
                       onClick={() => setFormData({
@@ -1356,33 +1355,6 @@ const Settings = () => {
                       </p>
                     </div>
 
-                    {/* گزینه ۳: منوی کشویی راست */}
-                    <div 
-                      onClick={() => setFormData({
-                        ...formData, 
-                        navLayout: 'drawer_right',
-                        menuPosition: 'right',
-                        showBottomNav: false
-                      })}
-                      className={`p-3.5 rounded-2xl border-2 cursor-pointer transition-all flex flex-col justify-between ${
-                        formData.navLayout === 'drawer_right'
-                          ? 'border-indigo-600 bg-white shadow-md ring-2 ring-indigo-400/20'
-                          : 'border-slate-200 bg-white/70 hover:bg-white hover:border-slate-300'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-                          👉 منوی کشویی راست
-                        </span>
-                        {formData.navLayout === 'drawer_right' && (
-                          <CheckCircle2 size={16} className="text-indigo-600" />
-                        )}
-                      </div>
-                      <p className="text-[11px] text-slate-500 leading-relaxed">
-                        منوی کشویی (Drawer) بازشونده از سمت راست هماهنگ با چیدمان فارسی
-                      </p>
-                    </div>
-
                     {/* گزینه ۴: منوی بالا */}
                     <div 
                       onClick={() => setFormData({
@@ -1419,7 +1391,11 @@ const Settings = () => {
                       </label>
                       <select
                         className="w-full border border-indigo-300 bg-white rounded-xl p-2.5 text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
-                        value={formData.navLayout || (formData.menuPosition === 'left' ? 'drawer_left' : formData.mobileNavPosition === 'top' ? 'top' : 'bottom')}
+                        value={
+                          formData.navLayout === 'drawer_left' || formData.navLayout === 'top' || formData.navLayout === 'bottom'
+                            ? formData.navLayout
+                            : (formData.menuPosition === 'left' ? 'drawer_left' : formData.mobileNavPosition === 'top' ? 'top' : 'bottom')
+                        }
                         onChange={e => {
                           const val = e.target.value as any;
                           setFormData({
@@ -1433,7 +1409,6 @@ const Settings = () => {
                       >
                         <option value="bottom">منوی پایین (Bottom Navigation / نوار پایین صفحه)</option>
                         <option value="drawer_left">منوی کشویی چپ (Drawer اسلاید از سمت چپ)</option>
-                        <option value="drawer_right">منوی کشویی راست (Drawer اسلاید از سمت راست)</option>
                         <option value="top">منوی بالا (نوار ناوبری افقی بالای صفحه زیر سربرگ)</option>
                       </select>
                     </div>
@@ -3093,9 +3068,6 @@ const Settings = () => {
                     <div>
                       <h4 className="font-bold text-sm text-blue-950 flex items-center gap-2">
                         آمار لحظه‌ای داده‌های ثبت‌شده در سامانه
-                        <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold">
-                          ظرفیت نامحدود (∞)
-                        </span>
                       </h4>
                       <p className="text-xs text-blue-800/80 mt-0.5">
                         تمام اطلاعات روی مرورگر شما ذخیره شده و با گرفتن فایل پشتیبان، همیشه در امان خواهند بود.

@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { createHmac, randomBytes, pbkdf2Sync, timingSafeEqual } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { users } from '../db/schema.ts';
 import {
@@ -45,6 +45,7 @@ export interface ServerUserRecord {
   salt: string | null;
   role: UserRole;
   displayName?: string | null;
+  avatar?: string | null;
   description?: string | null;
   email?: string | null;
   phone?: string | null;
@@ -69,6 +70,7 @@ export interface AuthenticatedRequest extends Request {
     id: number;
     username: string;
     displayName?: string | null;
+    avatar?: string | null;
     role: UserRole;
     email?: string | null;
     phone?: string | null;
@@ -136,6 +138,7 @@ function mapUserRow(row: typeof users.$inferSelect): ServerUserRecord {
     uid: row.uid,
     username: row.username,
     displayName: row.displayName,
+    avatar: row.avatar || null,
     description: row.description,
     passwordHash: row.passwordHash,
     salt: row.salt,
@@ -159,6 +162,7 @@ export async function ensureCoreUsersInDb(): Promise<void> {
   if (coreSeedPromise) return coreSeedPromise;
 
   coreSeedPromise = (async () => {
+    await db.execute(sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar text`);
     const now = Date.now();
     const coreSeeds: Array<{
       username: string;
@@ -236,6 +240,7 @@ export async function getAllUsersSafe(): Promise<
     uid: string | null;
     username: string;
     displayName: string | null;
+    avatar: string | null;
     description: string | null;
     role: UserRole;
     roleLabel: string;
@@ -253,6 +258,7 @@ export async function getAllUsersSafe(): Promise<
       uid: users.uid,
       username: users.username,
       displayName: users.displayName,
+      avatar: users.avatar,
       description: users.description,
       role: users.role,
       email: users.email,
@@ -270,6 +276,7 @@ export async function getAllUsersSafe(): Promise<
       uid: row.uid,
       username: row.username,
       displayName: row.displayName,
+      avatar: row.avatar || null,
       description: row.description,
       role,
       roleLabel: ROLE_LABELS_FA[role] || role,
@@ -565,6 +572,7 @@ export async function authenticateUser(req: AuthenticatedRequest, res: Response,
       id: userRecord.id,
       username: userRecord.username,
       displayName: userRecord.displayName || userRecord.username,
+      avatar: userRecord.avatar || null,
       role: currentRole,
       email: userRecord.email || null,
       phone: userRecord.phone || null,

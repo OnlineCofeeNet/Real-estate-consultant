@@ -20,7 +20,6 @@ import {
   Check,
   Layers,
   Sparkles,
-  Infinity as InfinityIcon,
   HelpCircle
 } from 'lucide-react';
 import { db, useLiveQuery } from '../db/db';
@@ -313,19 +312,8 @@ export const About: React.FC = () => {
 
             <div className="space-y-3 text-xs text-slate-300 leading-relaxed border-t border-slate-800 pt-4">
               <p>
-                این سامانه تخصصی با معماری مدرن و رویکرد آفلاین-فرست (Offline-First) طراحی شده است تا تمام اطلاعات آژانس املاک با بالاترین سرعت و امنیت روی دستگاه شما نگهداری شود.
+                این سامانه تخصصی با معماری مدرن و رویکرد پرسرعت طراحی شده است تا تمام اطلاعات آژانس املاک با بالاترین سرعت و امنیت نگهداری شود.
               </p>
-
-              {/* Infinite Capacity Feature */}
-              <div className="p-3.5 rounded-2xl bg-teal-950/60 border border-teal-500/30 flex items-start gap-2.5">
-                <InfinityIcon size={20} className="text-teal-400 mt-0.5 shrink-0" />
-                <div>
-                  <span className="font-bold text-teal-200 block text-xs">ظرفیت کاملاً نامحدود و بی‌نهایت (∞)</span>
-                  <span className="text-[11px] text-teal-100/80 block mt-0.5 leading-relaxed">
-                    امکان ثبت بی‌نهایت ملک، مشتری، متقاضی و قرارداد بدون محدودیت عددی یا حجمی در پایگاه داده محلی Dexie IndexedDB.
-                  </span>
-                </div>
-              </div>
 
               {/* Key Features List */}
               <div className="space-y-2 pt-2">

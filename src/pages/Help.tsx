@@ -1313,9 +1313,9 @@ export default function Help() {
               </details>
 
               <details className="bg-slate-50 p-3.5 rounded-xl cursor-pointer border border-slate-200 open:bg-emerald-50 open:border-emerald-200">
-                <summary className="font-bold text-slate-800 outline-none">تغییر چیدمان منوها (کشویی راست، چپ، پایین، بالا)</summary>
+                <summary className="font-bold text-slate-800 outline-none">تغییر چیدمان منوها (پایین، کشویی چپ، بالا)</summary>
                 <p className="mt-2 leading-relaxed">
-                  در بخش «تنظیمات»، منوی سامانه را می‌توانید بین ۴ حالت منوی پایین، منوی کشویی سمت چپ، منوی کشویی سمت راست و منوی بالای صفحه تغییر دهید تا مطابق سلیقه شما چیده شود.
+                  در بخش «تنظیمات»، منوی سامانه را می‌توانید بین ۳ حالت منوی پایین، منوی کشویی سمت چپ و منوی بالای صفحه تغییر دهید تا مطابق سلیقه شما چیده شود.
                 </p>
               </details>
 
