@@ -13,11 +13,27 @@ if (isProduction && useMockDatabase) {
   throw new Error('DB_MOCK=true is not allowed in production. Configure PostgreSQL instead.');
 }
 
+function resolveSslConfig(databaseUrl?: string) {
+  if (process.env.SQL_SSL === 'false') return undefined;
+  if (process.env.SQL_SSL === 'true') return { rejectUnauthorized: false };
+  if (databaseUrl) {
+    if (/sslmode=disable/i.test(databaseUrl)) return undefined;
+    if (/sslmode=(require|verify-full|verify-ca|prefer)/i.test(databaseUrl)) {
+      return { rejectUnauthorized: false };
+    }
+    if (isProduction && !/@(localhost|127\.0\.0\.1|db|postgres)[:/]/i.test(databaseUrl)) {
+      return { rejectUnauthorized: false };
+    }
+  }
+  return undefined;
+}
+
 function requireDatabaseConfig() {
+  if (process.env.DATABASE_URL?.trim()) return;
   const required = ['SQL_HOST', 'SQL_USER', 'SQL_PASSWORD', 'SQL_DB_NAME'] as const;
   const missing = required.filter((key) => !process.env[key]);
   if (missing.length > 0) {
-    throw new Error(`Missing PostgreSQL configuration: ${missing.join(', ')}`);
+    throw new Error(`Missing PostgreSQL configuration: set DATABASE_URL or ${missing.join(', ')}`);
   }
 }
 
@@ -26,17 +42,28 @@ export const createPool = () => {
   requireDatabaseConfig();
 
   if (!global._postgresPool) {
-    global._postgresPool = new Pool({
-      host: process.env.SQL_HOST,
-      port: Number(process.env.SQL_PORT || 5432),
-      user: process.env.SQL_USER,
-      password: process.env.SQL_PASSWORD,
-      database: process.env.SQL_DB_NAME,
-      max: Number(process.env.SQL_POOL_MAX || 10),
-      connectionTimeoutMillis: Number(process.env.SQL_CONNECTION_TIMEOUT_MS || 15000),
-      idleTimeoutMillis: Number(process.env.SQL_IDLE_TIMEOUT_MS || 30000),
-      ssl: process.env.SQL_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
-    });
+    const databaseUrl = process.env.DATABASE_URL?.trim();
+    const ssl = resolveSslConfig(databaseUrl);
+
+    global._postgresPool = databaseUrl
+      ? new Pool({
+          connectionString: databaseUrl,
+          max: Number(process.env.SQL_POOL_MAX || 10),
+          connectionTimeoutMillis: Number(process.env.SQL_CONNECTION_TIMEOUT_MS || 15000),
+          idleTimeoutMillis: Number(process.env.SQL_IDLE_TIMEOUT_MS || 30000),
+          ssl,
+        })
+      : new Pool({
+          host: process.env.SQL_HOST,
+          port: Number(process.env.SQL_PORT || 5432),
+          user: process.env.SQL_USER,
+          password: process.env.SQL_PASSWORD,
+          database: process.env.SQL_DB_NAME,
+          max: Number(process.env.SQL_POOL_MAX || 10),
+          connectionTimeoutMillis: Number(process.env.SQL_CONNECTION_TIMEOUT_MS || 15000),
+          idleTimeoutMillis: Number(process.env.SQL_IDLE_TIMEOUT_MS || 30000),
+          ssl,
+        });
 
     global._postgresPool.on('error', (err) => {
       console.error('Unexpected error on idle SQL pool client:', err);

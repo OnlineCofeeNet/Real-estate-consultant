@@ -29,8 +29,7 @@ import {
   Terminal,
   X
 } from 'lucide-react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/db';
+import { db, useLiveQuery } from '../db/db';
 import { TopHeader } from './TopHeader';
 import { ALL_MENU_ITEMS, isMenuVisible, type NavMenuItemConfig } from '../utils/menuConfig';
 import { MenuVisibilityModal } from './MenuVisibilityModal';

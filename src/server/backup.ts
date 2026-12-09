@@ -10,7 +10,7 @@ const gzip = promisify(zlib.gzip);
 const DEFAULT_INTERVAL_MINUTES = 30;
 const DEFAULT_RETENTION = 30;
 const BACKUP_DIR = path.join(process.cwd(), 'backups');
-const BOT_FILES = ['bot-settings.json', 'bot-users.json'];
+const BOT_FILES = ['bot-users.json'];
 const MAGIC = Buffer.from('REC-BACKUP-V2');
 const ALGORITHM = 'aes-256-gcm';
 

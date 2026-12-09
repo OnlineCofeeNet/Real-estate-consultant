@@ -136,7 +136,17 @@ export async function saveServerSettings(
   };
 
   // Preserve server-stored secrets when incoming values are empty or masked placeholders
+  // Exception: allow explicitly clearing patternLockCode when patternLockEnabled is turned off with empty string
   for (const field of [...AI_SECRET_FIELDS, ...BOT_SECRET_FIELDS, ...AUTH_SECRET_FIELDS]) {
+    if (
+      field === 'patternLockCode' &&
+      incoming.patternLockEnabled === false &&
+      incoming.patternLockCode === ''
+    ) {
+      next.patternLockCode = '';
+      continue;
+    }
+
     const val = incoming[field];
     const isEmptyOrMasked = typeof val !== 'string' || !val.trim() || val.includes('••••');
     if (isEmptyOrMasked && current[field]) {
@@ -183,6 +193,24 @@ export async function saveServerSettings(
   cachedSettings = next;
   cacheTimestamp = Date.now();
   return next;
+}
+
+export function getPublicAuthSettings(raw: Record<string, any>): Record<string, any> {
+  return {
+    agencyName: raw.agencyName || 'سامانه مدیریت مشاورین املاک فراز',
+    slogan: raw.slogan || '',
+    logoBase64: raw.logoBase64 || '',
+    theme: raw.theme || 'blue',
+    themeEffect: raw.themeEffect || 'none',
+    buttonStyle: raw.buttonStyle || 'default',
+    glassIntensity: raw.glassIntensity || 'medium',
+    darkMode: Boolean(raw.darkMode),
+    font: raw.font || 'vazirmatn',
+    authEnabled: raw.authEnabled === true,
+    biometricLoginEnabled: Boolean(raw.biometricLoginEnabled),
+    patternLockEnabled: Boolean(raw.patternLockEnabled),
+    patternLockConfigured: Boolean(raw.patternLockCode),
+  };
 }
 
 /**

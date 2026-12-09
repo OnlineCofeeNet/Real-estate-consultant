@@ -1,0 +1,29 @@
+databases:
+  - name: faraz-db
+    plan: free
+    databaseName: faraz_real_estate
+    user: faraz_user
+
+services:
+  - type: web
+    name: faraz-real-estate
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm run db:push && npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: DATA_ENCRYPTION_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: faraz-db
+          property: connectionString
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ALLOWED_ORIGIN
+        sync: false

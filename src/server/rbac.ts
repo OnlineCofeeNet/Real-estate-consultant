@@ -407,30 +407,41 @@ export function verifyCsrfToken(token: unknown): boolean {
   return verifyServerData(`csrf:${nonce}`, sig);
 }
 
+function buildCookieFlags(res: Response, maxAgeSeconds: number): string {
+  const req = res.req;
+  const proto = String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase();
+  const host = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').toLowerCase();
+  const isLocalHttp =
+    !req?.secure &&
+    !proto.includes('https') &&
+    (host.startsWith('localhost') || host.startsWith('127.0.0.1') || host.startsWith('0.0.0.0'));
+
+  if (isLocalHttp) {
+    return `Path=/; Max-Age=${maxAgeSeconds}; SameSite=Lax`;
+  }
+  return `Path=/; Max-Age=${maxAgeSeconds}; SameSite=None; Secure; Partitioned`;
+}
+
 export function setCsrfCookie(res: Response, csrfToken: string): string {
-  const cookieHeader = `${CSRF_COOKIE_NAME}=${encodeURIComponent(csrfToken)}; Path=/; Max-Age=86400; SameSite=None; Secure; Partitioned`;
+  const cookieHeader = `${CSRF_COOKIE_NAME}=${encodeURIComponent(csrfToken)}; ${buildCookieFlags(res, 86400)}`;
   res.append('Set-Cookie', cookieHeader);
   return csrfToken;
 }
 
 export function setAuthCookies(res: Response, authToken: string): string {
   const csrfToken = issueCsrfToken();
-  const authCookie = `${AUTH_COOKIE_NAME}=${encodeURIComponent(authToken)}; HttpOnly; Path=/; Max-Age=86400; SameSite=None; Secure; Partitioned`;
-  const csrfCookie = `${CSRF_COOKIE_NAME}=${encodeURIComponent(csrfToken)}; Path=/; Max-Age=86400; SameSite=None; Secure; Partitioned`;
+  const flags = buildCookieFlags(res, 86400);
+  const authCookie = `${AUTH_COOKIE_NAME}=${encodeURIComponent(authToken)}; HttpOnly; ${flags}`;
+  const csrfCookie = `${CSRF_COOKIE_NAME}=${encodeURIComponent(csrfToken)}; ${flags}`;
   res.append('Set-Cookie', authCookie);
   res.append('Set-Cookie', csrfCookie);
   return csrfToken;
 }
 
 export function clearAuthCookies(res: Response): void {
-  res.append(
-    'Set-Cookie',
-    `${AUTH_COOKIE_NAME}=; HttpOnly; Path=/; Max-Age=0; SameSite=None; Secure; Partitioned`
-  );
-  res.append(
-    'Set-Cookie',
-    `${CSRF_COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=None; Secure; Partitioned`
-  );
+  const flags = buildCookieFlags(res, 0);
+  res.append('Set-Cookie', `${AUTH_COOKIE_NAME}=; HttpOnly; ${flags}`);
+  res.append('Set-Cookie', `${CSRF_COOKIE_NAME}=; ${flags}`);
 }
 
 function isAllowedOriginHeader(req: Request, rawOrigin: string): boolean {

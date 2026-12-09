@@ -3,6 +3,7 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import { randomUUID } from 'crypto';
+import { z } from 'zod';
 import { db } from '../db/index.ts';
 import { propertyMedia } from '../db/schema.ts';
 import { eq, sql } from 'drizzle-orm';
@@ -15,11 +16,12 @@ import {
   deleteByKeyOrUrl,
   getQuotaBytes,
   getStorageDriver,
-  publicUrlForKey,
 } from '../server/storage.ts';
 import { compressImage, generateVideoThumbnail } from '../server/mediaProcessing.ts';
+import { authenticateUser, requirePermission } from '../server/rbac.ts';
 
 const router = Router();
+const positiveIntParam = z.coerce.number().int().positive();
 
 const propertyUploadsDir = getLocalRoot();
 fs.mkdirSync(propertyUploadsDir, { recursive: true });
@@ -63,6 +65,8 @@ async function getUsedBytes(): Promise<number> {
   }
 }
 
+router.use(authenticateUser, requirePermission('properties'));
+
 /** وضعیت فضای ذخیره‌سازی آژانس */
 router.get('/quota', async (_req, res) => {
   try {
@@ -75,12 +79,13 @@ router.get('/quota', async (_req, res) => {
       usedPercent: quota > 0 ? Math.min(100, Math.round((used / quota) * 1000) / 10) : 0,
       driver: getStorageDriver(),
     });
-  } catch (e: any) {
-    res.status(500).json({ error: e.message });
+  } catch (e) {
+    console.error('[media quota error]:', e);
+    res.status(500).json({ error: 'خطا در بررسی ظرفیت ذخیره‌سازی' });
   }
 });
 
-/** سرو فایل محلی (وقتی CDN/S3 نیست) */
+/** سرو فایل محلی */
 router.get('/file/:filename', (req, res) => {
   const fp = localFilePath(req.params.filename);
   if (!fp) return res.status(404).json({ error: 'فایل یافت نشد' });
@@ -91,20 +96,19 @@ router.get('/file/:filename', (req, res) => {
 router.post('/upload', upload.array('files', 12), async (req, res) => {
   const files = (req.files as Express.Multer.File[]) || [];
   try {
-    const propertyId = parseInt(String(req.body.propertyId || ''), 10);
-
-    if (!propertyId || Number.isNaN(propertyId)) {
+    const propParsed = positiveIntParam.safeParse(req.body?.propertyId);
+    if (!propParsed.success) {
       for (const f of files) {
         try { fs.unlinkSync(f.path); } catch {}
       }
-      return res.status(400).json({ error: 'propertyId معتبر الزامی است' });
+      return res.status(400).json({ error: 'شناسه ملک معتبر الزامی است' });
     }
+    const propertyId = propParsed.data;
 
     if (files.length === 0) {
       return res.status(400).json({ error: 'هیچ فایلی ارسال نشده است' });
     }
 
-    // بررسی سهمیه
     const used = await getUsedBytes();
     const quota = getQuotaBytes();
     const incoming = files.reduce((s, f) => s + f.size, 0);
@@ -157,7 +161,6 @@ router.post('/upload', upload.array('files', 12), async (req, res) => {
         height = processed.height;
         try { fs.unlinkSync(file.path); } catch {}
       } else {
-        // ویدیو: ذخیره مستقیم + thumbnail اختیاری
         objectKey = makeObjectKey(file.originalname || `${randomUUID()}.mp4`);
         const saved = await saveLocalFile(objectKey, file.path, file.mimetype);
         finalUrl = saved.url;
@@ -166,12 +169,8 @@ router.post('/upload', upload.array('files', 12), async (req, res) => {
         const thumb = await generateVideoThumbnail(file.path);
         if (thumb) thumbnailUrl = thumb.url;
 
-        // اگر روی S3 ذخیره شد، فایل موقت محلی را پاک کن
         if (getStorageDriver() === 's3') {
           try { fs.unlinkSync(file.path); } catch {}
-        } else {
-          // برای local، نام فایل باید با آنچه در دیسک است هم‌خوان باشد
-          // saveLocalFile با driver=local از basename استفاده می‌کند
         }
       }
 
@@ -204,29 +203,37 @@ router.post('/upload', upload.array('files', 12), async (req, res) => {
         driver: getStorageDriver(),
       },
     });
-  } catch (e: any) {
-    console.error('upload error', e);
+  } catch (e) {
+    console.error('[media upload error]:', e);
     for (const f of files) {
       try { fs.unlinkSync(f.path); } catch {}
     }
-    res.status(500).json({ error: e.message || 'خطا در آپلود' });
+    res.status(500).json({ error: 'خطا در آپلود فایل رسانه' });
   }
 });
 
 router.get('/property/:propertyId', async (req, res) => {
+  const idParsed = positiveIntParam.safeParse(req.params.propertyId);
+  if (!idParsed.success) {
+    return res.status(400).json({ error: 'شناسه ملک نامعتبر است' });
+  }
   try {
-    const propertyId = parseInt(req.params.propertyId, 10);
-    const rows = await db.select().from(propertyMedia).where(eq(propertyMedia.propertyId, propertyId));
+    const rows = await db.select().from(propertyMedia).where(eq(propertyMedia.propertyId, idParsed.data));
     rows.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || ((a.id ?? 0) - (b.id ?? 0)));
     res.json(rows);
-  } catch (e: any) {
-    res.status(500).json({ error: e.message });
+  } catch (e) {
+    console.error('[media list error]:', e);
+    res.status(500).json({ error: 'خطا در دریافت لیست رسانه‌ها' });
   }
 });
 
 router.patch('/:id/primary', async (req, res) => {
+  const idParsed = positiveIntParam.safeParse(req.params.id);
+  if (!idParsed.success) {
+    return res.status(400).json({ error: 'شناسه رسانه نامعتبر است' });
+  }
   try {
-    const id = parseInt(req.params.id, 10);
+    const id = idParsed.data;
     const rows = await db.select().from(propertyMedia).where(eq(propertyMedia.id, id));
     const item = rows[0];
     if (!item) return res.status(404).json({ error: 'یافت نشد' });
@@ -239,14 +246,19 @@ router.patch('/:id/primary', async (req, res) => {
     }
     await db.update(propertyMedia).set({ isPrimary: true }).where(eq(propertyMedia.id, id));
     res.json({ success: true });
-  } catch (e: any) {
-    res.status(500).json({ error: e.message });
+  } catch (e) {
+    console.error('[media primary error]:', e);
+    res.status(500).json({ error: 'خطا در بروزرسانی تصویر اصلی' });
   }
 });
 
 router.delete('/:id', async (req, res) => {
+  const idParsed = positiveIntParam.safeParse(req.params.id);
+  if (!idParsed.success) {
+    return res.status(400).json({ error: 'شناسه رسانه نامعتبر است' });
+  }
   try {
-    const id = parseInt(req.params.id, 10);
+    const id = idParsed.data;
     const rows = await db.select().from(propertyMedia).where(eq(propertyMedia.id, id));
     const item = rows[0];
     if (!item) return res.status(404).json({ error: 'یافت نشد' });
@@ -257,8 +269,9 @@ router.delete('/:id', async (req, res) => {
     if (item.thumbnailUrl) await deleteByKeyOrUrl(item.thumbnailUrl);
 
     res.json({ success: true });
-  } catch (e: any) {
-    res.status(500).json({ error: e.message });
+  } catch (e) {
+    console.error('[media delete error]:', e);
+    res.status(500).json({ error: 'خطا در حذف رسانه' });
   }
 });
 

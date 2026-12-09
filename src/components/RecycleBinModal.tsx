@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/db';
+import { db, useLiveQuery } from '../db/db';
 import { restoreFromTrash, permanentlyDeleteFromTrash, emptyAllTrash } from '../utils/trashService';
 import { Trash2, RotateCcw, AlertTriangle, X, FileText, Users, Building2, CreditCard, DollarSign, Clock, ShieldCheck } from 'lucide-react';
 import toast from 'react-hot-toast';

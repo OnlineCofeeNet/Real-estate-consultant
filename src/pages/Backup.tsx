@@ -1,8 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/db';
+import { db, useLiveQuery } from '../db/db';
 import { restoreFromTrash, permanentlyDeleteFromTrash, emptyAllTrash } from '../utils/trashService';
 import { 
   Save, Download, Upload, RefreshCw, ShieldCheck, Clock3, 

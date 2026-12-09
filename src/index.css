@@ -42,6 +42,200 @@
     from { opacity: 0; transform: translateX(1rem); }
     to { opacity: 1; transform: translateX(0); }
   }
+
+  /* OTP Verification V2 Choreography */
+  .otp-stage {
+    --otp-pitch: 3.375rem;
+  }
+  @media (min-width: 640px) {
+    .otp-stage {
+      --otp-pitch: 4rem;
+    }
+  }
+
+  @keyframes otpTraceLap {
+    0% {
+      stroke-dashoffset: 100;
+      opacity: 0.45;
+    }
+    25% {
+      opacity: 1;
+    }
+    100% {
+      stroke-dashoffset: 0;
+      opacity: 1;
+    }
+  }
+
+  @keyframes otpSealPop {
+    0% {
+      opacity: 0;
+      transform: scale(0.68);
+    }
+    65% {
+      opacity: 1;
+      transform: scale(1.06);
+    }
+    100% {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+
+  @keyframes otpSealGlow {
+    0% {
+      opacity: 0;
+      transform: scale(0.75);
+    }
+    45% {
+      opacity: 0.85;
+      transform: scale(1.18);
+    }
+    100% {
+      opacity: 0.48;
+      transform: scale(1.04);
+    }
+  }
+
+  @keyframes otpTickDraw {
+    0% {
+      stroke-dashoffset: 100;
+    }
+    100% {
+      stroke-dashoffset: 0;
+    }
+  }
+
+  @keyframes otpShake {
+    0%, 100% { transform: translateX(0); }
+    18% { transform: translateX(-7px); }
+    36% { transform: translateX(6px); }
+    54% { transform: translateX(-5px); }
+    72% { transform: translateX(4px); }
+    90% { transform: translateX(-2px); }
+  }
+
+  .otp-box {
+    transition:
+      transform 380ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 300ms ease,
+      border-color 200ms ease,
+      background-color 200ms ease,
+      box-shadow 220ms ease;
+    will-change: transform, opacity;
+  }
+
+  .otp-trace-rect {
+    stroke-dasharray: 100;
+    stroke-dashoffset: 100;
+    opacity: 0;
+  }
+
+  .otp-phase-tracing .otp-trace-rect {
+    animation: otpTraceLap 420ms cubic-bezier(0.45, 0, 0.25, 1) forwards;
+  }
+  .otp-phase-tracing .otp-box[data-idx="0"] .otp-trace-rect { animation-delay: 0ms; }
+  .otp-phase-tracing .otp-box[data-idx="1"] .otp-trace-rect { animation-delay: 110ms; }
+  .otp-phase-tracing .otp-box[data-idx="2"] .otp-trace-rect { animation-delay: 220ms; }
+  .otp-phase-tracing .otp-box[data-idx="3"] .otp-trace-rect { animation-delay: 330ms; }
+  .otp-phase-tracing .otp-box[data-idx="4"] .otp-trace-rect { animation-delay: 440ms; }
+  .otp-phase-tracing .otp-box[data-idx="5"] .otp-trace-rect { animation-delay: 550ms; }
+
+  /* Phase 2: Merge all boxes smoothly into a single center node (4, 5, or 6 digits) */
+  .otp-phase-merging .otp-box,
+  .otp-phase-sealed .otp-box {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .otp-phase-merging .otp-box[data-len="4"][data-idx="0"],
+  .otp-phase-sealed .otp-box[data-len="4"][data-idx="0"] { transform: translateX(calc(1.5 * var(--otp-pitch))) scale(0.76); }
+  .otp-phase-merging .otp-box[data-len="4"][data-idx="1"],
+  .otp-phase-sealed .otp-box[data-len="4"][data-idx="1"] { transform: translateX(calc(0.5 * var(--otp-pitch))) scale(0.84); }
+  .otp-phase-merging .otp-box[data-len="4"][data-idx="2"],
+  .otp-phase-sealed .otp-box[data-len="4"][data-idx="2"] { transform: translateX(calc(-0.5 * var(--otp-pitch))) scale(0.84); }
+  .otp-phase-merging .otp-box[data-len="4"][data-idx="3"],
+  .otp-phase-sealed .otp-box[data-len="4"][data-idx="3"] { transform: translateX(calc(-1.5 * var(--otp-pitch))) scale(0.76); }
+
+  .otp-phase-merging .otp-box[data-len="5"][data-idx="0"],
+  .otp-phase-sealed .otp-box[data-len="5"][data-idx="0"] { transform: translateX(calc(2 * var(--otp-pitch))) scale(0.74); }
+  .otp-phase-merging .otp-box[data-len="5"][data-idx="1"],
+  .otp-phase-sealed .otp-box[data-len="5"][data-idx="1"] { transform: translateX(calc(1 * var(--otp-pitch))) scale(0.82); }
+  .otp-phase-merging .otp-box[data-len="5"][data-idx="2"],
+  .otp-phase-sealed .otp-box[data-len="5"][data-idx="2"] { transform: translateX(0) scale(0.9); }
+  .otp-phase-merging .otp-box[data-len="5"][data-idx="3"],
+  .otp-phase-sealed .otp-box[data-len="5"][data-idx="3"] { transform: translateX(calc(-1 * var(--otp-pitch))) scale(0.82); }
+  .otp-phase-merging .otp-box[data-len="5"][data-idx="4"],
+  .otp-phase-sealed .otp-box[data-len="5"][data-idx="4"] { transform: translateX(calc(-2 * var(--otp-pitch))) scale(0.74); }
+
+  .otp-phase-merging .otp-box[data-len="6"][data-idx="0"],
+  .otp-phase-sealed .otp-box[data-len="6"][data-idx="0"] { transform: translateX(calc(2.5 * var(--otp-pitch))) scale(0.72); }
+  .otp-phase-merging .otp-box[data-len="6"][data-idx="1"],
+  .otp-phase-sealed .otp-box[data-len="6"][data-idx="1"] { transform: translateX(calc(1.5 * var(--otp-pitch))) scale(0.8); }
+  .otp-phase-merging .otp-box[data-len="6"][data-idx="2"],
+  .otp-phase-sealed .otp-box[data-len="6"][data-idx="2"] { transform: translateX(calc(0.5 * var(--otp-pitch))) scale(0.88); }
+  .otp-phase-merging .otp-box[data-len="6"][data-idx="3"],
+  .otp-phase-sealed .otp-box[data-len="6"][data-idx="3"] { transform: translateX(calc(-0.5 * var(--otp-pitch))) scale(0.88); }
+  .otp-phase-merging .otp-box[data-len="6"][data-idx="4"],
+  .otp-phase-sealed .otp-box[data-len="6"][data-idx="4"] { transform: translateX(calc(-1.5 * var(--otp-pitch))) scale(0.8); }
+  .otp-phase-merging .otp-box[data-len="6"][data-idx="5"],
+  .otp-phase-sealed .otp-box[data-len="6"][data-idx="5"] { transform: translateX(calc(-2.5 * var(--otp-pitch))) scale(0.72); }
+
+  /* Phase 3: Unified #22c55e Seal + Checkmark Draw + Radial Glow */
+  .otp-seal-badge {
+    animation: otpSealPop 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    border-color: #22c55e;
+  }
+
+  .otp-seal-glow {
+    background: radial-gradient(circle, rgba(34, 197, 94, 0.42) 0%, rgba(34, 197, 94, 0.14) 48%, transparent 72%);
+    animation: otpSealGlow 900ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  .otp-tick-path {
+    stroke-dasharray: 100;
+    stroke-dashoffset: 100;
+    animation: otpTickDraw 340ms cubic-bezier(0.22, 1, 0.36, 1) 140ms forwards;
+  }
+
+  .otp-phase-error {
+    animation: otpShake 360ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
+  }
+
+  body.dark-mode .otp-seal-badge {
+    background-color: #064e3b !important;
+    border-color: #22c55e !important;
+  }
+  body.dark-mode .otp-seal-badge span {
+    color: #ecfdf5 !important;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .otp-box {
+      transition: opacity 120ms ease, border-color 120ms ease;
+    }
+    .otp-phase-tracing .otp-trace-rect {
+      animation: none;
+      stroke-dashoffset: 0;
+      opacity: 1;
+    }
+    .otp-phase-merging .otp-box,
+    .otp-phase-sealed .otp-box {
+      transform: none !important;
+    }
+    .otp-seal-badge,
+    .otp-seal-glow,
+    .otp-tick-path,
+    .otp-phase-error {
+      animation: none !important;
+    }
+    .otp-tick-path {
+      stroke-dashoffset: 0;
+    }
+    .otp-seal-glow {
+      opacity: 0.45;
+    }
+  }
 }
 
 /* Persian Font Settings & Universal Application */

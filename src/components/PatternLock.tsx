@@ -4,6 +4,7 @@ import { RotateCcw, Check, AlertCircle, Lock } from 'lucide-react';
 interface PatternLockProps {
   mode: 'setup' | 'verify';
   storedCode?: string;
+  onVerifyPattern?: (patternCode: string) => Promise<void>;
   onSuccess?: () => void;
   onSave?: (patternCode: string) => void;
   onCancel?: () => void;
@@ -27,6 +28,7 @@ const DOT_COORDINATES = [
 export const PatternLock: React.FC<PatternLockProps> = ({
   mode,
   storedCode,
+  onVerifyPattern,
   onSuccess,
   onSave,
   onCancel,
@@ -113,7 +115,26 @@ export const PatternLock: React.FC<PatternLockProps> = ({
     const patternString = selectedDots.join('-');
 
     if (mode === 'verify') {
-      if (storedCode && patternString === storedCode) {
+      if (onVerifyPattern) {
+        void (async () => {
+          try {
+            await onVerifyPattern(patternString);
+            setStatus('success');
+            setStatusText('الگو تایید شد!');
+            setTimeout(() => {
+              onSuccess?.();
+            }, 400);
+          } catch (err: any) {
+            setStatus('error');
+            setStatusText(err?.message || 'الگوی رسم شده نادرست است');
+            setTimeout(() => {
+              setSelectedDots([]);
+              setStatus('idle');
+              setStatusText('مجدداً تلاش نمایید');
+            }, 1000);
+          }
+        })();
+      } else if (storedCode && patternString === storedCode) {
         setStatus('success');
         setStatusText('الگو تایید شد!');
         setTimeout(() => {
@@ -153,7 +174,7 @@ export const PatternLock: React.FC<PatternLockProps> = ({
         }
       }
     }
-  }, [isDrawing, selectedDots, mode, storedCode, firstAttemptCode, onSuccess, onSave]);
+  }, [isDrawing, selectedDots, mode, storedCode, onVerifyPattern, firstAttemptCode, onSuccess, onSave]);
 
   useEffect(() => {
     const onWindowMove = (e: MouseEvent | TouchEvent) => handleMove(e);

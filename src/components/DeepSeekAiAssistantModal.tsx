@@ -26,8 +26,7 @@ import {
 } from 'lucide-react';
 import axios from 'axios';
 import { toast } from 'react-hot-toast';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/db';
+import { db, useLiveQuery } from '../db/db';
 import { getSession } from '../services/auth';
 import { useSubmitLock } from '../hooks/useSubmitLock';
 

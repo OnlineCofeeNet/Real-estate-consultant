@@ -1,10 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { X, User, Phone, Shield } from 'lucide-react';
-import { db } from '../db/db';
-import { getSession } from '../services/auth';
+import { getSession, getMyProfile, updateMyProfile, formatAuthError } from '../services/auth';
 import toast from 'react-hot-toast';
 import { useSubmitLock } from '../hooks/useSubmitLock';
-import { compactPayload, normalizeOptionalPhone, normalizeOptionalString, normalizeRequiredString } from '../utils/payloadNormalizer';
+import { normalizeOptionalPhone, normalizeOptionalString, normalizeRequiredString } from '../utils/payloadNormalizer';
 
 export const UserProfileModal = ({ onClose }: { onClose: () => void }) => {
   const session = getSession();
@@ -19,15 +18,15 @@ export const UserProfileModal = ({ onClose }: { onClose: () => void }) => {
 
   useEffect(() => {
     if (!session) return;
-    db.users.get(session.userId).then(u => {
-      if (u) {
+    getMyProfile()
+      .then((u) => {
         setPhone(u.phone || '');
         setQ1(u.securityQuestion1 || '');
         setQ2(u.securityQuestion2 || '');
-      }
-      setLoading(false);
-    });
-  }, [session]);
+      })
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, [session?.userId]);
 
   const save = (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,30 +42,17 @@ export const UserProfileModal = ({ onClose }: { onClose: () => void }) => {
 
       setSaving(true);
       try {
-        const payload: any = compactPayload({
+        await updateMyProfile({
           phone: cleanPhone,
           securityQuestion1: cleanQ1,
-          securityQuestion2: cleanQ2
+          securityAnswer1: normalizeOptionalString(a1) || undefined,
+          securityQuestion2: cleanQ2,
+          securityAnswer2: normalizeOptionalString(a2) || undefined,
         });
-
-        const cleanA1 = normalizeOptionalString(a1);
-        const cleanA2 = normalizeOptionalString(a2);
-
-        // Update answers if provided
-        if (cleanA1 || cleanA2) {
-          const { derivePasswordHash } = await import('../services/auth');
-          const user = await db.users.get(session.userId);
-          if (user && user.salt) {
-            if (cleanA1) payload.securityAnswer1Hash = await derivePasswordHash(cleanA1.toLowerCase(), user.salt);
-            if (cleanA2) payload.securityAnswer2Hash = await derivePasswordHash(cleanA2.toLowerCase(), user.salt);
-          }
-        }
-
-        await db.users.update(session.userId, payload);
         toast.success('تنظیمات امنیتی با موفقیت بروز شد');
         onClose();
       } catch (err: any) {
-        toast.error(err.message || 'خطا در بروزرسانی');
+        toast.error(formatAuthError(err, 'خطا در بروزرسانی'));
       } finally {
         setSaving(false);
       }

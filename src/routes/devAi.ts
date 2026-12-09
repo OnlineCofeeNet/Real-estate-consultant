@@ -9,6 +9,7 @@ import {
   type AuthenticatedRequest
 } from '../server/rbac.ts';
 import { generateAiCompletion } from '../server/aiService.ts';
+import { getServerSettings, saveServerSettings } from '../server/settingsStore.ts';
 
 const execFileAsync = promisify(execFile);
 const router = Router();
@@ -99,21 +100,6 @@ function collectSourceFiles(dirAbs: string, baseRel: string, out: string[], dept
       }
     }
   }
-}
-
-function readCachedBotSettings(): Record<string, any> {
-  try {
-    const p = path.join(WORKSPACE_ROOT, 'bot-settings.json');
-    if (fs.existsSync(p)) {
-      return JSON.parse(fs.readFileSync(p, 'utf8'));
-    }
-  } catch {}
-  return {};
-}
-
-function writeCachedBotSettings(nextSettings: Record<string, any>): void {
-  const p = path.join(WORKSPACE_ROOT, 'bot-settings.json');
-  fs.writeFileSync(p, JSON.stringify(nextSettings, null, 2), 'utf8');
 }
 
 function maskSecret(secret?: string): string {
@@ -311,7 +297,7 @@ router.post('/diagnose', async (req: AuthenticatedRequest, res: Response) => {
       });
     }
 
-    const cached = readCachedBotSettings();
+    const cached = await getServerSettings();
     const effectiveProvider = (provider || cached.aiProvider || 'gemini').toLowerCase();
     const rawApiKey = isMaskedOrEmpty(apiKey) ? undefined : String(apiKey).trim();
 
@@ -387,17 +373,16 @@ router.post('/diagnose', async (req: AuthenticatedRequest, res: Response) => {
     });
   } catch (err: any) {
     recordServerError('POST /api/dev/diagnose', err);
-    const errMsg = err?.response?.data?.error?.message || err?.response?.data?.error || err?.message;
     return res.status(200).json({
       success: false,
-      error: errMsg || 'خطا در ارتباط با سرویس هوش مصنوعی انتخاب‌شده.'
+      error: 'خطا در ارتباط با سرویس هوش مصنوعی انتخاب‌شده.'
     });
   }
 });
 
 // 8. Server-Side AI Keys Status (Never exposes plaintext keys to browser)
-router.get('/ai-keys/status', (_req: AuthenticatedRequest, res: Response) => {
-  const cached = readCachedBotSettings();
+router.get('/ai-keys/status', async (_req: AuthenticatedRequest, res: Response) => {
+  const cached = await getServerSettings();
   const gemini = process.env.GEMINI_API_KEY || cached.geminiApiKey || '';
   const deepseek = process.env.DEEPSEEK_API_KEY || cached.deepseekApiKey || '';
   const openai = process.env.OPENAI_API_KEY || cached.openaiApiKey || '';
@@ -426,10 +411,10 @@ router.get('/ai-keys/status', (_req: AuthenticatedRequest, res: Response) => {
 });
 
 // 9. Store/Update AI Keys Strictly on Server (Developer-only)
-router.post('/ai-keys', (req: AuthenticatedRequest, res: Response) => {
+router.post('/ai-keys', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const body = req.body || {};
-    const cached = readCachedBotSettings();
+    const cached = await getServerSettings();
     const updated: Record<string, any> = { ...cached };
 
     if (typeof body.aiProvider === 'string' && body.aiProvider.trim()) {
@@ -462,7 +447,7 @@ router.post('/ai-keys', (req: AuthenticatedRequest, res: Response) => {
       }
     }
 
-    writeCachedBotSettings(updated);
+    await saveServerSettings(updated, 'developer');
     return res.json({
       success: true,
       message: 'کلیدهای API به‌صورت امن در سرور ذخیره شدند.'

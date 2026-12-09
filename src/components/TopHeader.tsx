@@ -22,8 +22,7 @@ import {
   Menu,
   Terminal
 } from 'lucide-react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/db';
+import { db, useLiveQuery } from '../db/db';
 import { toPersianDigits } from '../utils/format';
 import { InAppNotificationCenter } from './InAppNotificationCenter';
 import { RealEstateCalculatorWidget } from './RealEstateCalculatorWidget';

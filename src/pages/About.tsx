@@ -23,8 +23,7 @@ import {
   Infinity as InfinityIcon,
   HelpCircle
 } from 'lucide-react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/db';
+import { db, useLiveQuery } from '../db/db';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { toPersianDigits } from '../utils/format';

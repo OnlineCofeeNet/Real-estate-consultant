@@ -1,0 +1,42 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: faraz-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-faraz}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-faraz_dev_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-faraz_real_estate}
+    ports:
+      - "${SQL_PORT:-5432}:5432"
+    volumes:
+      - faraz_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-faraz} -d ${POSTGRES_DB:-faraz_real_estate}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    profiles: ["full"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: faraz-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-faraz}:${POSTGRES_PASSWORD:-faraz_dev_pass}@db:5432/${POSTGRES_DB:-faraz_real_estate}?sslmode=disable
+      AUTH_SECRET: ${AUTH_SECRET:-dev-local-auth-secret-change-in-production-64chars-minimum}
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:-dev-local-encryption-key-change-in-production-64chars}
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:3000}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+
+volumes:
+  faraz_pgdata:

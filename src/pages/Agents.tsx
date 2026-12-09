@@ -1,6 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/db';
+import { db, useLiveQuery } from '../db/db';
 import toast from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
 import { 

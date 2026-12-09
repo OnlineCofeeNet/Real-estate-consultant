@@ -1,15 +1,25 @@
 import React, { useState, useEffect } from 'react';
-import { db, useLiveQuery } from '../db/db';
 import { createUserByAdmin, updateServerUserRole, fetchServerUsers, formatAuthError } from '../services/auth';
 import { UserPlus, X } from 'lucide-react';
-import { Shield, ShieldAlert, Check, UserCheck, Search, ShieldCheck, RefreshCw } from 'lucide-react';
-import type { AuthUser, UserRole } from '../types';
+import { Search, ShieldCheck, RefreshCw } from 'lucide-react';
+import type { UserRole } from '../types';
 import { useDebounce } from '../hooks/useDebounce';
 import { useSubmitLock } from '../hooks/useSubmitLock';
 import toast from 'react-hot-toast';
 
+interface ServerUserRow {
+  id: number;
+  username: string;
+  displayName?: string;
+  role: UserRole;
+  phone?: string;
+  email?: string;
+  createdAt?: number;
+  lastLoginAt?: number;
+}
+
 export default function Users() {
-  const users = useLiveQuery(() => db.users.toArray()) || [];
+  const [users, setUsers] = useState<ServerUserRow[]>([]);
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 300);
   const { isLocked, runWithLock } = useSubmitLock();
@@ -21,38 +31,16 @@ export default function Users() {
     try {
       setSyncing(true);
       const serverUsers = await fetchServerUsers();
-      for (const su of serverUsers) {
-        const existing = await db.users.where('username').equals(su.username).first();
-        if (existing) {
-          await db.users.update(existing.id!, {
-            role: su.role,
-            phone: su.phone || existing.phone,
-            email: su.email || existing.email,
-            lastLoginAt: su.lastLoginAt || existing.lastLoginAt
-          });
-        } else {
-          await db.users.add({
-            id: su.id,
-            username: su.username,
-            role: su.role,
-            phone: su.phone,
-            email: su.email,
-            passwordHash: '',
-            salt: '',
-            createdAt: su.createdAt || Date.now(),
-            lastLoginAt: su.lastLoginAt
-          });
-        }
-      }
-    } catch {
-      // Offline fallback
+      setUsers(serverUsers);
+    } catch (err: any) {
+      toast.error(formatAuthError(err, 'خطا در دریافت لیست کاربران از سرور'));
     } finally {
       setSyncing(false);
     }
   };
 
   useEffect(() => {
-    syncUsersFromServer();
+    void syncUsersFromServer();
   }, []);
 
   const handleAddUser = async (e: React.FormEvent) => {
@@ -82,7 +70,7 @@ export default function Users() {
     await runWithLock(`role-${userId}`, async () => {
       try {
         await updateServerUserRole(userId, newRole);
-        await db.users.update(userId, { role: newRole });
+        setUsers(prev => prev.map(u => u.id === userId ? { ...u, role: newRole } : u));
         toast.success('سطح دسترسی کاربر تغییر کرد.');
       } catch (e: any) {
         toast.error(formatAuthError(e, 'تغییر سطح دسترسی ناموفق بود.'));

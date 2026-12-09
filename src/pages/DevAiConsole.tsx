@@ -21,8 +21,7 @@ import {
   ShieldCheck,
   Cpu
 } from 'lucide-react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/db';
+import { db, useLiveQuery } from '../db/db';
 import type { Settings } from '../types';
 import {
   getCapturedClientErrors,

@@ -1,7 +1,6 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/db';
+import { db, useLiveQuery } from '../db/db';
 import toast from 'react-hot-toast';
 import axios from 'axios';
 import { 
@@ -3645,14 +3644,18 @@ const Settings = () => {
                     className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-95"
                   >
                     <Grid3X3 size={15} />
-                    <span>{formData.patternLockCode ? 'تغییر الگوی تصویری' : 'تنظیم الگوی جدید (رسم ۹ نقطه)'}</span>
+                    <span>{formData.patternLockCode || (formData as any).patternLockConfigured ? 'تغییر الگوی تصویری' : 'تنظیم الگوی جدید (رسم ۹ نقطه)'}</span>
                   </button>
 
-                  {formData.patternLockCode ? (
+                  {formData.patternLockCode || (formData as any).patternLockConfigured ? (
                     <div className="flex items-center gap-2">
                       <span className="text-[11px] bg-blue-100 text-blue-800 font-bold px-2.5 py-1 rounded-lg border border-blue-200 flex items-center gap-1">
                         <Check size={13} className="text-blue-600" />
-                        <span>الگو فعال است ({toPersianDigits(formData.patternLockCode.split('-').length)} نقطه متصل)</span>
+                        <span>
+                          {formData.patternLockCode
+                            ? `الگو فعال است (${toPersianDigits(formData.patternLockCode.split('-').length)} نقطه متصل)`
+                            : 'الگو روی سرور ثبت و فعال است'}
+                        </span>
                       </span>
 
                       <button

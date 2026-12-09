@@ -6,8 +6,7 @@
 import React, { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from './db/db';
+import { db, useLiveQuery } from './db/db';
 import Layout from './components/Layout';
 import Dashboard from './pages/Dashboard';
 import Customers from './pages/Customers';

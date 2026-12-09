@@ -1,6 +1,5 @@
 import React, { useState, useRef, useMemo } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/db';
+import { db, useLiveQuery } from '../db/db';
 import { 
   CorrespondenceItem, 
   LetterCategory, 

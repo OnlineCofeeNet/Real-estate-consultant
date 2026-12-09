@@ -9,15 +9,24 @@ import { createServer as createViteServer } from 'vite';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
+import cookieParser from 'cookie-parser';
 import { GoogleGenAI } from '@google/genai';
 import { generateAiCompletion } from './src/server/aiService.ts';
 import authRouter from './src/routes/auth.ts';
 import devAiRouter, { recordServerError } from './src/routes/devAi.ts';
 import financeRouter from './src/routes/finance.ts';
-import { authenticateUser, requireRole, requirePermission, type AuthenticatedRequest } from './src/server/rbac.ts';
+import apiRouter from './src/routes/api.ts';
+import {
+  authenticateUser,
+  requireRole,
+  requirePermission,
+  csrfProtection,
+  type AuthenticatedRequest,
+} from './src/server/rbac.ts';
+import { getServerSettings, saveServerSettings } from './src/server/settingsStore.ts';
+import { checkDatabaseHealth } from './src/db/index.ts';
 
-// Paths for caching settings and registered bot users on disk
-const SETTINGS_FILE = path.join(process.cwd(), 'bot-settings.json');
+// Path for registered bot users registry on disk
 const BOT_USERS_FILE = path.join(process.cwd(), 'bot-users.json');
 
 // Digits and phone normalization
@@ -210,23 +219,14 @@ function resolveChatId(rawChatId: string | number, platform: string): {
 }
 
 // ----------------------------------------------------
-// SETTINGS PERSISTENCE
+// SETTINGS PERSISTENCE (PostgreSQL via settingsStore)
 // ----------------------------------------------------
-let cachedSettings: any = null;
-try {
-  if (fs.existsSync(SETTINGS_FILE)) {
-    cachedSettings = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8'));
-  }
-} catch (e) {
-  console.warn('Could not load cached bot settings:', e);
-}
-
-function saveCachedSettings(settings: any) {
-  cachedSettings = settings;
+async function loadSettingsSafe(): Promise<Record<string, any>> {
   try {
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2), 'utf-8');
+    return await getServerSettings();
   } catch (e) {
-    console.warn('Could not save bot settings to disk:', e);
+    console.warn('Could not load server settings from PostgreSQL:', e);
+    return {};
   }
 }
 
@@ -321,7 +321,8 @@ async function sendPhotoMessage(
   token: string,
   chatId: string,
   imageBase64: string,
-  captionText: string
+  captionText: string,
+  agencyName?: string
 ) {
   const cleanTok = cleanToken(token);
   const baseUrl = platform === 'telegram' ? 'https://api.telegram.org' : 'https://tapi.bale.ai';
@@ -343,7 +344,7 @@ async function sendPhotoMessage(
       });
     } else {
       // Send photo with concise summary caption, then follow up with full message
-      const shortCaption = `🏢 ${cachedSettings?.agencyName || 'مشاور املاک'}\nسند و فاکتور پیوست شده:\n(متن کامل در پیام بعد ارسال شد)`;
+      const shortCaption = `🏢 ${agencyName || 'مشاور املاک'}\nسند و فاکتور پیوست شده:\n(متن کامل در پیام بعد ارسال شد)`;
       form.append('caption', shortCaption);
       await axios.post(`${baseUrl}/bot${cleanTok}/sendPhoto`, form, {
         headers: form.getHeaders(),
@@ -398,9 +399,11 @@ async function handleTelegramUpdate(token: string, update: any) {
   };
 
   try {
+    const settings = await loadSettingsSafe();
+
     // 1. /start command
     if (text.startsWith('/start')) {
-      const welcomeText = buildWelcomeMessage(cachedSettings, fromName, cleanChatId);
+      const welcomeText = buildWelcomeMessage(settings, fromName, cleanChatId);
       await axios.post(`https://api.telegram.org/bot${token}/sendMessage`, {
         chat_id: chatId,
         text: welcomeText,
@@ -423,8 +426,8 @@ async function handleTelegramUpdate(token: string, update: any) {
         fullName: fromName
       });
 
-      const ack = `جناب/سرکار ${fromName}،\nشماره تماس شما (${normPhone}) با موفقیت در سامانه ${cachedSettings?.agencyName || 'مشاور املاک'} متصل شد.\n\n📌 شناسه عددی چت شما: ${cleanChatId}\nاز این پس صورتحساب‌ها، فاکتورها و موعد قراردادهای شما مستقیماً از طریق همین ربات برای شما ارسال می‌گردد.`;
-      const fullAck = getAgencySignature(cachedSettings) ? `${ack}\n\n${getAgencySignature(cachedSettings)}` : ack;
+      const ack = `جناب/سرکار ${fromName}،\nشماره تماس شما (${normPhone}) با موفقیت در سامانه ${settings?.agencyName || 'مشاور املاک'} متصل شد.\n\n📌 شناسه عددی چت شما: ${cleanChatId}\nاز این پس صورتحساب‌ها، فاکتورها و موعد قراردادهای شما مستقیماً از طریق همین ربات برای شما ارسال می‌گردد.`;
+      const fullAck = getAgencySignature(settings) ? `${ack}\n\n${getAgencySignature(settings)}` : ack;
       await axios.post(`https://api.telegram.org/bot${token}/sendMessage`, {
         chat_id: chatId,
         text: fullAck,
@@ -435,17 +438,17 @@ async function handleTelegramUpdate(token: string, update: any) {
 
     // 3. User requested Business Card
     if (text === '📇 کارت ویزیت مشاور املاک') {
-      const rawCard = cachedSettings?.defaultMessages?.businessCard || 
-        `مشاور املاک تخصصی ${cachedSettings?.agencyName || ''}. جهت کسب اطلاعات بیشتر با ما در ارتباط باشید.`;
+      const rawCard = settings?.defaultMessages?.businessCard || 
+        `مشاور املاک تخصصی ${settings?.agencyName || ''}. جهت کسب اطلاعات بیشتر با ما در ارتباط باشید.`;
       const cardText = rawCard
-        .replace(/{نام_املاک}/g, cachedSettings?.agencyName || '')
-        .replace(/{phone1}/g, cachedSettings?.phone1 || '')
-        .replace(/{تلفن_املاک}/g, cachedSettings?.phone1 || '');
-      const fullCard = getAgencySignature(cachedSettings) ? `${cardText}\n\n${getAgencySignature(cachedSettings)}` : cardText;
+        .replace(/{نام_املاک}/g, settings?.agencyName || '')
+        .replace(/{phone1}/g, settings?.phone1 || '')
+        .replace(/{تلفن_املاک}/g, settings?.phone1 || '');
+      const fullCard = getAgencySignature(settings) ? `${cardText}\n\n${getAgencySignature(settings)}` : cardText;
 
-      if (cachedSettings?.logoBase64) {
+      if (settings?.logoBase64) {
         try {
-          await sendPhotoMessage('telegram', token, cleanChatId, cachedSettings.logoBase64, fullCard);
+          await sendPhotoMessage('telegram', token, cleanChatId, settings.logoBase64, fullCard, settings?.agencyName);
           return;
         } catch (err) {
           // fallback to text
@@ -462,7 +465,7 @@ async function handleTelegramUpdate(token: string, update: any) {
 
     // 4. User requested Agency Info
     if (text === '🏢 اطلاعات تماس و آدرس املاک') {
-      const infoText = `اطلاعات و راه‌های ارتباطی با مشاور املاک:\n\n${getAgencySignature(cachedSettings) || 'اطلاعات املاک ثبت نشده است.'}`;
+      const infoText = `اطلاعات و راه‌های ارتباطی با مشاور املاک:\n\n${getAgencySignature(settings) || 'اطلاعات املاک ثبت نشده است.'}`;
       await axios.post(`https://api.telegram.org/bot${token}/sendMessage`, {
         chat_id: chatId,
         text: infoText,
@@ -478,7 +481,7 @@ async function handleTelegramUpdate(token: string, update: any) {
     
     let defaultReply = '';
     if (isGreeting) {
-      defaultReply = buildWelcomeMessage(cachedSettings, fromName, cleanChatId);
+      defaultReply = buildWelcomeMessage(settings, fromName, cleanChatId);
     } else {
       defaultReply = `کاربر گرامی ${fromName}،
 پیام شما دریافت شد:
@@ -584,8 +587,10 @@ async function handleBaleUpdate(token: string, update: any) {
   };
 
   try {
+    const settings = await loadSettingsSafe();
+
     if (text.startsWith('/start')) {
-      const welcomeText = buildWelcomeMessage(cachedSettings, fromName, cleanChatId);
+      const welcomeText = buildWelcomeMessage(settings, fromName, cleanChatId);
       await axios.post(`https://tapi.bale.ai/bot${token}/sendMessage`, {
         chat_id: chatId,
         text: welcomeText,
@@ -607,8 +612,8 @@ async function handleBaleUpdate(token: string, update: any) {
         fullName: fromName
       });
 
-      const ack = `جناب/سرکار ${fromName}،\nشماره تماس شما (${normPhone}) با موفقیت در سامانه بله ${cachedSettings?.agencyName || 'مشاور املاک'} ثبت شد.\n\n📌 شناسه عددی شما: ${cleanChatId}\nاز این پس پیام‌ها و فاکتورهای شما از همین طریق ارسال خواهد شد.`;
-      const fullAck = getAgencySignature(cachedSettings) ? `${ack}\n\n${getAgencySignature(cachedSettings)}` : ack;
+      const ack = `جناب/سرکار ${fromName}،\nشماره تماس شما (${normPhone}) با موفقیت در سامانه بله ${settings?.agencyName || 'مشاور املاک'} ثبت شد.\n\n📌 شناسه عددی شما: ${cleanChatId}\nاز این پس پیام‌ها و فاکتورهای شما از همین طریق ارسال خواهد شد.`;
+      const fullAck = getAgencySignature(settings) ? `${ack}\n\n${getAgencySignature(settings)}` : ack;
       await axios.post(`https://tapi.bale.ai/bot${token}/sendMessage`, {
         chat_id: chatId,
         text: fullAck,
@@ -618,13 +623,13 @@ async function handleBaleUpdate(token: string, update: any) {
     }
 
     if (text === '📇 کارت ویزیت مشاور املاک') {
-      const rawCard = cachedSettings?.defaultMessages?.businessCard || 
-        `مشاور املاک تخصصی ${cachedSettings?.agencyName || ''}. جهت کسب اطلاعات بیشتر با ما در ارتباط باشید.`;
+      const rawCard = settings?.defaultMessages?.businessCard || 
+        `مشاور املاک تخصصی ${settings?.agencyName || ''}. جهت کسب اطلاعات بیشتر با ما در ارتباط باشید.`;
       const cardText = rawCard
-        .replace(/{نام_املاک}/g, cachedSettings?.agencyName || '')
-        .replace(/{phone1}/g, cachedSettings?.phone1 || '')
-        .replace(/{تلفن_املاک}/g, cachedSettings?.phone1 || '');
-      const fullCard = getAgencySignature(cachedSettings) ? `${cardText}\n\n${getAgencySignature(cachedSettings)}` : cardText;
+        .replace(/{نام_املاک}/g, settings?.agencyName || '')
+        .replace(/{phone1}/g, settings?.phone1 || '')
+        .replace(/{تلفن_املاک}/g, settings?.phone1 || '');
+      const fullCard = getAgencySignature(settings) ? `${cardText}\n\n${getAgencySignature(settings)}` : cardText;
 
       await axios.post(`https://tapi.bale.ai/bot${token}/sendMessage`, {
         chat_id: chatId,
@@ -635,7 +640,7 @@ async function handleBaleUpdate(token: string, update: any) {
     }
 
     if (text === '🏢 اطلاعات تماس و آدرس املاک') {
-      const infoText = `اطلاعات و راه‌های ارتباطی با مشاور املاک:\n\n${getAgencySignature(cachedSettings) || 'اطلاعات املاک ثبت نشده است.'}`;
+      const infoText = `اطلاعات و راه‌های ارتباطی با مشاور املاک:\n\n${getAgencySignature(settings) || 'اطلاعات املاک ثبت نشده است.'}`;
       await axios.post(`https://tapi.bale.ai/bot${token}/sendMessage`, {
         chat_id: chatId,
         text: infoText,
@@ -651,7 +656,7 @@ async function handleBaleUpdate(token: string, update: any) {
     
     let defaultReply = '';
     if (isGreeting) {
-      defaultReply = buildWelcomeMessage(cachedSettings, fromName, cleanChatId);
+      defaultReply = buildWelcomeMessage(settings, fromName, cleanChatId);
     } else {
       defaultReply = `کاربر گرامی ${fromName}،
 پیام شما دریافت شد:
@@ -732,12 +737,13 @@ async function handleRubikaUpdate(token: string, update: any) {
   });
 
   try {
+    const settings = await loadSettingsSafe();
     const greetings = ['سلام', 'درود', 'hi', 'hello', 'start', 'شروع'];
     const lowerText = msgText.toLowerCase().trim();
     const isGreeting = greetings.some(g => lowerText.includes(g));
 
     if (msgText.startsWith('/start') || update.type === 'StartedBot' || isGreeting) {
-      const welcomeText = buildWelcomeMessage(cachedSettings, 'کاربر گرامی روبیکا', cleanChatId);
+      const welcomeText = buildWelcomeMessage(settings, 'کاربر گرامی روبیکا', cleanChatId);
       await axios.post(`https://botapi.rubika.ir/v3/${token}/sendMessage`, {
         chat_id: cleanChatId,
         text: welcomeText
@@ -900,9 +906,9 @@ const syncSettingsSchema = z.object({
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
-  // Enable trust proxy for reverse proxies (Google Cloud Run / Kubernetes / Vite dev server)
+  // Enable trust proxy for reverse proxies (Render / Railway / Cloud Run / Vite dev server)
   app.set('trust proxy', 1);
 
   // Security: Helmet with lenient CSP for development and custom fonts/CDNs
@@ -911,19 +917,46 @@ async function startServer() {
     crossOriginEmbedderPolicy: false
   }));
 
-  const allowedOrigins = process.env.ALLOWED_ORIGIN
-    ? process.env.ALLOWED_ORIGIN.split(',').map((o) => o.trim())
-    : true;
-  app.use(cors({
-    origin: allowedOrigins,
-    credentials: true
+  const explicitOrigins = [
+    ...(process.env.ALLOWED_ORIGIN ? process.env.ALLOWED_ORIGIN.split(',') : []),
+    process.env.RENDER_EXTERNAL_URL || '',
+    process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '',
+  ]
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+  app.use(cors((req, callback) => {
+    const origin = req.headers.origin;
+    if (!origin) return callback(null, { origin: true, credentials: true });
+    if (explicitOrigins.includes(origin)) return callback(null, { origin: true, credentials: true });
+
+    try {
+      const u = new URL(origin);
+      const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      if (
+        (reqHost && u.host === reqHost) ||
+        u.hostname === 'localhost' ||
+        u.hostname === '127.0.0.1' ||
+        u.hostname.endsWith('.run.app') ||
+        u.hostname.endsWith('.onrender.com') ||
+        u.hostname.endsWith('.up.railway.app') ||
+        u.hostname.endsWith('.googleusercontent.com') ||
+        u.hostname.endsWith('.aistudio.google.com')
+      ) {
+        return callback(null, { origin: true, credentials: true });
+      }
+    } catch {
+      // invalid URL
+    }
+    return callback(new Error('Origin not allowed'));
   }));
   app.use(express.json({ limit: '50mb' }));
+  app.use(cookieParser());
 
   // Security: Rate limiting for API endpoints to prevent abuse / brute force
   const apiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 300, // Limit each IP to 300 requests per 15 minutes
+    max: 600, // Accommodate SPA + table queries per session safely
     standardHeaders: true,
     legacyHeaders: false,
     validate: { xForwardedForHeader: false, forwardedHeader: false },
@@ -940,6 +973,7 @@ async function startServer() {
   });
 
   app.use('/api/', apiLimiter);
+  app.use('/api', csrfProtection);
   app.use('/api/send-message', sendMsgLimiter);
   app.use('/api/bot/send-sms', sendMsgLimiter);
 
@@ -962,17 +996,6 @@ async function startServer() {
     }
     return res.json({ success: true, data: STATIC_REFERENCE_DATA });
   });
-
-  // Initialize bot listeners
-  if (cachedSettings?.telegramToken) {
-    startTelegramPolling(cachedSettings.telegramToken).catch(err => console.warn('Telegram polling init notice:', err.message));
-  }
-  if (cachedSettings?.baleToken) {
-    startBalePolling(cachedSettings.baleToken).catch(err => console.warn('Bale polling init notice:', err.message));
-  }
-  if (cachedSettings?.rubikaToken) {
-    startRubikaPolling(cachedSettings.rubikaToken).catch(err => console.warn('Rubika polling init notice:', err.message));
-  }
 
   // API Route: Send message (Push from App to Client)
   app.post('/api/send-message', authenticateUser, async (req, res) => {
@@ -1012,29 +1035,32 @@ async function startServer() {
       });
     }
 
+    // Load settings securely from PostgreSQL
+    const settings = await loadSettingsSafe();
+
     // If target user is detected on another platform (e.g. registered on Bale while request was marked Telegram):
     let targetPlatform = platform;
     if (effectivePlatform && effectivePlatform !== platform) {
-      if (effectivePlatform === 'bale' && cachedSettings?.baleToken) {
+      if (effectivePlatform === 'bale' && settings?.baleToken) {
         targetPlatform = 'bale';
-        cleanTok = cleanToken(cachedSettings.baleToken);
-      } else if (effectivePlatform === 'telegram' && cachedSettings?.telegramToken) {
+        cleanTok = cleanToken(settings.baleToken);
+      } else if (effectivePlatform === 'telegram' && settings?.telegramToken) {
         targetPlatform = 'telegram';
-        cleanTok = cleanToken(cachedSettings.telegramToken);
-      } else if (effectivePlatform === 'rubika' && cachedSettings?.rubikaToken) {
+        cleanTok = cleanToken(settings.telegramToken);
+      } else if (effectivePlatform === 'rubika' && settings?.rubikaToken) {
         targetPlatform = 'rubika';
-        cleanTok = cleanToken(cachedSettings.rubikaToken);
+        cleanTok = cleanToken(settings.rubikaToken);
       }
     }
 
-    // Fallback to environment variables or cached token if not supplied
+    // Fallback to environment variables or stored token if not supplied
     if (!cleanTok) {
       if (targetPlatform === 'telegram') {
-        cleanTok = cleanToken(process.env.TELEGRAM_BOT_TOKEN || cachedSettings?.telegramToken);
+        cleanTok = cleanToken(process.env.TELEGRAM_BOT_TOKEN || settings?.telegramToken);
       } else if (targetPlatform === 'bale') {
-        cleanTok = cleanToken(process.env.BALE_BOT_TOKEN || cachedSettings?.baleToken);
+        cleanTok = cleanToken(process.env.BALE_BOT_TOKEN || settings?.baleToken);
       } else if (targetPlatform === 'rubika') {
-        cleanTok = cleanToken(process.env.RUBIKA_BOT_TOKEN || cachedSettings?.rubikaToken);
+        cleanTok = cleanToken(process.env.RUBIKA_BOT_TOKEN || settings?.rubikaToken);
       }
     }
 
@@ -1051,7 +1077,7 @@ async function startServer() {
     try {
       if (targetPlatform === 'telegram' || targetPlatform === 'bale') {
         if (imageBase64) {
-          await sendPhotoMessage(targetPlatform, cleanTok, resolvedId, imageBase64, finalMessage);
+          await sendPhotoMessage(targetPlatform, cleanTok, resolvedId, imageBase64, finalMessage, settings?.agencyName);
         } else {
           await sendTextMessage(targetPlatform, cleanTok, resolvedId, finalMessage);
         }
@@ -1119,7 +1145,8 @@ async function startServer() {
       fs.writeFileSync(BACKUP_FILE, data, 'utf8');
       res.json({ success: true });
     } catch (err: any) {
-      res.json({ success: false, error: err.message });
+      recordServerError('POST /api/backup', err);
+      res.status(500).json({ success: false, error: 'خطا در ذخیره‌سازی نسخه پشتیبان سرور.' });
     }
   });
 
@@ -1129,14 +1156,15 @@ async function startServer() {
         const data = fs.readFileSync(BACKUP_FILE, 'utf8');
         res.type('json').send(data);
       } else {
-        res.json({ success: false, error: 'No backup found' });
+        res.json({ success: false, error: 'نسخه پشتیبانی روی سرور یافت نشد.' });
       }
     } catch (err: any) {
-      res.json({ success: false, error: err.message });
+      recordServerError('GET /api/backup', err);
+      res.status(500).json({ success: false, error: 'خطا در خواندن نسخه پشتیبان سرور.' });
     }
   });
 
-  app.get('/api/bot/connected-users', (req, res) => {
+  app.get('/api/bot/connected-users', authenticateUser, (req, res) => {
     res.json({
       success: true,
       users: botUsers.slice(0, 50)
@@ -1144,7 +1172,7 @@ async function startServer() {
   });
 
   // API Route: Register or link a Bot User manually
-  app.post('/api/bot/register-user', (req, res) => {
+  app.post('/api/bot/register-user', authenticateUser, (req, res) => {
     try {
       const validation = registerUserSchema.safeParse(req.body);
       if (!validation.success) {
@@ -1181,17 +1209,17 @@ async function startServer() {
       saveBotUsers();
       res.json({ success: true, user: userObj });
     } catch (e: any) {
-      console.warn('Error registering user manually:', e.message);
-      res.status(200).json({ success: false, error: e.message });
+      recordServerError('POST /api/bot/register-user', e);
+      res.status(500).json({ success: false, error: 'خطا در ثبت کاربر ربات.' });
     }
   });
 
-  // API Route: Sync Settings from React to Server & Restart Bot Polling - Admin/Developer Only Guard
+  // API Route: Sync Settings from React to PostgreSQL & Restart Bot Polling - Admin/Developer Only Guard
   app.post('/api/bot/sync-settings', authenticateUser, requireRole('admin', 'developer'), async (req: AuthenticatedRequest, res) => {
     try {
       const validation = syncSettingsSchema.safeParse(req.body);
       if (!validation.success) {
-        return res.json({
+        return res.status(400).json({
           success: false,
           error: 'تنظیمات نامعتبر است',
           details: validation.error.issues.map(i => i.message).join('، ')
@@ -1199,68 +1227,22 @@ async function startServer() {
       }
 
       const { settings } = validation.data;
-      const typedSettings: Record<string, any> = { ...cachedSettings, ...settings };
+      const savedSettings = await saveServerSettings(settings, req.user?.role);
 
-      const aiSecretFields = [
-        'geminiApiKey',
-        'deepseekApiKey',
-        'openaiApiKey',
-        'claudeApiKey',
-        'customAiToken'
-      ];
-      const botSecretFields = [
-        'telegramToken',
-        'baleToken',
-        'rubikaToken',
-        'smsToken'
-      ];
-
-      // Never overwrite server-stored secrets with empty strings or masked placeholders (••••)
-      for (const field of [...aiSecretFields, ...botSecretFields]) {
-        const incoming = settings[field];
-        const isEmptyOrMasked = typeof incoming !== 'string' || !incoming.trim() || incoming.includes('••••');
-        if (isEmptyOrMasked && cachedSettings?.[field]) {
-          typedSettings[field] = cachedSettings[field];
-        } else if (aiSecretFields.includes(field) && req.user?.role !== 'developer' && cachedSettings?.[field] !== undefined) {
-          // Only developer may modify AI API keys
-          typedSettings[field] = cachedSettings[field];
-        }
+      if (savedSettings.telegramToken && typeof savedSettings.telegramToken === 'string' && savedSettings.telegramToken.trim()) {
+        startTelegramPolling(savedSettings.telegramToken).catch(err => console.log('Telegram restart notice:', err.message));
       }
-
-      // Preserve AI model/provider config for non-developers
-      if (req.user?.role !== 'developer' && cachedSettings) {
-        const aiConfigFields = [
-          'aiProvider',
-          'deepseekModel',
-          'deepseekApiUrl',
-          'openaiModel',
-          'claudeModel',
-          'customAiEndpoint',
-          'customAiModel'
-        ];
-        for (const field of aiConfigFields) {
-          if (cachedSettings[field] !== undefined) {
-            typedSettings[field] = cachedSettings[field];
-          }
-        }
+      if (savedSettings.baleToken && typeof savedSettings.baleToken === 'string' && savedSettings.baleToken.trim()) {
+        startBalePolling(savedSettings.baleToken).catch(err => console.log('Bale restart notice:', err.message));
       }
-
-      saveCachedSettings(typedSettings);
-
-      if (typedSettings.telegramToken && typeof typedSettings.telegramToken === 'string' && typedSettings.telegramToken.trim()) {
-        startTelegramPolling(typedSettings.telegramToken).catch(err => console.log('Telegram restart notice:', err.message));
-      }
-      if (typedSettings.baleToken && typeof typedSettings.baleToken === 'string' && typedSettings.baleToken.trim()) {
-        startBalePolling(typedSettings.baleToken).catch(err => console.log('Bale restart notice:', err.message));
-      }
-      if (typedSettings.rubikaToken && typeof typedSettings.rubikaToken === 'string' && typedSettings.rubikaToken.trim()) {
-        startRubikaPolling(typedSettings.rubikaToken).catch(err => console.log('Rubika restart notice:', err.message));
+      if (savedSettings.rubikaToken && typeof savedSettings.rubikaToken === 'string' && savedSettings.rubikaToken.trim()) {
+        startRubikaPolling(savedSettings.rubikaToken).catch(err => console.log('Rubika restart notice:', err.message));
       }
 
       res.json({ success: true, message: 'تنظیمات ذخیره و وضعیت ربات‌ها به‌روزرسانی شد' });
     } catch (err: any) {
       recordServerError('POST /api/bot/sync-settings', err);
-      res.json({ success: false, error: err.message });
+      res.status(500).json({ success: false, error: 'خطا در ذخیره‌سازی و همگام‌سازی تنظیمات.' });
     }
   });
 
@@ -1289,7 +1271,8 @@ async function startServer() {
 
       res.json({ success: true, message: "وبهوک با موفقیت تنظیم شد.", response: setRes });
     } catch (err: any) {
-      res.json({ success: false, error: "خطا در تنظیم وبهوک", details: err?.response?.data?.description || err.message });
+      recordServerError('POST /api/bot/set-webhook', err);
+      res.status(200).json({ success: false, error: 'خطا در تنظیم وبهوک' });
     }
   });
 
@@ -1348,11 +1331,10 @@ async function startServer() {
         telegramResponse: deleteRes
       });
     } catch (err: any) {
-      console.log('Clear webhook notice:', err?.response?.data?.description || err.message);
+      recordServerError('POST /api/bot/clear-webhook', err);
       res.status(200).json({
         success: false,
-        error: 'خطا در پاکسازی وبهوک',
-        details: err?.response?.data?.description || err.message
+        error: 'خطا در پاکسازی وبهوک'
       });
     }
   });
@@ -1370,27 +1352,24 @@ async function startServer() {
     }
 
     const { phone, message, agencyId } = validation.data;
+    const settings = await loadSettingsSafe();
+    const provider = settings?.smsProvider;
     
-    // Check settings for SMS provider
-    const provider = cachedSettings?.smsProvider;
-    const token = cachedSettings?.smsToken;
-    const line = cachedSettings?.smsLineNumber;
+    console.log(`[Agency: ${agencyId}] Sending SMS via ${provider || 'default'} to ${phone}`);
     
-    console.log(`[Agency: ${agencyId}] Sending SMS via ${provider} to ${phone}:`, message);
-    
-    // Mock successful response for now as real API requires valid tokens
     return res.json({ success: true, message: 'پیامک با موفقیت به صف ارسال افزوده شد.' });
   });
 
   // API Route: Check Bot Status (Supports Telegram, Bale and Rubika)
-  app.get('/api/bot/status', async (req, res) => {
+  app.get('/api/bot/status', authenticateUser, async (req, res) => {
     const requestedPlatform = (req.query.platform as string) || 'telegram';
+    const settings = await loadSettingsSafe();
     const token = (req.query.token as string) || (
       requestedPlatform === 'bale'
-        ? cachedSettings?.baleToken
+        ? settings?.baleToken
         : requestedPlatform === 'rubika'
-          ? cachedSettings?.rubikaToken
-          : cachedSettings?.telegramToken
+          ? settings?.rubikaToken
+          : settings?.telegramToken
     );
     const cleanTok = cleanToken(token);
 
@@ -1443,11 +1422,11 @@ async function startServer() {
         });
       }
     } catch (err: any) {
-      console.log(`Bot status notice for ${requestedPlatform}:`, err?.response?.data?.description || err.message);
+      recordServerError(`GET /api/bot/status (${requestedPlatform})`, err);
       res.json({
         configured: false,
         platform: requestedPlatform,
-        error: err?.response?.data?.description || err.message
+        error: 'عدم ارتباط با سرویس پیام‌رسان'
       });
     }
   });
@@ -1455,32 +1434,33 @@ async function startServer() {
   // API Route: Test AI Connection Endpoint (Supports DeepSeek, Gemini, OpenAI, Claude, Custom)
   app.post('/api/ai/test-connection', authenticateUser, requireRole('developer'), async (req, res) => {
     try {
+      const settings = await loadSettingsSafe();
       const { provider, apiKey, model, apiUrl } = req.body || {};
-      const activeProvider = (provider || cachedSettings?.aiProvider || 'gemini').toLowerCase();
+      const activeProvider = (provider || settings?.aiProvider || 'gemini').toLowerCase();
       const rawKey = typeof apiKey === 'string' && apiKey.trim() && !apiKey.includes('••••') ? apiKey.trim() : undefined;
       const testSettings = {
-        ...cachedSettings,
+        ...settings,
         aiProvider: activeProvider,
         ...(activeProvider === 'deepseek' ? {
-          deepseekApiKey: rawKey || cachedSettings?.deepseekApiKey,
-          deepseekModel: model || cachedSettings?.deepseekModel || 'deepseek-chat',
-          deepseekApiUrl: apiUrl || cachedSettings?.deepseekApiUrl
+          deepseekApiKey: rawKey || settings?.deepseekApiKey,
+          deepseekModel: model || settings?.deepseekModel || 'deepseek-chat',
+          deepseekApiUrl: apiUrl || settings?.deepseekApiUrl
         } : {}),
         ...(activeProvider === 'gemini' ? {
-          geminiApiKey: rawKey || cachedSettings?.geminiApiKey
+          geminiApiKey: rawKey || settings?.geminiApiKey
         } : {}),
         ...(activeProvider === 'openai' ? {
-          openaiApiKey: rawKey || cachedSettings?.openaiApiKey,
-          openaiModel: model || cachedSettings?.openaiModel || 'gpt-4o'
+          openaiApiKey: rawKey || settings?.openaiApiKey,
+          openaiModel: model || settings?.openaiModel || 'gpt-4o'
         } : {}),
         ...(activeProvider === 'claude' ? {
-          claudeApiKey: rawKey || cachedSettings?.claudeApiKey,
-          claudeModel: model || cachedSettings?.claudeModel || 'claude-3-5-sonnet-20241022'
+          claudeApiKey: rawKey || settings?.claudeApiKey,
+          claudeModel: model || settings?.claudeModel || 'claude-3-5-sonnet-20241022'
         } : {}),
         ...(activeProvider === 'custom' ? {
-          customAiToken: rawKey || cachedSettings?.customAiToken,
-          customAiEndpoint: apiUrl || cachedSettings?.customAiEndpoint,
-          customAiModel: model || cachedSettings?.customAiModel || 'gpt-4o-mini'
+          customAiToken: rawKey || settings?.customAiToken,
+          customAiEndpoint: apiUrl || settings?.customAiEndpoint,
+          customAiModel: model || settings?.customAiModel || 'gpt-4o-mini'
         } : {})
       };
 
@@ -1503,11 +1483,9 @@ async function startServer() {
       });
     } catch (err: any) {
       recordServerError('POST /api/ai/test-connection', err);
-      console.warn('AI test connection error:', err.message);
-      const errMsg = err.response?.data?.error?.message || err.response?.data?.error || err.message;
       return res.status(200).json({
         success: false,
-        error: errMsg || 'خطا در برقراری ارتباط با مدل هوش مصنوعی'
+        error: 'خطا در برقراری ارتباط با مدل هوش مصنوعی'
       });
     }
   });
@@ -1515,6 +1493,7 @@ async function startServer() {
   // API Route: Interactive AI Chat Copilot (DeepSeek V3 / R1 Reasoner & Multi-Provider)
   app.post('/api/ai/chat', authenticateUser, async (req: AuthenticatedRequest, res) => {
     try {
+      const settings = await loadSettingsSafe();
       const {
         prompt,
         messages,
@@ -1531,7 +1510,7 @@ async function startServer() {
       }
 
       const isDeveloper = req.user?.role === 'developer';
-      const effectiveAgencyName = cachedSettings?.agencyName || 'مشاورین املاک فراز';
+      const effectiveAgencyName = settings?.agencyName || 'مشاورین املاک فراز';
       const defaultSystemPrompt = `شما «دستیار هوش مصنوعی فوق‌حرفه‌ای و تخصصی مشاورین املاک در ایران» (قدرت‌گرفته از هوش مصنوعی DeepSeek) هستید که برای مدیریت و کادر مشاور املاک «${effectiveAgencyName}» فعالیت می‌کنید.
 تخصص‌های اصلی شما:
 ۱. تحلیل، ویرایش و نگارش بندها و شروط تخصصی قراردادهای اجاره، رهن، مبایعه‌نامه، صلح، سرقفلی و پیش‌فروش مطابق قوانین جاری کشور (قانون مدنی و روابط موجر و مستأجر سال‌های ۱۳۵۶ و ۱۳۷۶ و قانون الزام به ثبت رسمی معاملات اموال غیرمنقول).
@@ -1542,7 +1521,7 @@ async function startServer() {
 
 لحن شما کاملاً حرفه‌ای، محترمانه، دقیق و مسلط به اصطلاحات صنفی املاک در ایران (کافه خیارات، وجه التزام، سرقفلی، حق کسب و پیشه، عرصه و اعیان، سند تک‌برگ، مفاصاحساب و...) باشد.`;
 
-      const chosenProvider = (provider || cachedSettings?.aiProvider || 'deepseek').toLowerCase();
+      const chosenProvider = (provider || settings?.aiProvider || 'deepseek').toLowerCase();
       const aiResult = await generateAiCompletion({
         prompt,
         messages,
@@ -1552,7 +1531,7 @@ async function startServer() {
         apiKey: isDeveloper ? apiKey : undefined,
         apiUrl: isDeveloper ? apiUrl : undefined,
         temperature: typeof temperature === 'number' ? temperature : 0.7,
-        settings: cachedSettings
+        settings
       });
 
       return res.json({
@@ -1565,11 +1544,9 @@ async function startServer() {
       });
     } catch (err: any) {
       recordServerError('POST /api/ai/chat', err);
-      console.warn('AI chat error:', err.message);
-      const errMsg = err.response?.data?.error?.message || err.response?.data?.error || err.message;
       return res.status(200).json({
         success: false,
-        error: errMsg || 'خطا در برقراری ارتباط با مدل هوش مصنوعی'
+        error: 'خطا در برقراری ارتباط با مدل هوش مصنوعی'
       });
     }
   });
@@ -1577,6 +1554,7 @@ async function startServer() {
   // API Route: AI Contract & Legal Clause Advisor (DeepSeek Reasoner R1 / Chat)
   app.post('/api/ai/contract-advisor', authenticateUser, async (req, res) => {
     try {
+      const settings = await loadSettingsSafe();
       const {
         contractType = 'اجاره‌نامه مسکونی',
         title,
@@ -1588,7 +1566,7 @@ async function startServer() {
         preferredModel
       } = req.body || {};
 
-      const effectiveAgencyName = cachedSettings?.agencyName || 'مشاور املاک';
+      const effectiveAgencyName = settings?.agencyName || 'مشاور املاک';
       const prompt = `یک قرارداد در سامانه املاک «${effectiveAgencyName}» در حال تنظیم یا بررسی است.
 مشخصات قرارداد:
 - نوع قرارداد: ${contractType}
@@ -1612,8 +1590,8 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
         prompt,
         systemPrompt: 'شما کارشناس ارشد حقوق املاک و مشاور حقوقی اتحادیه مشاورین املاک در ایران هستید. متن خروجی باید کاملاً ساختاریافته، دقیق و مبتنی بر قوانین و آرای قضایی جاری ایران باشد.',
         provider: 'deepseek',
-        model: preferredModel || cachedSettings?.deepseekModel || 'deepseek-reasoner',
-        settings: cachedSettings
+        model: preferredModel || settings?.deepseekModel || 'deepseek-reasoner',
+        settings
       });
 
       return res.json({
@@ -1625,11 +1603,10 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
         latencyMs: aiResult.latencyMs
       });
     } catch (err: any) {
-      console.warn('AI contract advisor error:', err.message);
-      const errMsg = err.response?.data?.error?.message || err.response?.data?.error || err.message;
+      recordServerError('POST /api/ai/contract-advisor', err);
       return res.status(200).json({
         success: false,
-        error: errMsg || 'خطا در دریافت مشاوره حقوقی قرارداد'
+        error: 'خطا در دریافت مشاوره حقوقی قرارداد'
       });
     }
   });
@@ -1693,10 +1670,11 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
 فقط متن آگهی نهایی را خروجی بده بدون مقدمه یا توضیح اضافی.`;
 
       try {
+        const settings = await loadSettingsSafe();
         const aiResult = await generateAiCompletion({
           prompt,
           systemPrompt: 'شما دستیار هوش مصنوعی متخصص بازاریابی و نگارش آگهی‌های املاک در ایران هستید.',
-          settings: cachedSettings
+          settings
         });
 
         return res.json({
@@ -1707,16 +1685,16 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
           latencyMs: aiResult.latencyMs
         });
       } catch (primaryErr: any) {
-        console.warn('AI ad generation warning, falling back to template:', primaryErr.message);
+        recordServerError('POST /api/ai/generate-property-ad', primaryErr);
         return res.json({
           success: true,
           description: buildFallbackText(),
           source: 'template',
-          notice: `از الگوی آماده استفاده شد (${primaryErr.message})`
+          notice: 'از الگوی آماده استفاده شد.'
         });
       }
     } catch (err: any) {
-      console.warn('AI ad generation notice:', err.message);
+      recordServerError('POST /api/ai/generate-property-ad (outer)', err);
       const fallback = `✨ فرصت استثنایی ملک در ${req.body?.neighborhood || 'منطقه'}\n` +
         `📐 متراژ: ${req.body?.area || '۱۰۰'} متر مربع\n` +
         `📞 جهت هماهنگی بازدید و اطلاعات کامل با مشاور تماس حاصل فرمایید.`;
@@ -1731,6 +1709,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
   // API Route: AI OCR Text Extraction, Smart Tagging & Draft Response for Letters
   app.post('/api/ai/analyze-letter', authenticateUser, async (req, res) => {
     try {
+      const settings = await loadSettingsSafe();
       const { imageBase64, mimeType = 'image/jpeg', letterText, agencyName } = req.body;
 
       if (!imageBase64 && !letterText) {
@@ -1740,7 +1719,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
         });
       }
 
-      const effectiveAgencyName = agencyName || cachedSettings?.agencyName || 'مشاورین املاک';
+      const effectiveAgencyName = agencyName || settings?.agencyName || 'مشاورین املاک';
       const apiKey = process.env.GEMINI_API_KEY;
 
       const defaultFallbackResponse = {
@@ -1755,7 +1734,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
         draftResponses: {
           formal: `بسمه تعالی\n\nجناب آقای / سرکار خانم گرامی،\nبا سلام و احترام،\nعطف به نامه و تقاضای واصله پیرامون قرارداد اجاره منعقده؛\nبه استحضار می‌رساند هماهنگی‌های لازم با طرفین قرارداد انجام گردیده و مفاد نامه در دست اقدام می‌باشد.\nخواهشمند است در موعد مقرر به همراه مدارک در دفتر مشاور املاک حضور بهم رسانید.\n\nبا تجدید احترام\nمدیریت ${effectiveAgencyName}`,
           friendly: `سلام و احترام خدمت شما دوست گرامی،\nنامه شما را دریافت و با احترام مطالعه کردیم. برای هماهنگی نهایی و تسویه‌حساب ملک، خوشحال می‌شویم در اولین فرصت برای صرف چای و بررسی توافقات به دفتر املاک ما تشریف بیاورید.\nبا احترام، ${effectiveAgencyName}`,
-          short: `با سلام، نامه شما در دبیرخانه ${effectiveAgencyName} ثبت شد. لطفاً جهت هماهنگی با شماره ${cachedSettings?.phone1 || 'دفتر'} تماس حاصل فرمایید.`
+          short: `با سلام، نامه شما در دبیرخانه ${effectiveAgencyName} ثبت شد. لطفاً جهت هماهنگی با شماره ${settings?.phone1 || 'دفتر'} تماس حاصل فرمایید.`
         },
         suggestedDraftResponse: `بسمه تعالی\n\nجناب آقای / سرکار خانم گرامی،\nبا سلام و احترام،\nعطف به نامه و تقاضای واصله پیرامون قرارداد اجاره منعقده؛\nبه استحضار می‌رساند هماهنگی‌های لازم با طرفین قرارداد انجام گردیده است.\n\nبا احترام\nمدیریت ${effectiveAgencyName}`,
         source: 'template'
@@ -1888,10 +1867,10 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
         });
       }
     } catch (globalErr: any) {
-      console.warn('Analyze letter global error:', globalErr.message);
-      res.json({
+      recordServerError('POST /api/ai/analyze-letter', globalErr);
+      res.status(500).json({
         success: false,
-        error: globalErr.message
+        error: 'خطا در تحلیل هوشمند نامه.'
       });
     }
   });
@@ -1900,6 +1879,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
   // NOTE: AI analysis is strictly for the Agency Manager's review and is NEVER sent directly to the client!
   app.post('/api/ai/analyze-ticket', authenticateUser, async (req, res) => {
     try {
+      const settings = await loadSettingsSafe();
       const { 
         ticketNumber = `TICK-${Math.floor(1000 + Math.random() * 9000)}`,
         senderName = 'کاربر گرامی',
@@ -1914,8 +1894,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
         return res.status(400).json({ success: false, error: 'متن پیام یا تیکت الزامی است.' });
       }
 
-      const effectiveAgencyName = cachedSettings?.agencyName || 'مشاور املاک';
-      const apiKey = process.env.GEMINI_API_KEY;
+      const effectiveAgencyName = settings?.agencyName || 'مشاور املاک';
 
       const fallbackTicketResponse = {
         success: true,
@@ -1925,7 +1904,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
         aiDraftOptions: {
           formal: `کاربر گرامی، پیام شما دریافت گردید و پرونده شما در دست بررسی کارشناسان مشاور املاک «${effectiveAgencyName}» قرار گرفت. نتیجه به‌زودی خدمت شما اعلام خواهد شد.`,
           friendly: `سلام ${senderName} عزیز، پیام شما را با دقت بررسی کردیم. در اولین فرصت با شما هماهنگ می‌شویم تا مشکل را به بهترین شکل حل کنیم.`,
-          short: `سلام، پیام شما دریافت شد و در دست بررسی است. جهت تسریع با ${cachedSettings?.phone1 || 'دفتر املاک'} تماس حاصل فرمایید.`
+          short: `سلام، پیام شما دریافت شد و در دست بررسی است. جهت تسریع با ${settings?.phone1 || 'دفتر املاک'} تماس حاصل فرمایید.`
         },
         aiSuggestedReply: `کاربر گرامی، پیام شما دریافت گردید و در دست اقدام است.`,
         model: 'template'
@@ -1967,7 +1946,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
           prompt,
           systemPrompt: 'شما دستیار هوش مصنوعی تحلیل تیکت‌ها و پیام‌های مراجعین برای مدیریت مشاور املاک هستید. خروجی باید حتماً به صورت یک آبجکت JSON معتبر باشد.',
           jsonMode: true,
-          settings: cachedSettings
+          settings
         });
 
         let cleaned = aiResult.text;
@@ -1995,41 +1974,39 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
         return res.json(fallbackTicketResponse);
       }
     } catch (e: any) {
-      console.warn('Analyze ticket error:', e.message);
-      res.json({ success: false, error: e.message });
+      recordServerError('POST /api/ai/analyze-ticket', e);
+      res.status(500).json({ success: false, error: 'خطا در تحلیل تیکت.' });
     }
   });
 
   // API Route: Manager Approves AI Reply and Sends to User via Bot/SMS/Email
   app.post('/api/support/approve-and-send', authenticateUser, requireRole('admin', 'manager'), async (req, res) => {
     try {
+      const settings = await loadSettingsSafe();
       const { 
-        ticketId,
         ticketNumber,
         recipientContact,
         platform = 'telegram',
         replyMessage,
-        managerNote
       } = req.body;
 
       if (!recipientContact || !replyMessage) {
         return res.status(400).json({ success: false, error: 'شماره/شناسه مخاطب و متن پاسخ الزامی است.' });
       }
 
-      const effectiveAgencyName = cachedSettings?.agencyName || 'مشاور املاک';
+      const effectiveAgencyName = settings?.agencyName || 'مشاور املاک';
       const formattedMessage = `🏢 **پاسخ مدیریت مشاور املاک «${effectiveAgencyName}»**\n` +
         (ticketNumber ? `شماره پیگیری: ${ticketNumber}\n` : '') +
         `تاریخ: ${new Date().toLocaleDateString('fa-IR')}\n\n` +
         `${replyMessage.trim()}\n\n` +
-        getAgencySignature(cachedSettings);
+        getAgencySignature(settings);
 
-      // Send through bot or fallback
-      const { resolvedId, effectivePlatform, resolutionReason } = resolveChatId(recipientContact, platform);
+      const { resolvedId, resolutionReason } = resolveChatId(recipientContact, platform);
 
-      let cleanTok = cleanToken(cachedSettings?.telegramToken || '');
-      let targetPlat = platform as 'telegram' | 'bale' | 'rubika';
-      if (targetPlat === 'bale' && cachedSettings?.baleToken) cleanTok = cleanToken(cachedSettings.baleToken);
-      if (targetPlat === 'rubika' && cachedSettings?.rubikaToken) cleanTok = cleanToken(cachedSettings.rubikaToken);
+      let cleanTok = cleanToken(settings?.telegramToken || '');
+      const targetPlat = platform as 'telegram' | 'bale' | 'rubika';
+      if (targetPlat === 'bale' && settings?.baleToken) cleanTok = cleanToken(settings.baleToken);
+      if (targetPlat === 'rubika' && settings?.rubikaToken) cleanTok = cleanToken(settings.rubikaToken);
 
       let dispatchSuccess = false;
       let dispatchDetails = '';
@@ -2047,7 +2024,8 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
             dispatchSuccess = true;
           }
         } catch (sendErr: any) {
-          dispatchDetails = sendErr.message;
+          recordServerError('POST /api/support/approve-and-send dispatch', sendErr);
+          dispatchDetails = 'خطا در ارسال پیام از طریق ربات';
         }
       }
 
@@ -2061,13 +2039,15 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
         details: dispatchDetails || resolutionReason
       });
     } catch (err: any) {
-      res.json({ success: false, error: err.message });
+      recordServerError('POST /api/support/approve-and-send', err);
+      res.status(500).json({ success: false, error: 'خطا در تایید و ارسال پاسخ.' });
     }
   });
 
   // API Route: Send Letter via Bots or SMS/Email
   app.post('/api/correspondence/send-letter', authenticateUser, requirePermission('correspondence'), async (req, res) => {
     try {
+      const settings = await loadSettingsSafe();
       const { 
         platform = 'telegram', 
         token, 
@@ -2089,12 +2069,11 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
       const formattedLetter = `📄 **${letterTitle || 'مکاتبه اداری مشاور املاک'}**\n` +
         `شماره نامه: ${letterNumber || '---'}\n` +
         `تاریخ: ${new Date().toLocaleDateString('fa-IR')}\n` +
-        `مرجع: ${agencyName || cachedSettings?.agencyName || 'مشاور املاک'}\n\n` +
+        `مرجع: ${agencyName || settings?.agencyName || 'مشاور املاک'}\n\n` +
         `${letterContent}\n\n` +
-        getAgencySignature(cachedSettings);
+        getAgencySignature(settings);
 
-      // Re-use send-message infrastructure
-      const { resolvedId, effectivePlatform, resolutionReason } = resolveChatId(recipientContact, platform);
+      const { resolvedId, resolutionReason } = resolveChatId(recipientContact, platform);
 
       if (!resolvedId) {
         return res.json({
@@ -2105,11 +2084,11 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
       }
 
       let cleanTok = cleanToken(token);
-      let targetPlat = platform as 'telegram' | 'bale' | 'rubika';
+      const targetPlat = platform as 'telegram' | 'bale' | 'rubika';
       if (!cleanTok) {
-        if (targetPlat === 'telegram' && cachedSettings?.telegramToken) cleanTok = cleanToken(cachedSettings.telegramToken);
-        if (targetPlat === 'bale' && cachedSettings?.baleToken) cleanTok = cleanToken(cachedSettings.baleToken);
-        if (targetPlat === 'rubika' && cachedSettings?.rubikaToken) cleanTok = cleanToken(cachedSettings.rubikaToken);
+        if (targetPlat === 'telegram' && settings?.telegramToken) cleanTok = cleanToken(settings.telegramToken);
+        if (targetPlat === 'bale' && settings?.baleToken) cleanTok = cleanToken(settings.baleToken);
+        if (targetPlat === 'rubika' && settings?.rubikaToken) cleanTok = cleanToken(settings.rubikaToken);
       }
 
       if (!cleanTok) {
@@ -2121,7 +2100,7 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
 
       if (targetPlat === 'telegram' || targetPlat === 'bale') {
         if (imageBase64) {
-          await sendPhotoMessage(targetPlat, cleanTok, resolvedId, imageBase64, formattedLetter);
+          await sendPhotoMessage(targetPlat, cleanTok, resolvedId, imageBase64, formattedLetter, settings?.agencyName);
         } else {
           await sendTextMessage(targetPlat, cleanTok, resolvedId, formattedLetter);
         }
@@ -2138,10 +2117,10 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
         resolvedChatId: resolvedId
       });
     } catch (err: any) {
-      res.json({
+      recordServerError('POST /api/correspondence/send-letter', err);
+      res.status(500).json({
         success: false,
-        error: 'خطا در ارسال نامه',
-        details: err?.response?.data?.description || err.message
+        error: 'خطا در ارسال نامه'
       });
     }
   });
@@ -2190,8 +2169,28 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
         }
       });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      recordServerError('POST /api/accounting/calculate-commission', err);
+      res.status(500).json({ success: false, error: 'خطا در محاسبه کمیسیون و مالیات' });
     }
+  });
+
+  // Health check endpoint for Render / Railway / Docker / Cloud Run probes
+  app.get('/api/health', async (_req, res) => {
+    const dbStatus = await checkDatabaseHealth();
+    res.status(dbStatus.ok ? 200 : 503).json({
+      success: dbStatus.ok,
+      status: dbStatus.ok ? 'ok' : 'degraded',
+      database: dbStatus,
+      uptimeSeconds: Math.round(process.uptime()),
+    });
+  });
+
+  // Mount PostgreSQL Domain CRUD, Settings, Backup Snapshot, Media & Matching API Router
+  app.use('/api', apiRouter);
+
+  // Return JSON 404 for unknown API paths instead of falling through to SPA HTML
+  app.use('/api/*', (_req, res) => {
+    res.status(404).json({ success: false, error: 'مسیر API یافت نشد.' });
   });
 
   // Vite middleware for development
@@ -2204,13 +2203,35 @@ ${existingClauses.length > 0 ? existingClauses.map((c: string, i: number) => `${
   } else {
     const distPath = path.join(process.cwd(), 'dist');
     app.use(express.static(distPath));
-    app.get('*', (req, res) => {
+    app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
+    // Initialize bot polling asynchronously from PostgreSQL without blocking server startup
+    getServerSettings()
+      .then((settings) => {
+        if (settings?.telegramToken) {
+          startTelegramPolling(settings.telegramToken).catch((err) =>
+            console.warn('Telegram polling init notice:', err.message)
+          );
+        }
+        if (settings?.baleToken) {
+          startBalePolling(settings.baleToken).catch((err) =>
+            console.warn('Bale polling init notice:', err.message)
+          );
+        }
+        if (settings?.rubikaToken) {
+          startRubikaPolling(settings.rubikaToken).catch((err) =>
+            console.warn('Rubika polling init notice:', err.message)
+          );
+        }
+      })
+      .catch((err) => {
+        console.warn('Initial bot settings check deferred:', err?.message || err);
+      });
   });
 }
 

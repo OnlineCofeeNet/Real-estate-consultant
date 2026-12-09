@@ -52,70 +52,97 @@ import {
   claimInitialPassword,
   loginWithPattern,
   loginWithBiometric,
+  subscribeSessionChange,
   type AppPermission,
-  type SelectableUser
+  type SelectableUser,
+  type PublicAuthSettings,
+  type StoredSession
 } from '../services/auth';
 import { PatternLock } from './PatternLock';
+import { OtpVerificationInput, type OtpVerificationHandle } from './OtpVerificationInput';
 import { verifyBiometric } from '../utils/biometricAuth';
 import { useSubmitLock } from '../hooks/useSubmitLock';
 import type { UserRole } from '../types';
 import toast from 'react-hot-toast';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/db';
 import { isGlassEnvironment } from '../utils/themeManager';
+
+const PublicConfigContext = React.createContext<PublicAuthSettings | null>(null);
 
 export const AuthGate = () => {
   const [ready, setReady] = useState(false);
   const [serverAuthEnabled, setServerAuthEnabled] = useState(false);
-  const settings = useLiveQuery(() => db.settings.get(1));
+  const [publicSettings, setPublicSettings] = useState<PublicAuthSettings | null>(null);
+  const [initialUsers, setInitialUsers] = useState<SelectableUser[]>([]);
+  const [session, setSession] = useState<StoredSession | null>(() => getSession());
 
   useEffect(() => {
+    const unsub = subscribeSessionChange(() => {
+      setSession(getSession());
+    });
+
     Promise.all([
       accountCount(),
       verifyServerSession(),
-      fetchAvailableUsers().catch(() => ({ authEnabled: false, users: [] }))
-    ]).then(([_count, _sessionOk, available]) => {
+      fetchAvailableUsers().catch(() => ({ authEnabled: false, users: [], publicSettings: undefined }))
+    ]).then(([_count, verifiedSession, available]) => {
       setServerAuthEnabled(available?.authEnabled === true);
+      if (available?.publicSettings) setPublicSettings(available.publicSettings);
+      if (available?.users) setInitialUsers(available.users);
+      setSession(verifiedSession);
       setReady(true);
     }).catch(() => {
       setReady(true);
     });
+
+    return unsub;
   }, []);
 
   if (!ready) {
     return (
-      <AuthShell title="در حال اعتبارسنجی سامانه...">
-        <div className="flex flex-col items-center justify-center p-8 space-y-3">
-          <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center animate-pulse">
-            <ShieldCheck size={28} />
+      <PublicConfigContext.Provider value={publicSettings}>
+        <AuthShell title="در حال اعتبارسنجی سامانه...">
+          <div className="flex flex-col items-center justify-center p-8 space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center animate-pulse">
+              <ShieldCheck size={28} />
+            </div>
+            <p className="text-xs font-bold text-slate-500">در حال برقراری ارتباط امن و بررسی نشست کاربری...</p>
           </div>
-          <p className="text-xs font-bold text-slate-500">در حال برقراری ارتباط امن و بررسی نشست کاربری...</p>
-        </div>
-      </AuthShell>
+        </AuthShell>
+      </PublicConfigContext.Provider>
     );
   }
 
   const isAuthEnabled =
-    typeof settings?.authEnabled === 'boolean'
-      ? settings.authEnabled
+    typeof publicSettings?.authEnabled === 'boolean'
+      ? publicSettings.authEnabled
       : serverAuthEnabled;
 
   // If no active user session, show Passwordless 3-User Selection (default) or Password Login (if authEnabled === true)
-  if (!getSession()) {
-    return isAuthEnabled ? <AuthFlow /> : <UserSelectionGate />;
+  if (!session) {
+    return (
+      <PublicConfigContext.Provider value={publicSettings}>
+        {isAuthEnabled ? <AuthFlow /> : <UserSelectionGate initialUsers={initialUsers} />}
+      </PublicConfigContext.Provider>
+    );
   }
 
   return <Outlet />;
 };
 
-const UserSelectionGate = () => {
-  const [users, setUsers] = useState<SelectableUser[]>([]);
-  const [loading, setLoading] = useState(true);
+const UserSelectionGate = ({ initialUsers = [] }: { initialUsers?: SelectableUser[] }) => {
+  const [users, setUsers] = useState<SelectableUser[]>(initialUsers);
+  const [loading, setLoading] = useState(initialUsers.length === 0);
   const [selectingUsername, setSelectingUsername] = useState<string | null>(null);
+  const [showOtpRecovery, setShowOtpRecovery] = useState(false);
   const [error, setError] = useState('');
   const { runWithLock, isLocked } = useSubmitLock();
 
   useEffect(() => {
+    if (initialUsers.length > 0) {
+      setUsers(initialUsers);
+      setLoading(false);
+      return;
+    }
     fetchAvailableUsers()
       .then((res) => {
         setUsers(res.users);
@@ -124,7 +151,11 @@ const UserSelectionGate = () => {
         setError('خطا در دریافت لیست کاربران سامانه.');
       })
       .finally(() => setLoading(false));
-  }, []);
+  }, [initialUsers]);
+
+  if (showOtpRecovery) {
+    return <BotRecoveryCenter onBack={() => setShowOtpRecovery(false)} />;
+  }
 
   const handleSelect = async (username: string) => {
     await runWithLock('select-user', async () => {
@@ -133,7 +164,6 @@ const UserSelectionGate = () => {
       try {
         const session = await loginWithUserSelection(username);
         toast.success(`خوش آمدید · ورود به عنوان ${session.displayName || session.username}`);
-        window.location.reload();
       } catch (e: any) {
         setError(formatAuthError(e, 'ورود انجام نشد.'));
         setSelectingUsername(null);
@@ -247,7 +277,14 @@ const UserSelectionGate = () => {
 
           <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
             <span>هر کاربر بر اساس وظیفه خود به بخش‌های مجاز دسترسی دارد.</span>
-            <span>تغییر وضعیت رمز عبور و اثر انگشت در تنظیمات امنیتی امکان‌پذیر است.</span>
+            <button
+              type="button"
+              onClick={() => setShowOtpRecovery(true)}
+              className="text-blue-600 hover:text-blue-800 font-bold flex items-center gap-1 cursor-pointer transition-colors"
+            >
+              <Bot size={14} />
+              <span>ورود / بازیابی با کد OTP پیام‌رسان</span>
+            </button>
           </div>
         </div>
       )}
@@ -370,7 +407,6 @@ export const ProtectedRoute = ({ permission }: { permission: AppPermission }) =>
               onClick={() => {
                 clearSession();
                 navigate('/');
-                window.location.reload();
               }}
               className="w-full py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all cursor-pointer"
             >
@@ -406,7 +442,6 @@ export const UserMenu = () => {
   const switchUser = () => {
     clearSession();
     navigate('/');
-    window.location.reload();
   };
 
   return (
@@ -430,7 +465,6 @@ export const UserMenu = () => {
 
 export const AuthFlow = () => {
   const [mode, setMode] = useState<'login' | 'register' | 'forgot-password' | 'forgot-username' | 'bot-recovery' | 'pattern'>('login');
-  const settings = useLiveQuery(() => db.settings.get(1));
 
   if (mode === 'pattern') {
     return (
@@ -440,15 +474,11 @@ export const AuthFlow = () => {
       >
         <PatternLock
           mode="verify"
-          storedCode={settings?.patternLockCode}
-          onSuccess={async () => {
-            try {
-              await loginWithPattern(settings?.patternLockCode || '');
-              toast.success('ورود با الگوی امنیتی با موفقیت انجام شد ✨');
-              window.location.reload();
-            } catch (err: any) {
-              toast.error(err.message || 'خطا در ورود با الگو');
-            }
+          onVerifyPattern={async (patternCode) => {
+            await loginWithPattern(patternCode);
+          }}
+          onSuccess={() => {
+            toast.success('ورود با الگوی امنیتی با موفقیت انجام شد ✨');
           }}
           onCancel={() => setMode('login')}
         />
@@ -486,8 +516,6 @@ const LoginForm = ({ onSwitch }: { onSwitch: (mode: string) => void }) => {
   const { runWithLock, isLocked } = useSubmitLock();
   const busy = isLocked('login');
 
-  const settings = useLiveQuery(() => db.settings.get(1));
-
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     await runWithLock('login', async () => {
@@ -499,12 +527,10 @@ const LoginForm = ({ onSwitch }: { onSwitch: (mode: string) => void }) => {
         if (needsClaim) {
           await claimInitialPassword(username.trim(), password);
           toast.success('رمز عبور اولیه ثبت و ورود با موفقیت انجام شد ✨');
-          window.location.reload();
           return;
         }
         await login(username.trim(), password);
         toast.success('ورود با موفقیت انجام شد ✨');
-        window.location.reload();
       } catch (e: any) {
         const code = e?.response?.data?.code;
         if (code === 'PASSWORD_SETUP_REQUIRED') {
@@ -519,13 +545,12 @@ const LoginForm = ({ onSwitch }: { onSwitch: (mode: string) => void }) => {
     await runWithLock('login', async () => {
       setError('');
       try {
-        const bioRes = await verifyBiometric(settings?.biometricCredentialId);
+        const bioRes = await verifyBiometric();
         if (!bioRes.success) {
           throw new Error(bioRes.error || 'احراز هویت بیومتریک انجام نشد.');
         }
-        await loginWithBiometric();
+        await loginWithBiometric(bioRes.credentialId);
         toast.success('ورود با اثر انگشت با موفقیت انجام شد ✨');
-        window.location.reload();
       } catch (e: any) {
         setError(formatAuthError(e, 'خطا در احراز هویت بیومتریک یا عدم پاسخ حسگر.'));
       }
@@ -744,11 +769,15 @@ const BotRecoveryCenter = ({ onBack }: { onBack: () => void }) => {
   const { runWithLock, isLocked } = useSubmitLock();
   const busy = isLocked('bot-recovery');
   const [error, setError] = useState('');
+  const otpRef = React.useRef<OtpVerificationHandle | null>(null);
+  const pendingAuthResultRef = React.useRef<{ message?: string; finalizeSession?: () => any } | null>(null);
 
   const handleSendCode = async (e: React.FormEvent) => {
     e.preventDefault();
     await runWithLock('bot-recovery', async () => {
       setError('');
+      setOtpCode('');
+      pendingAuthResultRef.current = null;
       if (!identifier.trim()) {
         setError('لطفاً نام کاربری یا شماره موبایل ثبت شده را وارد نمایید.');
         return;
@@ -765,6 +794,42 @@ const BotRecoveryCenter = ({ onBack }: { onBack: () => void }) => {
     });
   };
 
+  const verifyOtpWithServer = async (codeToVerify: string) => {
+    setError('');
+    if (!codeToVerify.trim() || codeToVerify.trim().length < 5) {
+      const msg = 'لطفاً کد تایید ۵ رقمی را کامل وارد نمایید.';
+      setError(msg);
+      throw new Error(msg);
+    }
+
+    try {
+      const usernameToVerify = sentInfo?.username || identifier.trim();
+      const res = await verifyBotRecoveryAndResetPassword(
+        usernameToVerify,
+        codeToVerify.trim(),
+        newPassword || undefined,
+        { deferSession: true }
+      );
+      pendingAuthResultRef.current = res;
+      return true;
+    } catch (err: any) {
+      const msg = formatAuthError(err, 'کد تایید نامعتبر یا منقضی شده است.');
+      setError(msg);
+      throw new Error(msg);
+    }
+  };
+
+  const handleOtpSealed = () => {
+    const result = pendingAuthResultRef.current;
+    pendingAuthResultRef.current = null;
+    toast.success(result?.message || 'هویت تایید شد!');
+    if (result?.finalizeSession) {
+      result.finalizeSession();
+    } else {
+      window.location.reload();
+    }
+  };
+
   const handleVerifyAndReset = async (e: React.FormEvent) => {
     e.preventDefault();
     await runWithLock('bot-recovery', async () => {
@@ -773,19 +838,7 @@ const BotRecoveryCenter = ({ onBack }: { onBack: () => void }) => {
         setError('لطفاً کد تایید ۵ رقمی را کامل وارد نمایید.');
         return;
       }
-
-      try {
-        const usernameToVerify = sentInfo?.username || identifier.trim();
-        const res = await verifyBotRecoveryAndResetPassword(usernameToVerify, otpCode.trim(), newPassword || undefined);
-        toast.success(res.message || 'هویت تایید شد!');
-        
-        // Auto-login if token was issued
-        setTimeout(() => {
-          window.location.reload();
-        }, 500);
-      } catch (err: any) {
-        setError(formatAuthError(err, 'کد تایید نامعتبر یا منقضی شده است.'));
-      }
+      await otpRef.current?.triggerVerify(otpCode.trim());
     });
   };
 
@@ -925,26 +978,10 @@ const BotRecoveryCenter = ({ onBack }: { onBack: () => void }) => {
             )}
           </div>
 
-          {/* OTP Code Input */}
+          {/* Optional New Password (set before completing 5th digit for automatic OTP check) */}
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              کد تایید ۵ رقمی دریافتی از بات:
-            </label>
-            <input
-              type="text"
-              maxLength={5}
-              placeholder="12345"
-              dir="ltr"
-              value={otpCode}
-              onChange={e => setOtpCode(e.target.value.replace(/[^0-9]/g, ''))}
-              className="w-full h-12 bg-slate-50 border-2 border-blue-300 focus:border-blue-600 focus:bg-white rounded-xl px-3.5 text-center font-mono text-lg font-black tracking-widest text-slate-900 outline-none transition-all"
-            />
-          </div>
-
-          {/* New Password (Optional or Required) */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              رمز عبور جدید (در صورت تمایل به تغییر رمز):
+              رمز عبور جدید (اختیاری - پیش از تکمیل کد وارد کنید):
             </label>
             <div className="relative">
               <input
@@ -958,18 +995,28 @@ const BotRecoveryCenter = ({ onBack }: { onBack: () => void }) => {
               <button
                 type="button"
                 onClick={() => setShowNewPassword(!showNewPassword)}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 p-1"
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 p-1 cursor-pointer"
               >
                 {showNewPassword ? <EyeOff size={15} /> : <Eye size={15} />}
               </button>
             </div>
           </div>
 
-          {error && (
-            <div className="p-3 bg-red-50 border border-red-200 text-red-700 rounded-xl text-xs font-semibold">
-              {error}
-            </div>
-          )}
+          {/* OTP Verification V2 Stage */}
+          <OtpVerificationInput
+            ref={otpRef}
+            length={5}
+            value={otpCode}
+            onChange={(val) => {
+              setOtpCode(val);
+              if (error) setError('');
+            }}
+            onVerify={verifyOtpWithServer}
+            onSealed={handleOtpSealed}
+            disabled={busy}
+            error={error}
+            label="کد تایید ۵ رقمی دریافتی از بات:"
+          />
 
           <button
             type="submit"
@@ -983,15 +1030,21 @@ const BotRecoveryCenter = ({ onBack }: { onBack: () => void }) => {
           <div className="flex items-center justify-between text-xs pt-1">
             <button
               type="button"
-              onClick={() => setStep(1)}
-              className="text-blue-600 hover:text-blue-800 font-bold"
+              onClick={() => {
+                setOtpCode('');
+                setError('');
+                pendingAuthResultRef.current = null;
+                otpRef.current?.resetPhase();
+                setStep(1);
+              }}
+              className="text-blue-600 hover:text-blue-800 font-bold cursor-pointer"
             >
               ارسال مجدد کد
             </button>
             <button
               type="button"
               onClick={onBack}
-              className="text-slate-500 hover:text-slate-800 font-bold"
+              className="text-slate-500 hover:text-slate-800 font-bold cursor-pointer"
             >
               بازگشت به صفحه ورود
             </button>
@@ -1489,8 +1542,8 @@ const AuthShell = ({
   wide?: boolean;
   children?: React.ReactNode 
 }) => {
-  const settings = useLiveQuery(() => db.settings.get(1));
-  const isGlass = isGlassEnvironment(settings);
+  const settings = React.useContext(PublicConfigContext);
+  const isGlass = isGlassEnvironment(settings as any);
 
   return (
     <div 

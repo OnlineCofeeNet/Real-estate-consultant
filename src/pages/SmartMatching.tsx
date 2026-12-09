@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useLiveQuery } from 'dexie-react-hooks';
 import axios from 'axios';
-import { db } from '../db/db';
+import { db, useLiveQuery } from '../db/db';
 import { PropertyListing, PropertyRequest, AgentProfile } from '../types';
 import { findMatchesForProperty, findMatchesForRequest, buildAgentPropertyMessage } from '../utils/smartMatching';
 import { appendAgencySignature, toEnglishDigits } from '../utils/format';

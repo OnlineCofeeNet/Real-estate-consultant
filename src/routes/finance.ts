@@ -1,7 +1,5 @@
 import { Router, type Response } from 'express';
 import { randomBytes, randomInt } from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import { z } from 'zod';
 import {
   authenticateUser,
@@ -10,9 +8,9 @@ import {
   verifyServerData,
   type AuthenticatedRequest
 } from '../server/rbac.ts';
+import { getServerSettings } from '../server/settingsStore.ts';
 
 const router = Router();
-const SETTINGS_FILE = path.join(process.cwd(), 'bot-settings.json');
 
 const DISCOUNT_CODES: Record<string, { percent: number; label: string }> = {
   OFF5: { percent: 5, label: 'تخفیف ۵٪ ویژه مشتریان' },
@@ -50,15 +48,6 @@ function cleanupExpiredQuotes() {
   for (const [id, q] of quoteStore.entries()) {
     if (now > q.expiresAt) quoteStore.delete(id);
   }
-}
-
-function readServerSettings(): Record<string, any> {
-  try {
-    if (fs.existsSync(SETTINGS_FILE)) {
-      return JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
-    }
-  } catch {}
-  return {};
 }
 
 const preprocessNonNegative = (val: unknown) => {
@@ -110,7 +99,7 @@ const verifyInvoicePaymentSchema = z.object({
  * Server-authoritative commission, discount, tax and share calculation.
  * Never relies on client-calculated totals.
  */
-router.post('/calculate-invoice', authenticateUser, requirePermission('contracts'), (req: AuthenticatedRequest, res: Response) => {
+router.post('/calculate-invoice', authenticateUser, requirePermission('contracts'), async (req: AuthenticatedRequest, res: Response) => {
   const parsed = calculateInvoiceSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
@@ -121,7 +110,7 @@ router.post('/calculate-invoice', authenticateUser, requirePermission('contracts
 
   cleanupExpiredQuotes();
 
-  const settings = readServerSettings();
+  const settings = await getServerSettings();
   const { dealType, price, rent, discountPercent, discountCode, agentCommissionPercent } = parsed.data;
 
   const rawSale = Number(settings.commissionRateSale ?? settings.commissionRate);

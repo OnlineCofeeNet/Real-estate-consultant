@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/db';
+import { db, useLiveQuery } from '../db/db';
 import { ChartOfAccount, JournalEntry, ChequeRecord, ExpenseRecord, GuaranteeDocument } from '../types';
 import { ensureDefaultAccounts, createBalancedVoucher } from '../utils/accountingService';
 import GeneralLedgerView from '../components/GeneralLedgerView';

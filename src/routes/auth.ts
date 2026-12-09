@@ -30,7 +30,7 @@ import {
   type AuthenticatedRequest,
 } from '../server/rbac.ts';
 import { encryptSensitive, createBlindIndex } from '../server/crypto.ts';
-import { getServerSettings } from '../server/settingsStore.ts';
+import { getServerSettings, getPublicAuthSettings } from '../server/settingsStore.ts';
 
 const router = Router();
 const USERNAME_RE = /^[a-z0-9._-]{3,40}$/;
@@ -232,6 +232,7 @@ router.get('/available-users', async (req: Request, res: Response) => {
     return res.json({
       success: true,
       authEnabled,
+      publicSettings: getPublicAuthSettings(settings || {}),
       csrfToken,
       users: selectable,
     });
@@ -505,6 +506,82 @@ router.get('/me', authenticateUser, (req: AuthenticatedRequest, res: Response) =
     },
     permissions: ROLE_PERMISSIONS[req.user.role] || [],
   });
+});
+
+router.get('/me/profile', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const user = await findUserById(req.user!.id);
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'حساب کاربری یافت نشد.' });
+    }
+    return res.json({
+      success: true,
+      profile: {
+        id: user.id,
+        username: user.username,
+        displayName: user.displayName || user.username,
+        role: user.role,
+        phone: user.phone || '',
+        email: user.email || '',
+        securityQuestion1: user.securityQuestion1 || '',
+        securityQuestion2: user.securityQuestion2 || '',
+      },
+    });
+  } catch (error) {
+    return res.status(500).json(safeError(error));
+  }
+});
+
+const profileUpdateSchema = z.object({
+  phone: z.string().trim().min(5).max(32),
+  email: z.string().trim().email().max(120).optional().or(z.literal('')),
+  securityQuestion1: z.string().trim().min(3).max(200),
+  securityAnswer1: z.string().trim().max(200).optional(),
+  securityQuestion2: z.string().trim().min(3).max(200),
+  securityAnswer2: z.string().trim().max(200).optional(),
+});
+
+router.put('/me/profile', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
+  const parsed = profileUpdateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, error: 'اطلاعات پروفایل نامعتبر است.' });
+  }
+
+  try {
+    const user = await findUserById(req.user!.id);
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'حساب کاربری یافت نشد.' });
+    }
+
+    const { phone, email, securityQuestion1, securityAnswer1, securityQuestion2, securityAnswer2 } = parsed.data;
+    const salt = user.salt || randomBytes(16).toString('base64');
+
+    const updateSet: Record<string, any> = {
+      phone: encryptSensitive(phone),
+      phoneHash: createBlindIndex(phone),
+      securityQuestion1: encryptSensitive(securityQuestion1),
+      securityQuestion2: encryptSensitive(securityQuestion2),
+    };
+    if (!user.salt) {
+      updateSet.salt = salt;
+    }
+    if (email !== undefined) {
+      const cleanEmail = email.trim().toLowerCase() || null;
+      updateSet.email = encryptSensitive(cleanEmail);
+      updateSet.emailHash = createBlindIndex(cleanEmail);
+    }
+    if (securityAnswer1 && securityAnswer1.trim()) {
+      updateSet.securityAnswer1Hash = hashPassword(securityAnswer1.trim().toLowerCase(), salt);
+    }
+    if (securityAnswer2 && securityAnswer2.trim()) {
+      updateSet.securityAnswer2Hash = hashPassword(securityAnswer2.trim().toLowerCase(), salt);
+    }
+
+    await db.update(users).set(updateSet).where(eq(users.id, user.id));
+    return res.json({ success: true, message: 'پروفایل و تنظیمات امنیتی با موفقیت به‌روزرسانی شد.' });
+  } catch (error) {
+    return res.status(500).json(safeError(error));
+  }
 });
 
 // 6. Server-Side Module Access Verification Endpoint
