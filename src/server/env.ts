@@ -4,6 +4,6 @@
  */
 export function getCleanEnv(name: string): string | undefined {
   const raw = process.env[name]?.trim();
-  if (!raw || raw === name) return undefined;
+  if (!raw || raw === name || raw === `\${${name}}`) return undefined;
   return raw;
 }

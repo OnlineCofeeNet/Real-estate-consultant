@@ -483,6 +483,11 @@ describe('Section 8 Security PoC Verification', () => {
         delete process.env.STRICT_ENV_SECRETS;
         expect(() => validateProductionSecrets()).not.toThrow();
 
+        // Self-referential Cloud Run container template placeholders must be treated as unset
+        process.env.AUTH_SECRET = 'AUTH_SECRET';
+        process.env.DATA_ENCRYPTION_KEY = 'DATA_ENCRYPTION_KEY';
+        expect(() => validateProductionSecrets()).not.toThrow();
+
         process.env.DATA_ENCRYPTION_KEY = 'valid-32-chars-encryption-key-abcdef';
         expect(() => validateProductionSecrets()).not.toThrow();
       } finally {

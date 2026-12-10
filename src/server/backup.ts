@@ -31,6 +31,7 @@ import {
   tickets,
 } from '../db/schema.ts';
 import { getEncryptionKey } from './crypto.ts';
+import { getCleanEnv } from './env.ts';
 import { invalidateSettingsCache } from './settingsStore.ts';
 import { addServerAuditLog } from './audit.ts';
 import { getStorageDriver, saveBuffer } from './storage.ts';
@@ -77,14 +78,14 @@ function ensureBackupDir() {
 }
 
 function getBackupSecretMaterial(): string {
-  const dedicated = (process.env.BACKUP_ENCRYPTION_KEY || '').trim();
+  const dedicated = getCleanEnv('BACKUP_ENCRYPTION_KEY') || '';
   if (dedicated) {
     if (process.env.NODE_ENV === 'production' && dedicated.length < 32) {
       throw new Error('BACKUP_ENCRYPTION_KEY must be at least 32 characters in production.');
     }
     return dedicated;
   }
-  const dataKey = (process.env.DATA_ENCRYPTION_KEY || '').trim();
+  const dataKey = getCleanEnv('DATA_ENCRYPTION_KEY') || '';
   if (dataKey) {
     if (process.env.NODE_ENV === 'production' && dataKey.length < 32) {
       throw new Error('DATA_ENCRYPTION_KEY must be at least 32 characters in production.');

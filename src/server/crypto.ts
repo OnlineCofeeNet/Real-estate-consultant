@@ -7,6 +7,8 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 
+import { getCleanEnv } from './env.ts';
+
 // Ephemeral CSPRNG fallback if neither explicit keys nor platform DB/API credentials exist
 const EPHEMERAL_FALLBACK = randomBytes(32);
 const MIN_PRODUCTION_SECRET_LENGTH = 32;
@@ -17,28 +19,31 @@ function isProductionEnv(): boolean {
 }
 
 function derivePlatformSeedMaterial(): string | null {
-  const parts = [
-    process.env.DATABASE_URL,
-    process.env.SQL_HOST,
-    process.env.SQL_DB_NAME,
-    process.env.SQL_USER,
-    process.env.SQL_PASSWORD,
-    process.env.SQL_ADMIN_PASSWORD,
-    process.env.GEMINI_API_KEY,
-    process.env.K_SERVICE,
-  ]
-    .map((v) => (v || '').trim())
-    .filter(Boolean);
+  const dbParts = [
+    getCleanEnv('DATABASE_URL'),
+    getCleanEnv('SQL_HOST'),
+    getCleanEnv('SQL_DB_NAME'),
+    getCleanEnv('SQL_USER'),
+    getCleanEnv('SQL_PASSWORD'),
+    getCleanEnv('SQL_ADMIN_PASSWORD'),
+  ].filter((v): v is string => Boolean(v));
 
-  if (parts.length === 0) return null;
-  return createHmac('sha256', 'faraz-runtime-key-derivation-v1').update(parts.join('|'), 'utf8').digest('hex');
+  if (dbParts.length > 0) {
+    return createHmac('sha256', 'faraz-runtime-key-derivation-v1').update(dbParts.join('|'), 'utf8').digest('hex');
+  }
+
+  const fallbackParts = [getCleanEnv('GEMINI_API_KEY'), getCleanEnv('K_SERVICE')].filter(
+    (v): v is string => Boolean(v)
+  );
+  if (fallbackParts.length === 0) return null;
+  return createHmac('sha256', 'faraz-runtime-key-derivation-v1').update(fallbackParts.join('|'), 'utf8').digest('hex');
 }
 
 export function validateProductionSecrets(): void {
   if (!isProductionEnv()) return;
 
-  const authSecret = (process.env.AUTH_SECRET || '').trim();
-  const dataKey = (process.env.DATA_ENCRYPTION_KEY || '').trim();
+  const authSecret = getCleanEnv('AUTH_SECRET') || '';
+  const dataKey = getCleanEnv('DATA_ENCRYPTION_KEY') || '';
   const strict = process.env.STRICT_ENV_SECRETS === 'true';
 
   if (authSecret.length > 0 && authSecret.length < MIN_PRODUCTION_SECRET_LENGTH) {
@@ -72,7 +77,7 @@ export function validateProductionSecrets(): void {
 }
 
 export function getAuthSecret(): string {
-  const envSecret = (process.env.AUTH_SECRET || '').trim();
+  const envSecret = getCleanEnv('AUTH_SECRET') || '';
   if (envSecret.length >= MIN_PRODUCTION_SECRET_LENGTH) {
     return envSecret;
   }
@@ -88,11 +93,16 @@ export function getAuthSecret(): string {
     }
     return EPHEMERAL_FALLBACK.toString('hex');
   }
-  return envSecret || EPHEMERAL_FALLBACK.toString('hex');
+  if (envSecret) return envSecret;
+  const derived = derivePlatformSeedMaterial();
+  if (derived) {
+    return createHmac('sha256', derived).update('faraz:auth-secret:v1', 'utf8').digest('hex');
+  }
+  return EPHEMERAL_FALLBACK.toString('hex');
 }
 
 export function getEncryptionKey(): Buffer {
-  const dedicated = (process.env.DATA_ENCRYPTION_KEY || '').trim();
+  const dedicated = getCleanEnv('DATA_ENCRYPTION_KEY') || '';
   if (dedicated.length >= MIN_PRODUCTION_SECRET_LENGTH) {
     return createHash('sha256').update(dedicated, 'utf8').digest();
   }
@@ -104,9 +114,13 @@ export function getEncryptionKey(): Buffer {
     }
     return createHmac('sha256', getAuthSecret()).update('faraz:data-encryption-key:v1', 'utf8').digest();
   }
-  const raw = (dedicated || process.env.AUTH_SECRET || '').trim();
+  const raw = dedicated || getCleanEnv('AUTH_SECRET') || '';
   if (raw) {
     return createHash('sha256').update(raw, 'utf8').digest();
+  }
+  const derived = derivePlatformSeedMaterial();
+  if (derived) {
+    return createHmac('sha256', getAuthSecret()).update('faraz:data-encryption-key:v1', 'utf8').digest();
   }
   return createHash('sha256').update(EPHEMERAL_FALLBACK).digest();
 }
@@ -137,19 +151,33 @@ export function decryptSensitive(value: string | null | undefined): string | nul
   const parts = rest.split(':');
   if (parts.length !== 3) return null;
 
-  try {
-    const [ivB64, tagB64, ctB64] = parts;
-    const key = getEncryptionKey();
-    const iv = Buffer.from(ivB64, 'base64url');
-    const tag = Buffer.from(tagB64, 'base64url');
-    const ct = Buffer.from(ctB64, 'base64url');
-    const decipher = createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAuthTag(tag);
-    const decrypted = Buffer.concat([decipher.update(ct), decipher.final()]);
-    return decrypted.toString('utf8');
-  } catch {
-    return null;
+  const [ivB64, tagB64, ctB64] = parts;
+  const tryDecryptWith = (key: Buffer): string | null => {
+    try {
+      const iv = Buffer.from(ivB64, 'base64url');
+      const tag = Buffer.from(tagB64, 'base64url');
+      const ct = Buffer.from(ctB64, 'base64url');
+      const decipher = createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(tag);
+      const decrypted = Buffer.concat([decipher.update(ct), decipher.final()]);
+      return decrypted.toString('utf8');
+    } catch {
+      return null;
+    }
+  };
+
+  const primary = tryDecryptWith(getEncryptionKey());
+  if (primary !== null) return primary;
+
+  const derivedSeed = derivePlatformSeedMaterial();
+  if (derivedSeed) {
+    const derivedAuth = createHmac('sha256', derivedSeed).update('faraz:auth-secret:v1', 'utf8').digest('hex');
+    const derivedKey = createHmac('sha256', derivedAuth).update('faraz:data-encryption-key:v1', 'utf8').digest();
+    const fallback = tryDecryptWith(derivedKey);
+    if (fallback !== null) return fallback;
   }
+
+  return null;
 }
 
 export function createBlindIndex(value: string | null | undefined): string | null {

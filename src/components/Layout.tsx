@@ -519,27 +519,28 @@ const Layout = () => {
 
         {/* Requirement 4: منوی پایین (Bottom Navigation Bar) */}
         {showBottomNav && navLayout === 'bottom' && (
-          <nav className={`fixed bottom-0 left-0 right-0 ${isGlassMode ? 'bg-slate-900/72 backdrop-blur-2xl border-white/15' : 'bg-slate-900/95 backdrop-blur-md border-slate-800'} border-t shadow-2xl flex justify-around items-center z-30 py-1.5 px-1`}>
-            {visibleMenuItems.slice(0, 6).map((item) => (
-              <MobileNavItem 
-                key={item.id} 
-                to={item.path} 
-                icon={getMenuIcon(item.iconName, item.color, 18)} 
-                label={item.label}
-              />
-            ))}
-            <button
-              type="button"
-              onClick={() => setIsDrawerOpen(true)}
-              className="flex flex-col items-center justify-center py-1 px-1.5 text-slate-400 hover:text-purple-300 transition-colors cursor-pointer"
-              title="سایر منوها و امکانات"
-            >
-              <LayoutGrid size={18} className="text-purple-400" />
-              <span className="text-[10px] mt-0.5 whitespace-nowrap font-medium">سایر منوها</span>
-            </button>
+          <nav className={`fixed bottom-0 left-0 right-0 ${isGlassMode ? 'bg-slate-900/72 backdrop-blur-2xl border-white/15' : 'bg-slate-900/95 backdrop-blur-md border-slate-800'} border-t shadow-2xl flex items-center overflow-x-auto no-scrollbar z-30 py-1.5 px-2 gap-1`}>
+            <div className="flex items-center gap-1 mx-auto min-w-max">
+              {visibleMenuItems.slice(0, 6).map((item) => (
+                <MobileNavItem 
+                  key={item.id} 
+                  to={item.path} 
+                  icon={getMenuIcon(item.iconName, item.color, 18)} 
+                  label={item.label}
+                />
+              ))}
+              <button
+                type="button"
+                onClick={() => setIsDrawerOpen(true)}
+                className="flex flex-col items-center justify-center py-1 px-2.5 text-slate-400 hover:text-purple-300 transition-colors cursor-pointer shrink-0"
+                title="سایر منوها و امکانات"
+              >
+                <LayoutGrid size={18} className="text-purple-400" />
+                <span className="text-[10px] mt-0.5 whitespace-nowrap font-medium">سایر منوها</span>
+              </button>
+            </div>
           </nav>
         )}
-      </div>
 
       {/* منوی کشویی چپ و فهرست کامل منوها (Sliding Off-Canvas Drawer) */}
       {(isDrawerOpen || navLayout === 'drawer_left') && (
@@ -646,6 +647,8 @@ const Layout = () => {
           </span>
         </button>
       )}
+
+      </div>
 
       {/* Modals for Customization */}
       <MenuVisibilityModal

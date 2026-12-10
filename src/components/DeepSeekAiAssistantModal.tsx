@@ -107,10 +107,19 @@ export const DeepSeekAiAssistantModal: React.FC<DeepSeekAiAssistantModalProps> =
     }
   }, [isOpen, isDeveloper]);
 
-  // Handle initial prompt if opened with context
+  const hasInitializedPromptRef = useRef(false);
+
+  // Handle initial prompt if opened with context (run only once per open)
   useEffect(() => {
-    if (isOpen && initialPrompt) {
-      setInput(initialPrompt);
+    if (!isOpen) {
+      hasInitializedPromptRef.current = false;
+      return;
+    }
+    if (isOpen && !hasInitializedPromptRef.current) {
+      hasInitializedPromptRef.current = true;
+      if (initialPrompt) {
+        setInput(initialPrompt);
+      }
       if (initialContext) {
         // Add context as a brief notice
         setMessages(prev => [
