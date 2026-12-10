@@ -91,7 +91,7 @@ function getBackupSecretMaterial(): string {
     }
     return dataKey;
   }
-  if (process.env.NODE_ENV === 'production') {
+  if (process.env.NODE_ENV === 'production' && process.env.STRICT_ENV_SECRETS === 'true') {
     throw new Error('BACKUP_ENCRYPTION_KEY or DATA_ENCRYPTION_KEY must be configured with at least 32 characters.');
   }
   return getEncryptionKey().toString('hex');

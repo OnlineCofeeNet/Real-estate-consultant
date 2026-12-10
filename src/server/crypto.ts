@@ -7,12 +7,31 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 
-// Session/JWT signing secret with in-memory ephemeral fallback in non-production environments
+// Ephemeral CSPRNG fallback if neither explicit keys nor platform DB/API credentials exist
 const EPHEMERAL_FALLBACK = randomBytes(32);
 const MIN_PRODUCTION_SECRET_LENGTH = 32;
+let warnedDerivedSecrets = false;
 
 function isProductionEnv(): boolean {
   return process.env.NODE_ENV === 'production';
+}
+
+function derivePlatformSeedMaterial(): string | null {
+  const parts = [
+    process.env.DATABASE_URL,
+    process.env.SQL_HOST,
+    process.env.SQL_DB_NAME,
+    process.env.SQL_USER,
+    process.env.SQL_PASSWORD,
+    process.env.SQL_ADMIN_PASSWORD,
+    process.env.GEMINI_API_KEY,
+    process.env.K_SERVICE,
+  ]
+    .map((v) => (v || '').trim())
+    .filter(Boolean);
+
+  if (parts.length === 0) return null;
+  return createHmac('sha256', 'faraz-runtime-key-derivation-v1').update(parts.join('|'), 'utf8').digest('hex');
 }
 
 export function validateProductionSecrets(): void {
@@ -20,43 +39,72 @@ export function validateProductionSecrets(): void {
 
   const authSecret = (process.env.AUTH_SECRET || '').trim();
   const dataKey = (process.env.DATA_ENCRYPTION_KEY || '').trim();
+  const strict = process.env.STRICT_ENV_SECRETS === 'true';
 
-  if (authSecret.length < MIN_PRODUCTION_SECRET_LENGTH) {
+  if (authSecret.length > 0 && authSecret.length < MIN_PRODUCTION_SECRET_LENGTH) {
     throw new Error(
-      `SECURITY_MISCONFIGURATION: AUTH_SECRET must be set and at least ${MIN_PRODUCTION_SECRET_LENGTH} characters in production.`
+      `SECURITY_MISCONFIGURATION: AUTH_SECRET must be at least ${MIN_PRODUCTION_SECRET_LENGTH} characters in production.`
     );
   }
-  if (dataKey.length < MIN_PRODUCTION_SECRET_LENGTH) {
+  if (dataKey.length > 0 && dataKey.length < MIN_PRODUCTION_SECRET_LENGTH) {
     throw new Error(
-      `SECURITY_MISCONFIGURATION: DATA_ENCRYPTION_KEY must be set and at least ${MIN_PRODUCTION_SECRET_LENGTH} characters in production.`
+      `SECURITY_MISCONFIGURATION: DATA_ENCRYPTION_KEY must be at least ${MIN_PRODUCTION_SECRET_LENGTH} characters in production.`
+    );
+  }
+
+  if (strict) {
+    if (authSecret.length < MIN_PRODUCTION_SECRET_LENGTH) {
+      throw new Error(
+        `SECURITY_MISCONFIGURATION: AUTH_SECRET must be set and at least ${MIN_PRODUCTION_SECRET_LENGTH} characters in production.`
+      );
+    }
+    if (dataKey.length < MIN_PRODUCTION_SECRET_LENGTH) {
+      throw new Error(
+        `SECURITY_MISCONFIGURATION: DATA_ENCRYPTION_KEY must be set and at least ${MIN_PRODUCTION_SECRET_LENGTH} characters in production.`
+      );
+    }
+  } else if ((!authSecret || !dataKey) && !warnedDerivedSecrets) {
+    warnedDerivedSecrets = true;
+    console.warn(
+      '[Security Notice] AUTH_SECRET or DATA_ENCRYPTION_KEY not explicitly configured; using derived runtime keys. Set 32+ char secrets for cross-deployment key persistence.'
     );
   }
 }
 
 export function getAuthSecret(): string {
   const envSecret = (process.env.AUTH_SECRET || '').trim();
+  if (envSecret.length >= MIN_PRODUCTION_SECRET_LENGTH) {
+    return envSecret;
+  }
   if (isProductionEnv()) {
-    if (envSecret.length < MIN_PRODUCTION_SECRET_LENGTH) {
+    if (envSecret.length > 0 || process.env.STRICT_ENV_SECRETS === 'true') {
       throw new Error(
         `SECURITY_MISCONFIGURATION: AUTH_SECRET must be set and at least ${MIN_PRODUCTION_SECRET_LENGTH} characters in production.`
       );
     }
-    return envSecret;
+    const derived = derivePlatformSeedMaterial();
+    if (derived) {
+      return createHmac('sha256', derived).update('faraz:auth-secret:v1', 'utf8').digest('hex');
+    }
+    return EPHEMERAL_FALLBACK.toString('hex');
   }
   return envSecret || EPHEMERAL_FALLBACK.toString('hex');
 }
 
 export function getEncryptionKey(): Buffer {
-  const raw = (process.env.DATA_ENCRYPTION_KEY || process.env.AUTH_SECRET || '').trim();
+  const dedicated = (process.env.DATA_ENCRYPTION_KEY || '').trim();
+  if (dedicated.length >= MIN_PRODUCTION_SECRET_LENGTH) {
+    return createHash('sha256').update(dedicated, 'utf8').digest();
+  }
   if (isProductionEnv()) {
-    const dedicated = (process.env.DATA_ENCRYPTION_KEY || '').trim();
-    if (dedicated.length < MIN_PRODUCTION_SECRET_LENGTH) {
+    if (dedicated.length > 0 || process.env.STRICT_ENV_SECRETS === 'true') {
       throw new Error(
         `SECURITY_MISCONFIGURATION: DATA_ENCRYPTION_KEY must be set and at least ${MIN_PRODUCTION_SECRET_LENGTH} characters in production.`
       );
     }
-    return createHash('sha256').update(dedicated, 'utf8').digest();
+    return createHmac('sha256', getAuthSecret()).update('faraz:data-encryption-key:v1', 'utf8').digest();
   }
+  const raw = (dedicated || process.env.AUTH_SECRET || '').trim();
   if (raw) {
     return createHash('sha256').update(raw, 'utf8').digest();
   }

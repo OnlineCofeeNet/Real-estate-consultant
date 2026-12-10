@@ -4,7 +4,6 @@ import path from 'path';
 import { timingSafeEqual } from 'node:crypto';
 import cors from 'cors';
 import axios from 'axios';
-import { createServer as createViteServer } from 'vite';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
@@ -2020,6 +2019,7 @@ export async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
 
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

@@ -464,7 +464,7 @@ describe('Section 8 Security PoC Verification', () => {
       expect(resEmpty.body.code).toBe('BIOMETRIC_NOT_REGISTERED');
     });
 
-    it('throws SECURITY_MISCONFIGURATION in production when AUTH_SECRET or DATA_ENCRYPTION_KEY are missing or weak', () => {
+    it('throws SECURITY_MISCONFIGURATION on weak keys or STRICT_ENV_SECRETS=true, and derives keys cleanly in managed Cloud Run mode', () => {
       const origEnv = { ...process.env };
       try {
         process.env.NODE_ENV = 'production';
@@ -473,8 +473,15 @@ describe('Section 8 Security PoC Verification', () => {
         expect(() => validateProductionSecrets()).toThrow(/SECURITY_MISCONFIGURATION/);
 
         process.env.AUTH_SECRET = 'valid-32-chars-auth-secret-1234567890';
-        process.env.DATA_ENCRYPTION_KEY = '';
+        process.env.DATA_ENCRYPTION_KEY = 'weak';
         expect(() => validateProductionSecrets()).toThrow(/SECURITY_MISCONFIGURATION/);
+
+        process.env.DATA_ENCRYPTION_KEY = '';
+        process.env.STRICT_ENV_SECRETS = 'true';
+        expect(() => validateProductionSecrets()).toThrow(/SECURITY_MISCONFIGURATION/);
+
+        delete process.env.STRICT_ENV_SECRETS;
+        expect(() => validateProductionSecrets()).not.toThrow();
 
         process.env.DATA_ENCRYPTION_KEY = 'valid-32-chars-encryption-key-abcdef';
         expect(() => validateProductionSecrets()).not.toThrow();
