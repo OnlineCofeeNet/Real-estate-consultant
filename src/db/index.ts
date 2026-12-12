@@ -94,6 +94,16 @@ export const createPool = () => {
         });
 
     global._postgresPool.on('error', (err) => {
+      const msg = err?.message || '';
+      if (
+        msg.includes('Connection terminated unexpectedly') ||
+        msg.includes('ECONNRESET') ||
+        msg.includes('ETIMEDOUT') ||
+        msg.includes('EOF')
+      ) {
+        console.warn('Notice: Idle PostgreSQL client connection terminated (pool will auto-reconnect).');
+        return;
+      }
       console.error('Unexpected error on idle SQL pool client:', err);
     });
   }
