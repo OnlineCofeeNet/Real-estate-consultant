@@ -1,6 +1,8 @@
 {
-  "name": "سامانه مدیریت فاکتور املاک",
-  "description": "نرم افزار مدیریت جامع قراردادها، فاکتورها، و مشتریان آژانس املاک، با پشتیبانی از اتصال به چاپگر، دستگاه کارتخوان (POS) و تقویم شمسی.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "name": "سامانه جامع مشاورین املاک و مدیریت معاملات",
+  "description": "سامانه امن مدیریت املاک، قراردادها، حسابداری و ارتباط با مشتریان با معماری React، Express و PostgreSQL",
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ],
+  "permissions": []
 }

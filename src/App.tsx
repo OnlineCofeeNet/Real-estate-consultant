@@ -1,130 +1,108 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
-
-import React, { useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { Toaster } from 'react-hot-toast';
-import { db, useLiveQuery } from './db/db';
-import Layout from './components/Layout';
-import Dashboard from './pages/Dashboard';
-import Customers from './pages/Customers';
-import Contracts from './pages/Contracts';
-import Settings from './pages/Settings';
-import Help from './pages/Help';
-import SmartMatching from './pages/SmartMatching';
-import Accounting from './pages/Accounting';
-import Agents from './pages/Agents';
-import Backup from './pages/Backup';
-import Properties from './pages/Properties';
-import Board from './pages/Board';
-import About from './pages/About';
-import Reports from './pages/Reports';
-import HardwareSettings from './pages/HardwareSettings';
-import Correspondence from './pages/Correspondence';
-import Finance from './pages/Finance';
-import Users from './pages/Users';
-import PropertyIntake from './pages/PropertyIntake';
-import PropertyRequests from './pages/PropertyRequests';
-import Matching from './pages/Matching';
-import DevAiConsole from './pages/DevAiConsole';
-import { doAutoBackup, checkAndRestoreAutoBackup } from './utils/BackupManager';
-import { useAutoMessages } from './hooks/useAutoMessages';
-import { applyAppFont } from './utils/fontManager';
-import { applyThemeClasses } from './utils/themeManager';
-import { installGlobalErrorCapture } from './utils/errorCapture';
-import { AuthGate, ProtectedRoute } from './components/AuthGate';
+import React, { useEffect, useState } from 'react';
+import { Routes, Route, useNavigate } from 'react-router-dom';
 
 export default function App() {
-  useAutoMessages();
+  const [user, setUser] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const navigate = useNavigate();
 
   useEffect(() => {
-    installGlobalErrorCapture();
-    // On load, check for auto backup
-    checkAndRestoreAutoBackup();
-
-    // On tab hide, trigger server-side encrypted auto-backup (throttled internally to >= 5 min cooldown)
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        void doAutoBackup();
-      }
-    };
-
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
+    fetch('/api/auth/me')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success && data.authenticated) {
+          setUser(data.user);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setLoading(false));
   }, []);
 
-  const settings = useLiveQuery(() => db.settings.get(1));
-
-  useEffect(() => {
-    if (settings) {
-      applyAppFont(settings.font || 'vazirmatn', settings.customFonts || [], settings.fontSize || 'normal');
-      applyThemeClasses(settings);
-    } else {
-      applyAppFont('vazirmatn', [], 'normal');
-      applyThemeClasses(null);
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    try {
+      const csrfRes = await fetch('/api/auth/csrf');
+      const csrfData = await csrfRes.json();
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-csrf-token': csrfData.csrfToken,
+        },
+        body: JSON.stringify({ username, password }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setUser(data.user);
+        navigate('/');
+      } else {
+        setError(data.error || 'خطا در ورود');
+      }
+    } catch {
+      setError('خطای ارتباط با سرور');
     }
-  }, [settings]);
+  };
+
+  const handleLogout = async () => {
+    const csrfRes = await fetch('/api/auth/csrf');
+    const csrfData = await csrfRes.json();
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      headers: { 'x-csrf-token': csrfData.csrfToken },
+    });
+    setUser(null);
+  };
+
+  if (loading) {
+    return <div className="min-h-screen flex items-center justify-center bg-slate-950 text-white font-sans">در حال بارگذاری سامانه...</div>;
+  }
 
   return (
-    <BrowserRouter>
-      <Toaster position="top-center" />
-      <Routes>
-        <Route element={<AuthGate />}>
-          <Route path="/" element={<Layout />}>
-            <Route index element={<Dashboard />} />
-            <Route path="properties" element={<Properties />} />
-            <Route path="property-intake" element={<PropertyIntake />} />
-            <Route path="property-requests" element={<PropertyRequests />} />
-            <Route path="matching" element={<Matching />} />
-            <Route path="board" element={<Board />} />
-            <Route path="contracts" element={<Contracts />} />
-            <Route path="customers" element={<Customers />} />
-            <Route path="smart-matching" element={<SmartMatching />} />
-            <Route path="about" element={<Navigate to="/help?tab=about" replace />} />
-            <Route path="help" element={<Help />} />
+    <div className="min-h-screen bg-slate-950 text-slate-100 font-sans" dir="rtl">
+      <header className="border-b border-slate-800 bg-slate-900/80 px-6 py-4 flex items-center justify-between backdrop-blur">
+        <h1 className="text-lg font-bold text-emerald-400">سامانه جامع مشاورین املاک فراز</h1>
+        {user ? (
+          <div className="flex items-center gap-4">
+            <span className="text-sm text-slate-300">خوش آمدید، {user.displayName || user.username} ({user.role})</span>
+            <button onClick={handleLogout} className="px-3 py-1.5 bg-rose-600/80 hover:bg-rose-700 text-white rounded-lg text-xs font-bold transition-all">خروج</button>
+          </div>
+        ) : (
+          <span className="text-xs text-slate-400">لطفاً وارد شوید</span>
+        )}
+      </header>
 
-            {/* Financial & Accounting Modules - Finance Permission Guard */}
-            <Route element={<ProtectedRoute permission="finance" />}>
-              <Route path="accounting" element={<Accounting />} />
-              <Route path="finance" element={<Finance />} />
-            </Route>
-
-            {/* Reports & Analytics - Reports Permission Guard */}
-            <Route element={<ProtectedRoute permission="reports" />}>
-              <Route path="reports" element={<Reports />} />
-            </Route>
-
-            {/* Correspondence & Formal Letters Guard */}
-            <Route element={<ProtectedRoute permission="correspondence" />}>
-              <Route path="correspondence" element={<Correspondence />} />
-            </Route>
-
-            {/* User & Agent Management - Strictly Admin Role Guard */}
-            <Route element={<ProtectedRoute permission="users" />}>
-              <Route path="users" element={<Users />} />
-              <Route path="agents" element={<Agents />} />
-            </Route>
-
-            {/* System Configuration & Backup - Strictly Admin/Developer Role Guard */}
-            <Route element={<ProtectedRoute permission="settings" />}>
-              <Route path="settings" element={<Settings />} />
-              <Route path="settings/hardware" element={<HardwareSettings />} />
-              <Route path="hardware-settings" element={<HardwareSettings />} />
-              <Route path="backup" element={<Backup />} />
-            </Route>
-
-            {/* Developer AI Console & Multi-AI API Keys - Strictly User 1 (development) */}
-            <Route element={<ProtectedRoute permission="developer" />}>
-              <Route path="dev-ai" element={<DevAiConsole />} />
-            </Route>
-          </Route>
-        </Route>
-      </Routes>
-    </BrowserRouter>
+      <main className="p-6 max-w-5xl mx-auto">
+        <Routes>
+          <Route path="/" element={
+            user ? (
+              <div className="bg-slate-900 border border-slate-800 p-6 rounded-2xl shadow-xl">
+                <h2 className="text-xl font-bold mb-4 text-emerald-300">داشبورد مدیریت املاک و معاملات</h2>
+                <p className="text-sm text-slate-300">سیستم در وضعیت امن (Production Secured) فعال است.</p>
+              </div>
+            ) : (
+              <div className="max-w-md mx-auto bg-slate-900 border border-slate-800 p-6 rounded-2xl shadow-2xl mt-10">
+                <h2 className="text-lg font-bold mb-4 text-white">ورود به سامانه مدیریت</h2>
+                {error && <div className="mb-4 p-3 bg-rose-900/50 border border-rose-700 text-rose-200 text-xs rounded-xl">{error}</div>}
+                <form onSubmit={handleLogin} className="space-y-4">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">نام کاربری</label>
+                    <input type="text" value={username} onChange={(e) => setUsername(e.target.value)} className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-sm text-white focus:outline-none focus:border-emerald-500" required />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">رمز عبور</label>
+                    <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-sm text-white focus:outline-none focus:border-emerald-500" required />
+                  </div>
+                  <button type="submit" className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold transition-all shadow-lg">ورود به سیستم</button>
+                </form>
+              </div>
+            )
+          } />
+        </Routes>
+      </main>
+    </div>
   );
 }

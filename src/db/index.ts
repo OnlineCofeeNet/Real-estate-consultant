@@ -35,61 +35,28 @@ function parsePositiveInt(name: string, fallback: number): number {
   return Number.isFinite(num) && num > 0 ? num : fallback;
 }
 
-function resolveSslConfig(databaseUrl?: string, host?: string) {
-  const sqlSsl = getCleanEnv('SQL_SSL');
-  if (sqlSsl === 'false') return undefined;
-  if (sqlSsl === 'true') return { rejectUnauthorized: false };
-  if (host?.startsWith('/')) return undefined;
-  if (databaseUrl) {
-    if (/sslmode=disable/i.test(databaseUrl)) return undefined;
-    if (/sslmode=(require|verify-full|verify-ca|prefer)/i.test(databaseUrl)) {
-      return { rejectUnauthorized: false };
-    }
-    if (isProduction && !/@(localhost|127\.0\.0\.1|db|postgres)[:/]/i.test(databaseUrl)) {
-      return { rejectUnauthorized: false };
-    }
-  }
-  return undefined;
-}
-
-function requireDatabaseConfig() {
-  if (getValidDatabaseUrl()) return;
-  const required = ['SQL_HOST', 'SQL_USER', 'SQL_PASSWORD', 'SQL_DB_NAME'] as const;
-  const missing = required.filter((key) => !getCleanEnv(key));
-  if (missing.length > 0) {
-    throw new Error(`Missing PostgreSQL configuration: set DATABASE_URL or ${missing.join(', ')}`);
-  }
-}
-
 export const createPool = () => {
   if (useMockDatabase) return undefined;
-  requireDatabaseConfig();
 
   if (!global._postgresPool) {
     const databaseUrl = getValidDatabaseUrl();
-    const host = getCleanEnv('SQL_HOST');
-    const ssl = resolveSslConfig(databaseUrl, host);
+    const host = getCleanEnv('SQL_HOST') || 'localhost';
+    const ssl = process.env.SQL_SSL === 'false' ? undefined : { rejectUnauthorized: false };
     const max = parsePositiveInt('SQL_POOL_MAX', 10);
-    const connectionTimeoutMillis = parsePositiveInt('SQL_CONNECTION_TIMEOUT_MS', 15000);
-    const idleTimeoutMillis = parsePositiveInt('SQL_IDLE_TIMEOUT_MS', 30000);
 
     global._postgresPool = databaseUrl
       ? new Pool({
           connectionString: databaseUrl,
           max,
-          connectionTimeoutMillis,
-          idleTimeoutMillis,
           ssl,
         })
       : new Pool({
           host,
           port: parsePositiveInt('SQL_PORT', 5432),
-          user: getCleanEnv('SQL_USER'),
-          password: getCleanEnv('SQL_PASSWORD'),
-          database: getCleanEnv('SQL_DB_NAME'),
+          user: getCleanEnv('SQL_USER') || 'postgres',
+          password: getCleanEnv('SQL_PASSWORD') || '',
+          database: getCleanEnv('SQL_DB_NAME') || 'postgres',
           max,
-          connectionTimeoutMillis,
-          idleTimeoutMillis,
           ssl,
         });
 

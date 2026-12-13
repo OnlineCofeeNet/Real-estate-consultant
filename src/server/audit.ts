@@ -5,21 +5,26 @@ export async function addServerAuditLog(
   action: string,
   entity: string,
   description: string,
-  actor: string = 'System',
-  extra?: { before?: unknown; after?: unknown; agencyId?: string }
+  username?: string,
+  agencyId = 'default_agency',
+  ip?: string,
+  userAgent?: string
 ): Promise<void> {
   try {
     await db.insert(auditLogs).values({
-      agencyId: extra?.agencyId || 'default_agency',
-      createdAt: Date.now(),
       action,
       entity,
-      entityId: actor,
       description,
-      ...(extra?.before !== undefined ? { before: extra.before } : {}),
-      ...(extra?.after !== undefined ? { after: extra.after } : {}),
+      username: username || 'system',
+      agencyId,
+      ip: ip || '127.0.0.1',
+      userAgent: userAgent || 'server-internal',
+      createdAt: Date.now(),
     });
   } catch (error) {
-    console.error('[Server Audit Log Error]:', error);
+    console.error('Failed to record audit log:', error);
+    if (process.env.NODE_ENV === 'production' && ['auth', 'backup', 'role_change', 'dev_console', 'messaging'].includes(entity)) {
+      throw new Error(`CRITICAL: Audit log recording failed for security-sensitive entity '${entity}': ${error}`);
+    }
   }
 }
