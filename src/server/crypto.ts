@@ -45,8 +45,9 @@ export function encryptSensitive(plaintext?: string | null): string | null {
     const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
     const tag = cipher.getAuthTag();
     return `${iv.toString('base64')}.${tag.toString('base64')}.${encrypted.toString('base64')}`;
-  } catch {
-    return plaintext; // fallback
+  } catch (err) {
+    // Fail closed: never persist plaintext when encryption is required.
+    throw new Error('SECURITY: encryptSensitive failed; refusing to store plaintext secret.');
   }
 }
 
