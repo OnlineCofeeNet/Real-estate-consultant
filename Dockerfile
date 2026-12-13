@@ -15,10 +15,11 @@ ENV PORT=3000
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
+# C4: Only built artifacts — no full TypeScript source tree in production image.
+# If a separate debug/dev console image is needed, build it from a different target.
 COPY --from=builder --chown=node:node /app/dist ./dist
-COPY --from=builder --chown=node:node /app/src ./src
-COPY --from=builder --chown=node:node /app/scripts ./scripts
 COPY --from=builder --chown=node:node /app/drizzle ./drizzle
+COPY --from=builder --chown=node:node /app/scripts ./scripts
 
 RUN mkdir -p /app/backups /app/uploads && chown -R node:node /app
 
