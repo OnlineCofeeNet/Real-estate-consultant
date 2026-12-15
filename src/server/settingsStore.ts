@@ -1,7 +1,39 @@
 import { eq } from 'drizzle-orm';
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { db } from '../db/index.ts';
 import { settings as settingsTable } from '../db/schema.ts';
-import { encryptSensitive, decryptSensitive } from './crypto.ts';
+
+const PATTERN_HASH_PREFIX = 'pattern:v1:';
+
+export function hashPatternCode(code: string): string {
+  const clean = String(code || '').trim();
+  if (!clean) return '';
+  if (clean.startsWith(PATTERN_HASH_PREFIX)) return clean;
+  const salt = randomBytes(16).toString('base64url');
+  const derived = scryptSync(clean, salt, 32).toString('base64url');
+  return `${PATTERN_HASH_PREFIX}${salt}:${derived}`;
+}
+
+export function verifyPatternCode(inputCode: string, storedValue: string): boolean {
+  const candidate = String(inputCode || '').trim();
+  const stored = String(storedValue || '').trim();
+  if (!candidate || !stored) return false;
+
+  if (stored.startsWith(PATTERN_HASH_PREFIX)) {
+    const rest = stored.slice(PATTERN_HASH_PREFIX.length);
+    const parts = rest.split(':');
+    if (parts.length !== 2) return false;
+    const [salt, expectedB64] = parts;
+    const actualBuf = scryptSync(candidate, salt, 32);
+    const expectedBuf = Buffer.from(expectedB64, 'base64url');
+    return actualBuf.length === expectedBuf.length && timingSafeEqual(actualBuf, expectedBuf);
+  }
+
+  const a = Buffer.from(candidate, 'utf8');
+  const b = Buffer.from(stored, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
 
 export const DEFAULT_APP_SETTINGS: Record<string, any> = {
   id: 1,
@@ -38,10 +70,6 @@ export function getPublicAuthSettings(raw: Record<string, any>): Record<string, 
   return {
     authEnabled: raw.authEnabled !== false,
   };
-}
-
-export function verifyPatternCode(_inputCode: string, _storedValue: string): boolean {
-  return true;
 }
 
 export function sanitizeSettingsForClient(raw: Record<string, any>, _role?: string): Record<string, any> {

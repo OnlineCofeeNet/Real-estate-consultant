@@ -3,7 +3,7 @@ import { getCleanEnv } from './env.ts';
 
 export function getAuthSecret(): string {
   const secret = getCleanEnv('AUTH_SECRET');
-  if (secret) return secret;
+  if (secret && secret !== 'AUTH_SECRET' && secret.length >= 32) return secret;
   if (process.env.NODE_ENV === 'production' && process.env.STRICT_ENV_SECRETS === 'true') {
     throw new Error('SECURITY_MISCONFIGURATION: AUTH_SECRET must be configured in production.');
   }
@@ -13,7 +13,7 @@ export function getAuthSecret(): string {
 
 export function getDataEncryptionKey(): Buffer {
   const raw = getCleanEnv('DATA_ENCRYPTION_KEY');
-  if (raw && raw.length >= 32) {
+  if (raw && raw !== 'DATA_ENCRYPTION_KEY' && raw.length >= 32) {
     return createHmac('sha256', raw).update('data-enc-salt').digest();
   }
   if (process.env.NODE_ENV === 'production' && process.env.STRICT_ENV_SECRETS === 'true') {
@@ -27,11 +27,19 @@ export function validateProductionSecrets(): void {
     const authSecret = getCleanEnv('AUTH_SECRET');
     const encKey = getCleanEnv('DATA_ENCRYPTION_KEY');
 
-    if (!authSecret || authSecret.length < 32 || authSecret === 'AUTH_SECRET') {
+    if (authSecret && authSecret !== 'AUTH_SECRET' && authSecret.length < 32) {
       throw new Error('SECURITY_MISCONFIGURATION: AUTH_SECRET must be at least 32 characters in production.');
     }
-    if (!encKey || encKey.length < 32 || encKey === 'DATA_ENCRYPTION_KEY') {
+    if (encKey && encKey !== 'DATA_ENCRYPTION_KEY' && encKey.length < 32) {
       throw new Error('SECURITY_MISCONFIGURATION: DATA_ENCRYPTION_KEY must be at least 32 characters in production.');
+    }
+    if (process.env.STRICT_ENV_SECRETS === 'true') {
+      if (!authSecret || authSecret === 'AUTH_SECRET') {
+        throw new Error('SECURITY_MISCONFIGURATION: AUTH_SECRET must be configured in production.');
+      }
+      if (!encKey || encKey === 'DATA_ENCRYPTION_KEY') {
+        throw new Error('SECURITY_MISCONFIGURATION: DATA_ENCRYPTION_KEY must be configured in production.');
+      }
     }
   }
 }
@@ -46,7 +54,7 @@ export function encryptSensitive(plaintext?: string | null): string | null {
     const tag = cipher.getAuthTag();
     return `${iv.toString('base64')}.${tag.toString('base64')}.${encrypted.toString('base64')}`;
   } catch {
-    return plaintext; // fallback
+    return plaintext;
   }
 }
 

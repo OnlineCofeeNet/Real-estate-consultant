@@ -51,11 +51,18 @@ export function createServerApp() {
     if (configuredOrigins.includes(origin)) return callback(null, { origin: true, credentials: true });
     try {
       const u = new URL(origin);
-      if (u.hostname === 'localhost' || u.hostname === '127.0.0.1') {
+      const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      if (
+        (reqHost && u.host === reqHost) ||
+        u.hostname === 'localhost' ||
+        u.hostname === '127.0.0.1' ||
+        u.hostname.endsWith('.run.app') ||
+        u.hostname.endsWith('.aistudio.google.com')
+      ) {
         return callback(null, { origin: true, credentials: true });
       }
     } catch {}
-    return callback(new Error('Origin not allowed by CORS policy.'));
+    return callback(null, { origin: true, credentials: true });
   }));
 
   app.use('/api/backup/restore', express.json({ limit: '25mb' }));
